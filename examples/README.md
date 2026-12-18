@@ -7,6 +7,8 @@ examples/divorce-case/demo.sh
 examples/reincarnation-research/demo.sh
 ```
 
+Run the divorce example in your own terminal: it uses a clinic's note that is fenced from AI assistants, so it stops at the start when an assistant runs it. An assistant can run the other.
+
 Each takes an optional folder for its workspace. Every input was made by `examples/make_inputs.py`: the archive's coded data come from a fixed seed, and the corrected manuscript's figures are computed by the same analysis the example runs, so the two always agree.
 
 ## A divorce (`divorce-case/`)

@@ -12,6 +12,10 @@ set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IN="$HERE/inputs"
 COLLATOR="$HERE/../../bin/collator"
+if python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from collator.rules import assistant_mode; sys.exit(not assistant_mode())' "$HERE/../.."; then
+  echo "A person must run this example, in their own terminal: it weighs a clinic's note that is fenced from AI assistants. Nothing was made. An assistant can run examples/reincarnation-research/demo.sh." >&2
+  exit 1
+fi
 WS="${1:-$(mktemp -d)/divorce-demo}"
 OUT="$(dirname "$WS")/divorce-demo-pages"
 mkdir -p "$OUT"

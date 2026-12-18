@@ -52,7 +52,7 @@ class ExampleWorkflowRegressionTests(unittest.TestCase):
 
 @unittest.skipUnless(ON_MAC and shutil.which("bash"), "the examples read PDFs and a scan, which needs macOS")
 class ExampleTests(unittest.TestCase):
-    def run_example(self, name, relative=False):
+    def run_example(self, name, relative=False, assistant=False):
         tmp = tempfile.mkdtemp(prefix="collator-example-")
         self.addCleanup(shutil.rmtree, tmp, True)
         env = dict(os.environ)
@@ -63,6 +63,8 @@ class ExampleTests(unittest.TestCase):
         env.pop("COLLATOR_ASSISTANT", None)
         for trigger in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "OPENCODE_SESSION_ID"):
             env.pop(trigger, None)  # this example runs as the person, not under the harness's assistant boundary
+        if assistant:
+            env["CLAUDECODE"] = "1"
         workspace = Path(tmp) / "ws"
         argument = os.path.relpath(workspace, ROOT) if relative else str(workspace)
         proc = subprocess.run(["bash", str(ROOT / "examples" / name / "demo.sh"), argument],
@@ -99,6 +101,19 @@ class ExampleTests(unittest.TestCase):
         self.assertIn("known gap: texts through 2026-02-26", brief)
         self.assertIn("1 private term(s)", brief)
         self.assertNotIn("Robin", brief, "a private term is counted, never shown")
+
+    def test_divorce_case_stops_before_it_starts_for_an_assistant(self):
+        for mark in ("COLLATOR_ASSISTANT", "CLAUDECODE", "OPENCODE_SESSION_ID"):
+            with self.subTest(mark), tempfile.TemporaryDirectory() as tmp:
+                proc = subprocess.run(["bash", str(ROOT / "examples" / "divorce-case" / "demo.sh"), str(Path(tmp) / "made" / "ws")],
+                                      capture_output=True, text=True, env={**os.environ, mark: "1"}, timeout=60)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("A person must run this example", proc.stderr)
+                self.assertEqual(list(Path(tmp).iterdir()), [], "nothing is made")
+
+    def test_reincarnation_research_runs_for_an_assistant(self):
+        self.run_example("reincarnation-research", assistant=True)
 
     def test_reincarnation_research(self):
         out = self.run_example("reincarnation-research", relative=True)

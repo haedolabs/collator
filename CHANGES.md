@@ -1,5 +1,9 @@
 # Changes
 
+## 0.38.5: the divorce example says who can run it
+
+- **The divorce example** weighs a clinic's note that is fenced from AI assistants. Run by one, it stopped partway with an unclear error; it now stops before it makes anything, says why, and names the example an assistant can run.
+
 ## 0.38.4: the README shows the current page
 
 - The README's four pictures of the page are taken from this version, on the made-up divorce example.
