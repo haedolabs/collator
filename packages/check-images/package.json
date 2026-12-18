@@ -1,0 +1,30 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "check-images",
+  "version": "0.1.0",
+  "description": "Visible check attributes for reviewed image observations.",
+  "fence": "financial",
+  "capabilities": {
+    "fences": {
+      "financial": {
+        "description": "Financial records: searchable by the person, closed to models, assistants, and exports unless allowed.",
+        "keeps_out": ["local", "ai", "export"]
+      }
+    },
+    "visual": {
+      "instructions": "Read only the visible fields of each check. Mark each distinct check as a detail. Leave a field unknown when it is absent, obscured, or unreadable; never infer a number, date, person, or amount.",
+      "attributes": {
+        "check_number": "The visible check number.",
+        "date": "The visible check date.",
+        "payee": "The visible payee.",
+        "payor": "The visible payor.",
+        "amount": "The visible check amount.",
+        "memo": "The visible memo.",
+        "account_number": "The visible account number, whole or masked."
+      },
+      "match": "object",
+      "text": "read"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "dermatology",
+  "version": "2.3.0",
+  "fence": "health",
+  "description": "Measure visible follicle patterns across photographs and describe skin and detached material.",
+  "extensions": {"com.haedolabs.follicles": 1},
+  "capabilities": {
+    "visual": {
+      "instructions": "First decide what the photo shows, and give every observation that view. Skin: a close-up, a region, a head, or a body. Material: something that came from a lesion and is photographed on its own, such as discharge, debris, or fibers.\nFor skin, use an anatomical region (such as forearm) only when visible; a close-up alone seldom establishes region or side. Mark every distinct visible spot, vessel or vessel pattern, opening, scale, crust, fiber, fluid, or deposit as a detail, large and very small, from the most to the least noticeable, until none is left. Glare, bubbles, dust, ink, rulers, printed text, and ordinary hair are not details: describe them for the whole view.\nFor material, use the region 'material', and mark each distinct piece or patch as a detail, with its broad type and main color.\nDescribe appearance only. Do not name a diagnosis, estimate risk, infer health history, or recommend treatment.",
+      "describe": {
+        "background": "The surface itself: skin, a slide, a dish, or paper, with its color and texture.",
+        "hair": "Visible hair: color, thickness, direction, density, and any broken or coiled hairs.",
+        "artifacts": "What is not part of the subject: bubbles, glare, dust, gel, ink, or rulers.",
+        "text": "Any text or scale exactly as printed.",
+        "quality": "Focus and lighting across the whole view."
+      },
+      "areas": "The subject is bare skin, or material from a lesion photographed on its own. Everything else is background: a room, furniture, clothing, towels, bottles, a mirror and its frame. A point is a mark, sore, patch, rash, or other change that stands out on the skin, each on its own; a wide rash is one point. Name it by where it is on the body, when that is plain, and what it looks like.",
+      "attributes": {
+        "view": {"description": "What the photo shows: skin, or material from a lesion photographed on its own.", "values": ["skin", "material"]},
+        "side": {"description": "For skin: the subject's anatomical left or right, only when established by the view.", "values": ["left", "right"]},
+        "material": {"description": "For material: its broad type.", "values": ["discharge", "debris", "fibrous", "mixed", "other"]},
+        "color": {"description": "The main visible color of the spot or the material.", "values": ["clear", "white", "yellow", "green", "red", "pink", "brown", "black", "blue", "gray", "mixed"]},
+        "shape": "The visible shape of the spot, piece, or marking.",
+        "border": "The appearance of the visible edge.",
+        "surface": "Visible surface texture.",
+        "quality": "Focus, lighting, or obstruction that affects what can be seen."
+      },
+      "match": {"attribute": "view", "profiles": {"skin": "context", "material": "object"}, "default": "context"},
+      "text": "skip"
+    }
+  }
+}

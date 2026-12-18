@@ -1,0 +1,231 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "financial-chronology",
+  "version": "0.2.0",
+  "requires": {"accounting": "1.1.0"},
+  "description": "Reusable, source-backed financial items, events, positions, allocations, obligations, claims, and scenarios.",
+  "fence": "financial",
+  "extensions": {
+    "io.factualfilings.finance": {
+      "contract": "factualfilings.finance-chronology/0.1",
+      "projections": ["snapshot", "chronology", "allocations", "current"]
+    }
+  },
+  "capabilities": {
+    "fences": {
+      "financial": {
+        "description": "Financial records: searchable by the person, closed to models, assistants, and exports unless allowed.",
+        "keeps_out": ["local", "ai", "export"]
+      }
+    },
+    "datasets": {
+      "items": {
+        "description": "Stable identities of assets and debts. Dated values come from Accounting balances.",
+        "fields": {
+          "item": {"required": true, "description": "Stable item ID."},
+          "kind": {"required": true, "description": "Asset or debt."},
+          "title": {"required": true, "aliases": ["name", "item name"]},
+          "owner": {"aliases": ["recorded owner", "title holder"]},
+          "note": {}
+        },
+        "unique_by": ["item"],
+        "reports": {
+          "by_kind": {"description": "Inventory counts by recorded kind and owner.", "group_by": ["kind", "owner"]}
+        }
+      },
+      "milestones": {
+        "description": "Competing or agreed dates that matter to a financial chronology; none is selected automatically.",
+        "fields": {
+          "milestone": {"required": true, "description": "Stable milestone assertion ID."},
+          "date": {"type": "date", "required": true},
+          "kind": {"required": true, "description": "A domain module supplies its milestone vocabulary."},
+          "asserted_by": {},
+          "posture": {"required": true, "description": "For example asserted, agreed, or ordered."},
+          "note": {}
+        },
+        "date": "date",
+        "unique_by": ["milestone"]
+      },
+      "classifications": {
+        "description": "Reviewed or asserted classifications of an item or a separately valued component.",
+        "fields": {
+          "decision": {"required": true, "description": "Stable classification assertion ID."},
+          "item": {"required": true},
+          "component": {"required": true, "description": "Component ID, or whole for the whole item."},
+          "classification": {"required": true, "description": "A domain module supplies its classification vocabulary."},
+          "posture": {"required": true, "description": "For example asserted, disputed, stipulated, reviewed, or ordered."},
+          "asserted_by": {},
+          "date": {"type": "date", "required": true},
+          "reason": {},
+          "reviewer": {},
+          "review": {}
+        },
+        "date": "date",
+        "unique_by": ["decision"],
+        "reports": {
+          "by_class": {"description": "Classification assertions by class and posture.", "group_by": ["classification", "posture"]}
+        }
+      },
+      "positions": {
+        "description": "A proposal, agreement, or instrument version that contains allocations; actual performance is separate.",
+        "fields": {
+          "position": {"required": true, "description": "Stable position or instrument-version ID."},
+          "date": {"type": "date", "required": true, "description": "Instrument, entry, or position date."},
+          "effective": {"type": "date", "description": "Effective date stated by the record; never inferred from the entry date."},
+          "kind": {"required": true, "description": "A domain module supplies its position vocabulary."},
+          "party": {"description": "The party taking a position, when there is one."},
+          "version": {},
+          "supersedes": {"description": "An earlier position ID, when expressly replaced."},
+          "note": {}
+        },
+        "date": "date",
+        "unique_by": ["position"]
+      },
+      "allocations": {
+        "description": "An item or component allocated to a party under a position, by share, amount, or both where consistent.",
+        "fields": {
+          "allocation": {"required": true, "description": "Stable allocation ID."},
+          "position": {"required": true},
+          "item": {"required": true},
+          "component": {"required": true, "description": "Component ID, or whole for the whole item."},
+          "party": {"required": true},
+          "share": {"type": "decimal", "description": "A decimal share, such as 0.50; no default share is supplied."},
+          "amount": {"type": "decimal"},
+          "currency": {},
+          "note": {}
+        },
+        "unique_by": ["allocation"],
+        "reports": {
+          "by_party": {"description": "Explicit allocation amounts by position and party.", "group_by": ["position", "party"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      },
+      "transfers": {
+        "description": "Actual payments, retitlings, or other demonstrated transfers, linked to an allocation when one applies.",
+        "fields": {
+          "transfer": {"required": true, "description": "Stable actual-transfer ID."},
+          "position": {},
+          "allocation": {},
+          "item": {"required": true},
+          "component": {"required": true, "description": "Component ID, or whole for the whole item."},
+          "party": {"required": true, "description": "Recipient of the transfer."},
+          "date": {"type": "date", "required": true},
+          "kind": {"required": true, "description": "For example payment or retitling."},
+          "amount": {"type": "decimal"},
+          "currency": {},
+          "note": {}
+        },
+        "date": "date",
+        "unique_by": ["transfer"],
+        "reports": {
+          "by_party": {"description": "Actual transferred amounts by position and recipient.", "group_by": ["position", "party"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      },
+      "obligation_terms": {
+        "description": "Reviewed recurring or periodic obligation terms from an agreement or instrument version.",
+        "fields": {
+          "term": {"required": true, "description": "Stable obligation-term ID."},
+          "instrument": {"required": true},
+          "version": {"required": true},
+          "kind": {"required": true, "description": "A domain module supplies its obligation vocabulary."},
+          "payor": {"required": true},
+          "payee": {"required": true},
+          "start": {"type": "date", "required": true},
+          "end": {"type": "date"},
+          "amount": {"type": "decimal", "required": true},
+          "currency": {"required": true},
+          "frequency": {"required": true},
+          "posture": {"required": true, "description": "Agreed, ordered, or another reviewed posture."},
+          "note": {}
+        },
+        "date": "start",
+        "unique_by": ["term"]
+      },
+      "charges": {
+        "description": "Explicit agreed, ordered, or computed obligation charges; recurrence and proration require a calculation host.",
+        "fields": {
+          "charge": {"required": true, "description": "Stable charge ID."},
+          "term": {"required": true},
+          "period": {"required": true, "description": "The charged period in an unambiguous reviewed form."},
+          "due": {"type": "date", "required": true},
+          "amount": {"type": "decimal", "required": true},
+          "currency": {"required": true},
+          "basis": {"required": true, "description": "Agreed, ordered, or computed, with any computation identified separately."},
+          "note": {}
+        },
+        "date": "due",
+        "unique_by": ["charge"],
+        "reports": {
+          "by_term": {"description": "Explicit charges by obligation term and period.", "group_by": ["term", "period"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      },
+      "payment_allocations": {
+        "description": "Reviewed applications of Accounting payments to charges; unapplied payment amounts remain visible.",
+        "fields": {
+          "allocation": {"required": true, "description": "Stable payment-application ID."},
+          "payment": {"required": true, "description": "Stable Accounting transaction ID."},
+          "charge": {"required": true},
+          "amount": {"type": "decimal", "required": true},
+          "currency": {"required": true},
+          "reviewer": {},
+          "review": {"required": true, "description": "Pending, reviewed, or assumed for a named scenario."},
+          "note": {}
+        },
+        "unique_by": ["allocation"],
+        "reports": {
+          "by_charge": {"description": "Applied payment amounts by charge.", "group_by": ["charge"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      },
+      "credit_adjustments": {
+        "description": "Asserted, agreed, ordered, or scenario-assumed credits; no credit applies itself.",
+        "fields": {
+          "credit": {"required": true, "description": "Stable credit-adjustment ID."},
+          "term": {"required": true},
+          "charge": {},
+          "effective": {"type": "date", "required": true},
+          "amount": {"type": "decimal", "required": true, "description": "Signed adjustment under an explicit scenario convention."},
+          "currency": {"required": true},
+          "posture": {"required": true},
+          "note": {}
+        },
+        "date": "effective",
+        "unique_by": ["credit"],
+        "reports": {
+          "by_term": {"description": "Explicit credit adjustments by obligation term.", "group_by": ["term"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      },
+      "claims": {
+        "description": "Stable identities of repayment, reimbursement, interest, contribution, offset, and other claims.",
+        "fields": {
+          "claim": {"required": true, "description": "Stable claim ID."},
+          "kind": {"required": true},
+          "claimant": {"required": true},
+          "against": {"required": true},
+          "posture": {"required": true, "description": "For example asserted, disputed, agreed, ordered, or denied."},
+          "date": {"type": "date"},
+          "note": {}
+        },
+        "date": "date",
+        "unique_by": ["claim"]
+      },
+      "claim_amounts": {
+        "description": "Dated asserted, ordered, computed, paid, credited, and remaining amounts for a claim, kept distinct.",
+        "fields": {
+          "entry": {"required": true, "description": "Stable claim-amount observation ID."},
+          "claim": {"required": true},
+          "amount_kind": {"required": true, "description": "Asserted, ordered, computed, paid, credited, or remaining."},
+          "amount": {"type": "decimal", "required": true},
+          "currency": {"required": true},
+          "date": {"type": "date"},
+          "basis": {"description": "Source, calculation, or scenario reference."},
+          "note": {}
+        },
+        "date": "date",
+        "unique_by": ["entry"],
+        "reports": {
+          "by_kind": {"description": "Claim amounts by claim and amount kind.", "group_by": ["claim", "amount_kind"], "unit": "currency", "sum": {"field": "amount"}}
+        }
+      }
+    }
+  }
+}

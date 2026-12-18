@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Collator package, format 2",
+  "type": "object",
+  "required": ["schema_version", "id", "version", "capabilities"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"$ref": "#/$defs/description"},
+    "schema_version": {"type": "integer", "const": 2},
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$"},
+    "version": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$"},
+    "requires": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]{0,63}$"},
+      "additionalProperties": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$"}
+    },
+    "description": {"$ref": "#/$defs/description"},
+    "fence": {"type": "string", "pattern": "\\S", "maxLength": 120},
+    "extensions": {"type": "object", "propertyNames": {"pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"}},
+    "capabilities": {
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "visual": {"$ref": "#/$defs/visual"},
+        "document_formats": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,63}$"},
+          "additionalProperties": {
+            "type": "object", "required": ["status"], "additionalProperties": false,
+            "properties": {
+              "description": {"$ref": "#/$defs/description"},
+              "status": {"type": "string", "enum": ["stable", "candidate"]},
+              "amount_sign": {"type": "integer", "enum": [1, -1]},
+              "allow_preceding_entries": {"type": "boolean"},
+              "signatures": {"type": "array", "items": {
+                "type": "object", "required": ["pattern", "weight"], "additionalProperties": false,
+                "properties": {
+                  "pattern": {"type": "string", "pattern": "\\S"},
+                  "weight": {"type": "integer", "minimum": 1},
+                  "description": {"$ref": "#/$defs/description"}
+                }
+              }},
+              "table": {"type": "object"},
+              "layout": {"type": "object"}
+            }
+          }
+        },
+        "fences": {
+          "type": "object", "minProperties": 1, "propertyNames": {"pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+          "additionalProperties": {
+            "type": "object", "required": ["description", "keeps_out"], "additionalProperties": false,
+            "properties": {
+              "description": {"$ref": "#/$defs/description"},
+              "keeps_out": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["index", "local", "ai", "export", "evidence"]}}
+            }
+          }
+        },
+        "datasets": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"$ref": "#/$defs/dataset"}}
+      }
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
+    "description": {"type": "string", "pattern": "\\S", "maxLength": 1024},
+    "names": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/name"}},
+    "strings": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/description"}},
+    "visual": {
+      "type": "object", "required": ["instructions"], "additionalProperties": false,
+      "properties": {
+        "instructions": {"type": "string", "pattern": "\\S", "maxLength": 8192},
+        "attributes": {"type": "object", "maxProperties": 32, "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"$ref": "#/$defs/attribute"}},
+        "describe": {"type": "object", "maxProperties": 16, "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"type": "string", "pattern": "\\S", "maxLength": 300}},
+        "areas": {"type": "string", "pattern": "\\S", "maxLength": 1024},
+        "match": {"$ref": "#/$defs/match"},
+        "text": {"enum": ["read", "skip"]}
+      }
+    },
+    "attribute": {
+      "anyOf": [
+        {"type": "string", "pattern": "\\S", "maxLength": 300},
+        {
+          "type": "object", "required": ["description"], "additionalProperties": false,
+          "properties": {
+            "description": {"type": "string", "pattern": "\\S", "maxLength": 300},
+            "values": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "\\S", "maxLength": 60}}
+          }
+        }
+      ]
+    },
+    "profile": {
+      "anyOf": [
+        {"type": "string", "enum": ["context", "object"]},
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "like": {"type": "string", "enum": ["context", "object"]},
+            "margin": {}, "tone": {"type": "string", "enum": ["fixed", "as-shot"]}, "side": {"type": "integer"},
+            "revision": {"type": "integer"}, "turns": {"type": "array", "minItems": 1, "items": {}}, "find": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "match": {
+      "anyOf": [
+        {"$ref": "#/$defs/profile"},
+        {
+          "type": "object", "required": ["attribute", "profiles"], "additionalProperties": false,
+          "properties": {
+            "attribute": {"$ref": "#/$defs/name"},
+            "profiles": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/profile"}},
+            "default": {"$ref": "#/$defs/profile"}
+          }
+        }
+      ]
+    },
+    "dataset": {
+      "type": "object", "required": ["fields"], "additionalProperties": false,
+      "properties": {
+        "description": {"$ref": "#/$defs/description"},
+        "fields": {"type": "object", "minProperties": 1, "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"$ref": "#/$defs/field"}},
+        "date": {"$ref": "#/$defs/name"},
+        "require_originals": {"type": "boolean"},
+        "unique_by": {"$ref": "#/$defs/names"},
+        "reports": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"$ref": "#/$defs/report"}}
+      }
+    },
+    "field": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "description": {"$ref": "#/$defs/description"},
+        "type": {"type": "string", "enum": ["text", "decimal", "date"]},
+        "format": {"type": "string", "enum": ["iso", "mdy", "dmy"]},
+        "aliases": {"$ref": "#/$defs/strings"},
+        "required": {"type": "boolean"}
+      }
+    },
+    "report": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "description": {"$ref": "#/$defs/description"},
+        "group_by": {"$ref": "#/$defs/names"},
+        "month": {"type": "boolean"},
+        "unit": {"$ref": "#/$defs/name"},
+        "sum": {"type": "object", "minProperties": 1, "additionalProperties": false, "properties": {"field": {"$ref": "#/$defs/name"}, "plus": {"$ref": "#/$defs/name"}, "minus": {"$ref": "#/$defs/name"}}},
+        "exclude": {"type": "object", "propertyNames": {"$ref": "#/$defs/name"}, "additionalProperties": {"$ref": "#/$defs/strings"}},
+        "latest_by": {"$ref": "#/$defs/names"}
+      }
+    }
+  }
+}

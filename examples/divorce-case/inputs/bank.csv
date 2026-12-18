@@ -1,0 +1,13 @@
+id,date,description,category,amount
+T1,2026-01-02,Rent,Housing,-1600.00
+T2,2026-01-05,Groceries,Food,-188.20
+T3,2026-01-07,Daycare,Child care,-420.00
+T4,2026-01-09,Payroll deposit,Income,1240.00
+T5,2026-01-14,Gas,Transportation,-46.10
+T6,2026-01-23,Payroll deposit,Income,1240.00
+T7,2026-02-02,Rent,Housing,-1600.00
+T8,2026-02-04,Daycare,Child care,-420.00
+T9,2026-02-06,Payroll deposit,Income,744.00
+T10,2026-02-11,Pharmacy,Medical,-38.75
+T11,2026-02-18,Groceries,Food,-205.40
+T12,2026-02-20,Payroll deposit,Income,744.00

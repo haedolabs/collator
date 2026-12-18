@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "rocket-mortgage-statements",
+  "version": "1.1.0",
+  "description": "Rocket Mortgage statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "monthly_native_v1": {
+        "description": "Monthly mortgage statement candidate; balance, escrow, principal, interest, and payment fields are not spending entries.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Rocket Mortgage|ROCKET MORTGAGE|Quicken Loans",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Mortgage Statement|Loan Number",
+            "weight": 3,
+            "description": "Mortgage statement heading"
+          },
+          {
+            "pattern": "Principal Balance|Unpaid Principal Balance|Escrow Balance",
+            "weight": 3,
+            "description": "Mortgage balance fields"
+          },
+          {
+            "pattern": "Payment Due Date|Total Amount Due|Interest Rate",
+            "weight": 2,
+            "description": "Payment and loan terms"
+          }
+        ]
+      }
+    }
+  }
+}

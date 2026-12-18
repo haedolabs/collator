@@ -1,0 +1,494 @@
+{
+  "schema_version": 1,
+  "id": "invented-divorce-finance-lifecycle",
+  "description": "An entirely invented acceptance case for the Divorce Finance adapter contract.",
+  "currency": "USD",
+  "packages": {
+    "accounting": "1.1.0",
+    "financial-chronology": "0.3.0",
+    "divorce-finance": "0.3.0"
+  },
+  "required_lifecycle_stages": [
+    "baseline",
+    "proposal",
+    "agreement",
+    "order",
+    "actual_transfer",
+    "support_charges",
+    "reviewed_payment_allocations",
+    "asserted_claim",
+    "current_actual"
+  ],
+  "datasets": {
+    "accounting": {
+      "balances": [
+        {
+          "date": "2026-05-31",
+          "account": "home",
+          "currency": "USD",
+          "balance": "500000",
+          "kind": "asset",
+          "owner": "joint",
+          "institution": "Invented valuation service",
+          "description": "Baseline value of the invented marital home."
+        },
+        {
+          "date": "2026-05-31",
+          "account": "mortgage",
+          "currency": "USD",
+          "balance": "200000",
+          "kind": "liability",
+          "owner": "joint",
+          "institution": "Invented lender",
+          "description": "Baseline marital mortgage balance."
+        },
+        {
+          "date": "2026-05-31",
+          "account": "checking",
+          "currency": "USD",
+          "balance": "40000",
+          "kind": "asset",
+          "owner": "petitioner",
+          "institution": "Invented bank",
+          "description": "Baseline marital checking balance."
+        },
+        {
+          "date": "2026-05-31",
+          "account": "card",
+          "currency": "USD",
+          "balance": "10000",
+          "kind": "liability",
+          "owner": "respondent",
+          "institution": "Invented card issuer",
+          "description": "Baseline marital card debt."
+        },
+        {
+          "date": "2026-05-31",
+          "account": "brokerage",
+          "currency": "USD",
+          "balance": "100000",
+          "kind": "asset",
+          "owner": "petitioner",
+          "institution": "Invented brokerage",
+          "description": "Baseline nonmarital brokerage balance."
+        },
+        {
+          "date": "2026-08-31",
+          "account": "home",
+          "currency": "USD",
+          "balance": "500000",
+          "kind": "asset",
+          "owner": "joint",
+          "institution": "Invented valuation service",
+          "description": "No actual home retitling is observed."
+        },
+        {
+          "date": "2026-08-31",
+          "account": "mortgage",
+          "currency": "USD",
+          "balance": "200000",
+          "kind": "liability",
+          "owner": "joint",
+          "institution": "Invented lender",
+          "description": "No actual mortgage retitling is observed."
+        },
+        {
+          "date": "2026-08-15",
+          "account": "checking",
+          "currency": "USD",
+          "balance": "40000",
+          "kind": "asset",
+          "owner": "respondent",
+          "institution": "Invented bank",
+          "description": "Observed after the demonstrated checking transfer."
+        },
+        {
+          "date": "2026-08-31",
+          "account": "card",
+          "currency": "USD",
+          "balance": "10000",
+          "kind": "liability",
+          "owner": "respondent",
+          "institution": "Invented card issuer",
+          "description": "Current observed card debt."
+        },
+        {
+          "date": "2026-08-31",
+          "account": "brokerage",
+          "currency": "USD",
+          "balance": "100000",
+          "kind": "asset",
+          "owner": "petitioner",
+          "institution": "Invented brokerage",
+          "description": "Current observed nonmarital brokerage balance."
+        }
+      ],
+      "transactions": [
+        {
+          "date": "2026-06-05",
+          "account": "operating",
+          "currency": "USD",
+          "amount": "6000",
+          "payee": "Invented employer",
+          "description": "Invented monthly income flow.",
+          "category": "Pay",
+          "kind": "income",
+          "owner": "petitioner",
+          "affidavit_line": "Wages",
+          "transaction_id": "income-2026-06"
+        },
+        {
+          "date": "2026-06-10",
+          "account": "operating",
+          "currency": "USD",
+          "amount": "-1200",
+          "payee": "Invented housing provider",
+          "description": "Invented monthly expense flow.",
+          "category": "Housing",
+          "kind": "expense",
+          "owner": "petitioner",
+          "affidavit_line": "Housing",
+          "transaction_id": "expense-2026-06"
+        },
+        {
+          "date": "2026-07-01",
+          "account": "support-account",
+          "currency": "USD",
+          "amount": "-1500",
+          "payee": "Respondent",
+          "description": "Invented July support payment.",
+          "category": "Support",
+          "kind": "support",
+          "owner": "petitioner",
+          "affidavit_line": "Support",
+          "transaction_id": "support-2026-07"
+        },
+        {
+          "date": "2026-08-01",
+          "account": "support-account",
+          "currency": "USD",
+          "amount": "-1500",
+          "payee": "Respondent",
+          "description": "Invented August support payment.",
+          "category": "Support",
+          "kind": "support",
+          "owner": "petitioner",
+          "affidavit_line": "Support",
+          "transaction_id": "support-2026-08"
+        },
+        {
+          "date": "2026-08-02",
+          "account": "support-account",
+          "currency": "USD",
+          "amount": "-200",
+          "payee": "Respondent",
+          "description": "Invented additional reviewed August support payment.",
+          "category": "Support",
+          "kind": "support",
+          "owner": "petitioner",
+          "affidavit_line": "Support",
+          "transaction_id": "support-2026-08-additional"
+        }
+      ]
+    },
+    "financial-chronology": {
+      "items": [
+        {"item": "home", "kind": "asset", "title": "Invented marital home", "owner": "joint", "note": "Stable item identity."},
+        {"item": "mortgage", "kind": "debt", "title": "Invented marital mortgage", "owner": "joint", "note": "Stable item identity."},
+        {"item": "checking", "kind": "asset", "title": "Invented marital checking", "owner": "petitioner", "note": "Stable item identity."},
+        {"item": "card", "kind": "debt", "title": "Invented marital card debt", "owner": "respondent", "note": "Stable item identity."},
+        {"item": "brokerage", "kind": "asset", "title": "Invented nonmarital brokerage", "owner": "petitioner", "note": "Stable item identity."}
+      ],
+      "milestones": [
+        {
+          "milestone": "breakdown-2026-06-01",
+          "date": "2026-06-01",
+          "kind": "marital_breakdown",
+          "asserted_by": "petitioner",
+          "posture": "reviewed",
+          "note": "Selected only for this invented scenario."
+        }
+      ],
+      "classifications": [
+        {
+          "decision": "class-home",
+          "item": "home",
+          "component": "whole",
+          "classification": "marital",
+          "posture": "reviewed",
+          "asserted_by": "petitioner",
+          "date": "2026-05-31",
+          "reason": "Invented reviewed fixture classification.",
+          "reviewer": "reviewer-a",
+          "review": "reviewed"
+        },
+        {
+          "decision": "class-mortgage",
+          "item": "mortgage",
+          "component": "whole",
+          "classification": "marital",
+          "posture": "reviewed",
+          "asserted_by": "petitioner",
+          "date": "2026-05-31",
+          "reason": "Invented reviewed fixture classification.",
+          "reviewer": "reviewer-a",
+          "review": "reviewed"
+        },
+        {
+          "decision": "class-checking",
+          "item": "checking",
+          "component": "whole",
+          "classification": "marital",
+          "posture": "reviewed",
+          "asserted_by": "respondent",
+          "date": "2026-05-31",
+          "reason": "Invented reviewed fixture classification.",
+          "reviewer": "reviewer-a",
+          "review": "reviewed"
+        },
+        {
+          "decision": "class-card",
+          "item": "card",
+          "component": "whole",
+          "classification": "marital",
+          "posture": "reviewed",
+          "asserted_by": "respondent",
+          "date": "2026-05-31",
+          "reason": "Invented reviewed fixture classification.",
+          "reviewer": "reviewer-a",
+          "review": "reviewed"
+        },
+        {
+          "decision": "class-brokerage",
+          "item": "brokerage",
+          "component": "whole",
+          "classification": "nonmarital",
+          "posture": "reviewed",
+          "asserted_by": "petitioner",
+          "date": "2026-05-31",
+          "reason": "Invented reviewed fixture classification.",
+          "reviewer": "reviewer-a",
+          "review": "reviewed"
+        }
+      ],
+      "positions": [
+        {
+          "position": "position-proposal",
+          "date": "2026-06-15",
+          "kind": "proposal",
+          "party": "petitioner",
+          "version": "proposal-1",
+          "supersedes": "",
+          "note": "A party proposal, not an agreement, order, or transfer."
+        },
+        {
+          "position": "position-agreement",
+          "date": "2026-07-01",
+          "kind": "agreement",
+          "party": "",
+          "version": "agreement-1",
+          "supersedes": "",
+          "note": "The invented agreement remains distinct from later performance."
+        },
+        {
+          "position": "position-order",
+          "date": "2026-07-15",
+          "kind": "order",
+          "party": "",
+          "version": "order-1",
+          "supersedes": "",
+          "note": "The invented order remains distinct from actual performance."
+        }
+      ],
+      "allocations": [
+        {"allocation": "allocation-proposal-home", "position": "position-proposal", "item": "home", "component": "whole", "party": "respondent", "share": "1", "amount": "500000", "currency": "USD", "note": "Proposal only."},
+        {"allocation": "allocation-proposal-mortgage", "position": "position-proposal", "item": "mortgage", "component": "whole", "party": "respondent", "share": "1", "amount": "200000", "currency": "USD", "note": "Proposal only."},
+        {"allocation": "allocation-proposal-checking", "position": "position-proposal", "item": "checking", "component": "whole", "party": "petitioner", "share": "1", "amount": "40000", "currency": "USD", "note": "Proposal only."},
+        {"allocation": "allocation-agreement-home", "position": "position-agreement", "item": "home", "component": "whole", "party": "petitioner", "share": "1", "amount": "500000", "currency": "USD", "note": "Agreement allocation, not actual performance."},
+        {"allocation": "allocation-agreement-mortgage", "position": "position-agreement", "item": "mortgage", "component": "whole", "party": "petitioner", "share": "1", "amount": "200000", "currency": "USD", "note": "Agreement allocation, not actual performance."},
+        {"allocation": "allocation-agreement-checking", "position": "position-agreement", "item": "checking", "component": "whole", "party": "respondent", "share": "1", "amount": "40000", "currency": "USD", "note": "Agreement allocation, not actual performance."},
+        {"allocation": "allocation-order-home", "position": "position-order", "item": "home", "component": "whole", "party": "petitioner", "share": "1", "amount": "500000", "currency": "USD", "note": "Ordered allocation without an observed home transfer."},
+        {"allocation": "allocation-order-mortgage", "position": "position-order", "item": "mortgage", "component": "whole", "party": "petitioner", "share": "1", "amount": "200000", "currency": "USD", "note": "Ordered allocation without an observed mortgage transfer."},
+        {"allocation": "allocation-order-checking", "position": "position-order", "item": "checking", "component": "whole", "party": "respondent", "share": "1", "amount": "40000", "currency": "USD", "note": "Ordered allocation later linked to actual performance."}
+      ],
+      "transfers": [
+        {
+          "transfer": "transfer-checking-2026-08-15",
+          "position": "position-order",
+          "allocation": "allocation-order-checking",
+          "item": "checking",
+          "component": "whole",
+          "party": "respondent",
+          "date": "2026-08-15",
+          "kind": "payment",
+          "amount": "40000",
+          "currency": "USD",
+          "note": "Demonstrated performance, separate from every position."
+        }
+      ],
+      "obligation_terms": [
+        {
+          "term": "term-child-support",
+          "instrument": "position-order",
+          "version": "order-1",
+          "kind": "child_support",
+          "payor": "petitioner",
+          "payee": "respondent",
+          "start": "2026-07-01",
+          "end": "2026-08-31",
+          "amount": "1500",
+          "currency": "USD",
+          "frequency": "monthly",
+          "posture": "ordered",
+          "note": "Two complete invented monthly periods."
+        }
+      ],
+      "charges": [
+        {
+          "charge": "charge-2026-07",
+          "term": "term-child-support",
+          "period": "2026-07",
+          "due": "2026-07-01",
+          "amount": "1500",
+          "currency": "USD",
+          "basis": "ordered",
+          "note": "First complete covered period."
+        },
+        {
+          "charge": "charge-2026-08",
+          "term": "term-child-support",
+          "period": "2026-08",
+          "due": "2026-08-01",
+          "amount": "1500",
+          "currency": "USD",
+          "basis": "ordered",
+          "note": "Second complete covered period."
+        }
+      ],
+      "payment_allocations": [
+        {
+          "allocation": "payment-application-2026-07",
+          "payment": "support-2026-07",
+          "charge": "charge-2026-07",
+          "amount": "1500",
+          "currency": "USD",
+          "reviewer": "reviewer-a",
+          "review": "reviewed",
+          "note": "Reviewed application of an invented Accounting payment."
+        },
+        {
+          "allocation": "payment-application-2026-08",
+          "payment": "support-2026-08",
+          "charge": "charge-2026-08",
+          "amount": "1500",
+          "currency": "USD",
+          "reviewer": "reviewer-a",
+          "review": "reviewed",
+          "note": "Reviewed application of an invented Accounting payment."
+        },
+        {
+          "allocation": "payment-application-2026-08-additional",
+          "payment": "support-2026-08-additional",
+          "charge": "charge-2026-08",
+          "amount": "200",
+          "currency": "USD",
+          "reviewer": "reviewer-a",
+          "review": "reviewed",
+          "note": "The additional payment remains visible as a positive difference."
+        }
+      ],
+      "claims": [
+        {
+          "claim": "claim-reimbursement",
+          "kind": "reimbursement",
+          "claimant": "petitioner",
+          "against": "respondent",
+          "posture": "asserted",
+          "date": "2026-08-20",
+          "note": "A party assertion with no actual-net inclusion."
+        }
+      ],
+      "claim_amounts": [
+        {
+          "entry": "claim-reimbursement-asserted",
+          "claim": "claim-reimbursement",
+          "amount_kind": "asserted",
+          "amount": "2500",
+          "currency": "USD",
+          "date": "2026-08-20",
+          "basis": "petitioner assertion",
+          "note": "Outside actual net unless a reviewed instrument or scenario includes it."
+        }
+      ]
+    }
+  },
+  "expected": {
+    "baseline": {
+      "milestone": "breakdown-2026-06-01",
+      "breakdown_date": "2026-06-01",
+      "as_of": "2026-05-31",
+      "marital_assets": "540000",
+      "marital_debts": "210000",
+      "marital_net": "330000",
+      "nonmarital_assets": "100000",
+      "nonmarital_debts": "0",
+      "nonmarital_net": "100000",
+      "recorded_assets": "640000",
+      "recorded_debts": "210000"
+    },
+    "positions": {
+      "proposal": "position-proposal",
+      "agreement": "position-agreement",
+      "order": "position-order"
+    },
+    "agreement_allocations": {
+      "home": {"party": "petitioner", "amount": "500000"},
+      "mortgage": {"party": "petitioner", "amount": "200000"},
+      "checking": {"party": "respondent", "amount": "40000"}
+    },
+    "actual_transfer": {
+      "transfer": "transfer-checking-2026-08-15",
+      "position": "position-order",
+      "allocation": "allocation-order-checking",
+      "item": "checking",
+      "party": "respondent",
+      "date": "2026-08-15",
+      "amount": "40000"
+    },
+    "support": {
+      "term": "term-child-support",
+      "charge_ids": ["charge-2026-07", "charge-2026-08"],
+      "covered_periods": ["2026-07", "2026-08"],
+      "coverage": "complete",
+      "ordered": "3000",
+      "reviewed_payments": "3200",
+      "difference": "200",
+      "underpaid": "0",
+      "overpaid": "200"
+    },
+    "claim": {
+      "claim": "claim-reimbursement",
+      "posture": "asserted",
+      "amount_kind": "asserted",
+      "amount": "2500",
+      "actual_net_contribution": "0"
+    },
+    "flows": {
+      "transaction_ids": ["income-2026-06", "expense-2026-06"],
+      "income_net": "6000",
+      "expense_net": "-1200",
+      "excluded_from_balance_totals": true
+    },
+    "current_actual": {
+      "as_of": "2026-08-31",
+      "parties": {
+        "petitioner": {"assets": "100000", "debts": "0", "net": "100000"},
+        "respondent": {"assets": "40000", "debts": "10000", "net": "30000"},
+        "joint": {"assets": "500000", "debts": "200000", "net": "300000"}
+      },
+      "home_recorded_owner": "joint",
+      "checking_recorded_owner": "respondent",
+      "asserted_claim_contribution": "0"
+    }
+  }
+}

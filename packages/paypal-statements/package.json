@@ -1,0 +1,109 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "paypal-statements",
+  "version": "1.1.0",
+  "description": "PayPal statement and transaction-history formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled PayPal statement candidate; period and native transaction-group rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "PayPal|PAYPAL",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Monthly Statement|Statement Period",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Account ID|PayPal Balance",
+            "weight": 2,
+            "description": "Account identifier"
+          }
+        ]
+      },
+      "consolidated_native_v1": {
+        "description": "Consolidated PayPal statement candidate; period splitting is not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "PayPal|PAYPAL",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Consolidated Statement|Activity Report|Account Activity",
+            "weight": 3,
+            "description": "Consolidated heading"
+          },
+          {
+            "pattern": "Balance Summary|Summary of Activity",
+            "weight": 2,
+            "description": "Summary section"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly PayPal statement candidate; amount, fee, total, and funding-component rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "PayPal|PAYPAL",
+            "weight": 3,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Express Checkout Payment|Mobile Payment|User Initiated Withdrawal",
+            "weight": 3,
+            "description": "PayPal transaction text"
+          },
+          {
+            "pattern": "AMOUNT|Amount",
+            "weight": 1,
+            "description": "Amount field"
+          },
+          {
+            "pattern": "FEES|Fees",
+            "weight": 1,
+            "description": "Fee field"
+          },
+          {
+            "pattern": "TOTAL|Total",
+            "weight": 1,
+            "description": "Total field"
+          }
+        ]
+      },
+      "transaction_history_native_v1": {
+        "description": "PayPal transaction-history candidate; schemas and party attribution are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "PayPal|PAYPAL",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Transaction History|Transaction Details",
+            "weight": 3,
+            "description": "History heading"
+          },
+          {
+            "pattern": "Transaction ID|Gross|Net",
+            "weight": 2,
+            "description": "Transaction columns"
+          }
+        ]
+      }
+    }
+  }
+}

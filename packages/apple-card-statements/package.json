@@ -1,0 +1,356 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "apple-card-statements",
+  "version": "1.3.0",
+  "description": "Apple Card statement and export formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "csv_v1": {
+        "description": "Apple Card transaction CSV export.",
+        "status": "stable",
+        "table": {
+          "map": {
+            "date": "Transaction Date",
+            "amount": "Amount (USD)",
+            "description": "Description"
+          },
+          "amount_sign": -1,
+          "date_format": "mdy"
+        },
+        "signatures": [
+          {
+            "pattern": "Transaction Date,Clearing Date,Description",
+            "weight": 4,
+            "description": "CSV header"
+          },
+          {
+            "pattern": "Amount \\(USD\\)",
+            "weight": 2,
+            "description": "CSV amount"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Generic monthly Apple Card native candidate; use a proven exact variant when its printed sections agree.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Previous Total Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Total payments for this period",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Daily Cash Adjustment",
+            "weight": 1,
+            "description": "Daily Cash activity"
+          }
+        ]
+      },
+      "bundled_native_v1": {
+        "description": "Generic bundled Apple Card native candidate; mixed or otherwise unproven bundles remain candidates.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Apple Card|Goldman Sachs Bank USA",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Previous Total Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Total payments for this period",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Statement",
+            "weight": 1,
+            "description": "Statement text"
+          }
+        ]
+      },
+      "monthly_without_installments_v1": {
+        "description": "Stable monthly Apple Card native layout without a Monthly Installments section.",
+        "status": "stable",
+        "layout": {
+          "period": "(?P<since>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?P<until>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)",
+          "period_month_names": true,
+          "entry": "(?P<date>\\d{2}/\\d{2}/\\d{4}) (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b)(?P<description>.+?)(?:(?: Daily Cash Adjustment)? (?:(?:-?\\d+%(?: Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?)?|Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?))(?: (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?)?(?: (?P<description_suffix>TRANSACTION #[0-9a-fA-F]+))?(?: (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?",
+          "continuation": [
+            "(?P<description>\\(RETURN\\))",
+            "Daily Cash Adjustment -?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "control_continuation": [
+            "(?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "ignore": [
+            "(?!(?:(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$)(?!(?:(?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)|\\d{2}/\\d{2}/\\d{4} (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b).+|\\(RETURN\\)|Daily Cash Adjustment -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|-?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2} (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Previous Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total payments for this period (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total charges, credits and returns(?: for this period)?:?(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|Total financed (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$).*"
+          ],
+          "controls": {
+            "opening": "Previous Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "closing": "Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          },
+          "net_controls": [
+            {
+              "name": "payments",
+              "entries": "^(?!.* -?\\d+%)(?!.*TRANSACTION #[0-9a-fA-F]+)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$)).*$",
+              "control": "Total payments for this period (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            },
+            {
+              "name": "charges",
+              "entries": "^(?!.*TRANSACTION #[0-9a-fA-F]+)(?!(?!.* -?\\d+%)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$))).*$",
+              "control": "Total charges, credits and returns(?: for this period)?:?(?: (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?"
+            }
+          ],
+          "line_groups": {
+            "metadata_continuation": [
+              "(?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+              "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            ],
+            "metadata_multiple": [
+              "reward"
+            ],
+            "additional_postings": [
+              {
+                "name": "daily_adjustment",
+                "inherits": [
+                  "date"
+                ],
+                "entry": "(?:\\d{2}/\\d{2}/\\d{4} .+ \\(RETURN\\) )?(?P<description>Daily Cash Adjustment) -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?",
+                "continuation": [
+                  "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+                ]
+              }
+            ]
+          },
+          "join_fields": {
+            "description": [
+              "description",
+              "description_suffix"
+            ]
+          }
+        },
+        "amount_sign": -1,
+        "allow_preceding_entries": true,
+        "signatures": [
+          {
+            "pattern": "Previous Total Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Total payments for this period",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Total charges, credits and returns",
+            "weight": 2,
+            "description": "Activity control"
+          }
+        ]
+      },
+      "bundled_without_installments_v1": {
+        "description": "Stable bundled Apple Card native layout with printed periods and no Monthly Installments section.",
+        "status": "stable",
+        "layout": {
+          "period": "(?P<since>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?P<until>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)",
+          "period_month_names": true,
+          "entry": "(?P<date>\\d{2}/\\d{2}/\\d{4}) (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b)(?P<description>.+?)(?:(?: Daily Cash Adjustment)? (?:(?:-?\\d+%(?: Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?)?|Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?))(?: (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?)?(?: (?P<description_suffix>TRANSACTION #[0-9a-fA-F]+))?(?: (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?",
+          "continuation": [
+            "(?P<description>\\(RETURN\\))",
+            "Daily Cash Adjustment -?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "control_continuation": [
+            "(?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "ignore": [
+            "(?!(?:(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$)(?!(?:(?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)|\\d{2}/\\d{2}/\\d{4} (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b).+|\\(RETURN\\)|Daily Cash Adjustment -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|-?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2} (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Previous Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total payments for this period (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total charges, credits and returns(?: for this period)?:?(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|Total financed (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$).*"
+          ],
+          "controls": {
+            "opening": "Previous Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "closing": "Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          },
+          "net_controls": [
+            {
+              "name": "payments",
+              "entries": "^(?!.* -?\\d+%)(?!.*TRANSACTION #[0-9a-fA-F]+)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$)).*$",
+              "control": "Total payments for this period (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            },
+            {
+              "name": "charges",
+              "entries": "^(?!.*TRANSACTION #[0-9a-fA-F]+)(?!(?!.* -?\\d+%)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$))).*$",
+              "control": "Total charges, credits and returns(?: for this period)?:?(?: (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?"
+            }
+          ],
+          "line_groups": {
+            "metadata_continuation": [
+              "(?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+              "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            ],
+            "metadata_multiple": [
+              "reward"
+            ],
+            "additional_postings": [
+              {
+                "name": "daily_adjustment",
+                "inherits": [
+                  "date"
+                ],
+                "entry": "(?:\\d{2}/\\d{2}/\\d{4} .+ \\(RETURN\\) )?(?P<description>Daily Cash Adjustment) -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?",
+                "continuation": [
+                  "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+                ]
+              }
+            ]
+          },
+          "join_fields": {
+            "description": [
+              "description",
+              "description_suffix"
+            ]
+          }
+        },
+        "amount_sign": -1,
+        "allow_preceding_entries": true,
+        "signatures": [
+          {
+            "pattern": "Previous Total Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Total payments for this period",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Total charges, credits and returns",
+            "weight": 2,
+            "description": "Activity control"
+          },
+          {
+            "pattern": "Statement|STATEMENT",
+            "weight": 1,
+            "description": "Statement text"
+          }
+        ]
+      },
+      "monthly_installments_v1": {
+        "description": "Stable monthly Apple Card native layout with financed entries and their printed Total financed control.",
+        "status": "stable",
+        "layout": {
+          "period": "(?P<since>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?P<until>[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)",
+          "period_month_names": true,
+          "entry": "(?P<date>\\d{2}/\\d{2}/\\d{4}) (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b)(?P<description>.+?)(?:(?: Daily Cash Adjustment)? (?:(?:-?\\d+%(?: Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?)?|Daily Cash at [A-Za-z]+(?: (?:Spring|Summer|Fall|Winter) \\d{4} [A-Za-z]+ \\d+% Offer)?(?: -?\\d+%)?))(?: (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?)?(?: (?P<description_suffix>TRANSACTION #[0-9a-fA-F]+))?(?: (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?",
+          "continuation": [
+            "(?P<description>\\(RETURN\\))",
+            "Daily Cash Adjustment -?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}) (?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "control_continuation": [
+            "(?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          ],
+          "ignore": [
+            "(?!(?:(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$)(?!(?:(?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?) — (?:[A-Za-z]+ \\d{1,2}(?:, \\d{4})?)|\\d{2}/\\d{2}/\\d{4} (?!(?i:Minimum Payment Due|Payment Due Date|Statement Closing Date|Late Payment Warning|Minimum Payment Warning|Previous Total Balance|Total Balance|New Balance|Credit Limit|Available Credit)\\b).+|\\(RETURN\\)|Daily Cash Adjustment -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|-?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2} (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Previous Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total Balance (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total payments for this period (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Total charges, credits and returns(?: for this period)?:?(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?|Total financed (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})$).*"
+          ],
+          "controls": {
+            "opening": "Previous Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "closing": "Total Balance (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          },
+          "net_controls": [
+            {
+              "name": "payments",
+              "entries": "^(?!.* -?\\d+%)(?!.*TRANSACTION #[0-9a-fA-F]+)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$)).*$",
+              "control": "Total payments for this period (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            },
+            {
+              "name": "charges",
+              "entries": "^(?!.*TRANSACTION #[0-9a-fA-F]+)(?!(?!.* -?\\d+%)\\d{2}/\\d{2}/\\d{4} (?i:ACH DEPOSIT\\b|ACH PAYMENT\\b|(?:Apple Cash|Electronic|Online|Automatic|Auto|Scheduled|Direct|Bank|Bill|Check|Mobile|Phone|Returned) Payment\\b|Payment(?: -| Thank You| Received| from|\\s+(?:-\\$|\\$-)|$))).*$",
+              "control": "Total charges, credits and returns(?: for this period)?:?(?: (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}))?"
+            },
+            {
+              "name": "financed",
+              "entries": "^.*TRANSACTION #[0-9a-fA-F]+(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?$",
+              "control": "Total financed (?P<value>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            }
+          ],
+          "line_groups": {
+            "metadata_continuation": [
+              "(?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+              "-?\\d+% (?P<reward>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            ],
+            "metadata_multiple": [
+              "reward"
+            ],
+            "additional_postings": [
+              {
+                "name": "daily_adjustment",
+                "inherits": [
+                  "date"
+                ],
+                "entry": "(?:\\d{2}/\\d{2}/\\d{4} .+ \\(RETURN\\) )?(?P<description>Daily Cash Adjustment) -?\\d+% (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?: (?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})?",
+                "continuation": [
+                  "(?P<amount>(?:[-+]\\$?|\\$[-+]?)?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+                ]
+              }
+            ]
+          },
+          "join_fields": {
+            "description": [
+              "description",
+              "description_suffix"
+            ]
+          }
+        },
+        "amount_sign": -1,
+        "allow_preceding_entries": true,
+        "signatures": [
+          {
+            "pattern": "Previous Total Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Total payments for this period",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Total charges, credits and returns",
+            "weight": 2,
+            "description": "Activity control"
+          },
+          {
+            "pattern": "Apple Card Monthly Installments",
+            "weight": 5,
+            "description": "Installment section"
+          },
+          {
+            "pattern": "Total financed",
+            "weight": 3,
+            "description": "Financed control"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "amazon-order-records",
+  "version": "1.1.0",
+  "description": "Amazon order and item history formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "orders_csv_v1": {
+        "description": "Amazon order-history export candidate; repeated orders and refund lifecycle identity are not proven.",
+        "status": "candidate",
+        "table": {
+          "map": {
+            "transaction_id": "orderId",
+            "date": "date",
+            "amount": "total",
+            "description": "itemTitles"
+          },
+          "date_format": "iso"
+        },
+        "signatures": [
+          {
+            "pattern": "orderId,date,total",
+            "weight": 4,
+            "description": "Order export header"
+          },
+          {
+            "pattern": "shipmentStatus|returnStatus|refundAmount",
+            "weight": 2,
+            "description": "Order lifecycle fields"
+          }
+        ]
+      }
+    }
+  }
+}

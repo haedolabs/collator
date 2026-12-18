@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "forbright-statements",
+  "version": "1.1.0",
+  "description": "Forbright statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled Forbright statement candidate; account and period layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Forbright Bank|Forbright|FORBRIGHT",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Statement Period|Statement Date|Account Statement",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Growth Savings|Savings Account|Certificate of Deposit|Money Market",
+            "weight": 2,
+            "description": "Account product"
+          },
+          {
+            "pattern": "Beginning Balance|Ending Balance|Interest Earned|Annual Percentage Yield",
+            "weight": 2,
+            "description": "Balance and interest summary"
+          }
+        ]
+      }
+    }
+  }
+}

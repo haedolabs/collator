@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "xerox-payroll",
+  "version": "1.0.0",
+  "description": "Xerox and ADP earnings-statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "pay_statement_native_v1": {
+        "description": "Xerox earnings-statement candidate; deduction and YTD layouts are not cash-disbursement proof.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Additional Deductions",
+            "weight": 3,
+            "description": "Deduction section"
+          },
+          {
+            "pattern": "Child Support",
+            "weight": 2,
+            "description": "Deduction label"
+          },
+          {
+            "pattern": "Year-To-Date|YTD",
+            "weight": 2,
+            "description": "YTD control"
+          },
+          {
+            "pattern": "Period Beg/End",
+            "weight": 2,
+            "description": "Pay period"
+          }
+        ]
+      }
+    }
+  }
+}

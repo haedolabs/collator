@@ -1,0 +1,78 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "citi-simplicity-statements",
+  "version": "1.2.0",
+  "description": "Citi Simplicity statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "native_v1": {
+        "description": "Native Citi Simplicity activity and summary layout.",
+        "status": "stable",
+        "layout": {
+          "entry": "(?P<date>\\d{2}/\\d{2})(?: \\d{2}/\\d{2})? (?P<description>.+?) (?P<amount>(?:[+-]?\\$|\\$[+-]?)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+          "ignore": [
+            "(?!(?:\\d{2}/\\d{2} .*\\d\\.\\d{2}(?![\\d%]).*|Billing Period: \\d{2}/\\d{2}/\\d{2}-\\d{2}/\\d{2}/\\d{2}|(?:Previous|New) [Bb]alance (?:[-+]?\\$|\\$[-+]?)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Payments (?:-\\$|\\$-|\\$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Credits (?:-\\$|\\$-|\\$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|Purchases (?:\\+?\\$|\\$\\+)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|(?i:(?:fees(?: charged)?|interest(?: charged)?|balance transfers?|cash advances?)) (?:[-+]?\\$?|\\$[-+]?)(?!0+\\.00$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|(?i:(?:(?:late|annual(?: membership)?|balance transfer|cash advance|returned payment|foreign transaction|plan|overlimit) fee\\b(?!.*\\bup to\\b).*|interest charge\\b.*|total (?:fees|interest) for this period)) (?:[-+]?\\$?|\\$[-+]?)(?!0+\\.00$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}|(?!(?i:new balance as of \\d{2}/\\d{2}/\\d{2}: |total (?:fees|interest) charged in \\d{4} ))(?:(?:.*[^\\d])?[-‐-―−]\\s?\\$?(?!0+\\.00(?!\\d))(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?![\\d%]).*|.*\\$[-‐-―−](?!0+\\.00(?!\\d))(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?![\\d%]).*|.*\\(\\$?(?!0+\\.00(?!\\d))(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}\\).*|.*(?!0+\\.00(?!\\d))(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?:[-‐-―−](?!\\s?\\$?\\d)| ?(?i:cr)\\b).*))$).*"
+          ],
+          "controls": {
+            "opening": "Previous [Bb]alance (?P<value>(?:[-+]?\\$|\\$[-+]?)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})",
+            "closing": "New [Bb]alance (?P<value>(?:[-+]?\\$|\\$[-+]?)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+          },
+          "net_controls": [
+            {
+              "name": "payments",
+              "entries": "^\\d{2}/\\d{2}(?: \\d{2}/\\d{2})? (?i:(?:(?:online|autopay|auto|ach|electronic|mobile|check|phone|mail|bill|direct) )?payment\\b.*|autopay\\b.*|.*auto-pmt\\b.*|thank you - .*payment\\b.*) (?:-\\$|\\$-)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}$",
+              "control": "Payments (?P<value>(?:-\\$|\\$-|\\$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            },
+            {
+              "name": "credits",
+              "entries": "^(?!\\d{2}/\\d{2}(?: \\d{2}/\\d{2})? (?i:(?:(?:online|autopay|auto|ach|electronic|mobile|check|phone|mail|bill|direct) )?payment\\b.*|autopay\\b.*|.*auto-pmt\\b.*|thank you - .*payment\\b.*) (?:-\\$|\\$-))\\d{2}/\\d{2}(?: \\d{2}/\\d{2})? .+ (?:-\\$|\\$-)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}$",
+              "control": "Credits (?P<value>(?:-\\$|\\$-|\\$)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            },
+            {
+              "name": "purchases",
+              "entries": "^\\d{2}/\\d{2}(?: \\d{2}/\\d{2})? .+ (?:\\+?\\$|\\$\\+)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}$",
+              "control": "Purchases (?P<value>(?:\\+?\\$|\\$\\+)(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})"
+            }
+          ],
+          "period": "Billing Period: (?P<since>\\d{2}/\\d{2}/\\d{2})-(?P<until>\\d{2}/\\d{2}/\\d{2})",
+          "context": {},
+          "period_century": 2000
+        },
+        "amount_sign": -1,
+        "allow_preceding_entries": true,
+        "signatures": [
+          {
+            "pattern": "Billing Period: \\d{2}/\\d{2}/\\d{2}-\\d{2}/\\d{2}/\\d{2}",
+            "weight": 4,
+            "description": "Statement period"
+          },
+          {
+            "pattern": "Account number ending in: \\d{4}",
+            "weight": 3,
+            "description": "Masked account suffix"
+          },
+          {
+            "pattern": "Sale Date",
+            "weight": 2,
+            "description": "Activity date heading"
+          },
+          {
+            "pattern": "Payments -?\\$",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Purchases \\+?\\$",
+            "weight": 2,
+            "description": "Purchases control"
+          }
+        ]
+      }
+    }
+  }
+}

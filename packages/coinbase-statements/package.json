@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "coinbase-statements",
+  "version": "1.1.0",
+  "description": "Coinbase statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled Coinbase statement candidate; account and period layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Coinbase|COINBASE",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Account Statement|Statement Period|Transaction History",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Portfolio Balance|Asset Summary|Digital Assets|Balance Summary",
+            "weight": 2,
+            "description": "Asset summary"
+          },
+          {
+            "pattern": "Asset|Quantity|Spot Price|Transaction Type",
+            "weight": 2,
+            "description": "Holdings and transaction fields"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "american-express-statements",
+  "version": "1.2.0",
+  "description": "American Express statement and activity formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "mixed_csv_v1": {
+        "description": "Mixed-card American Express CSV; each inventory declares its exact card selection.",
+        "status": "stable",
+        "table": {
+          "map": {
+            "date": "Date",
+            "amount": "Amount",
+            "description": "Description"
+          },
+          "amount_sign": -1,
+          "date_format": "mdy",
+          "require_select": ["Card Member", "Account #"]
+        },
+        "signatures": [
+          {
+            "pattern": "Date,Description,Card Member,Account #,Amount",
+            "weight": 4,
+            "description": "Mixed-card CSV header"
+          }
+        ]
+      },
+      "activity_native_v1": {
+        "description": "American Express portal activity candidate; full-year and overlap rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "American Express|AMERICAN EXPRESS",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Activity|ACTIVITY",
+            "weight": 2,
+            "description": "Activity text"
+          }
+        ]
+      },
+      "bundled_native_v1": {
+        "description": "Bundled American Express statement candidate; card and period selection are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "American Express|AMERICAN EXPRESS",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Closing Date|Statement Closing Date",
+            "weight": 3,
+            "description": "Statement closing date"
+          },
+          {
+            "pattern": "Account Ending \\d-\\d{5}|Account Ending \\d{5}",
+            "weight": 2,
+            "description": "Masked account suffix"
+          },
+          {
+            "pattern": "Statement of Account|Billing Period",
+            "weight": 2,
+            "description": "Statement heading"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly American Express statement candidate; multiline and mixed-card rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "American Express|AMERICAN EXPRESS",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Payments and Credits|New Charges",
+            "weight": 3,
+            "description": "Summary sections"
+          },
+          {
+            "pattern": "Card Member",
+            "weight": 2,
+            "description": "Card member section"
+          },
+          {
+            "pattern": "New Balance|Previous Balance",
+            "weight": 2,
+            "description": "Balance summary"
+          }
+        ]
+      }
+    }
+  }
+}

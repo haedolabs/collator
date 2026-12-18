@@ -1,0 +1,145 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "usbank-statements",
+  "version": "1.1.0",
+  "description": "U.S. Bank statement and activity export formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "csv_v1": {
+        "description": "U.S. Bank transaction CSV export.",
+        "status": "stable",
+        "table": {
+          "map": {
+            "date": "Date",
+            "amount": "Amount",
+            "description": "Name"
+          },
+          "amount_sign": 1,
+          "date_format": "iso"
+        },
+        "signatures": [
+          {
+            "pattern": "Date,Transaction,Name,Memo,Amount",
+            "weight": 4,
+            "description": "CSV header"
+          },
+          {
+            "pattern": "MONTHLY MAINTENANCE FEE",
+            "weight": 1,
+            "description": "Bank fee activity"
+          }
+        ]
+      },
+      "activity_native_v1": {
+        "description": "U.S. Bank activity-history candidate; exact periods and PDF layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "U\\.S\\. Bank|US Bank|U\\.S\\. Bancorp",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Account Activity|Transaction History|Activity Summary",
+            "weight": 2,
+            "description": "Activity section"
+          }
+        ]
+      },
+      "shared_bundle_native_v1": {
+        "description": "Shared U.S. Bank bundle candidate; account selection is not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "U\\.S\\. Bank|US Bank|U\\.S\\. Bancorp",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Combined Statement|Consolidated Statement|Account Summary",
+            "weight": 3,
+            "description": "Bundle heading"
+          },
+          {
+            "pattern": "Statement Period",
+            "weight": 2,
+            "description": "Statement period"
+          }
+        ]
+      },
+      "savings_native_v1": {
+        "description": "U.S. Bank savings statement candidate; interest and transfer layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "U\\.S\\. Bank|US Bank|U\\.S\\. Bancorp",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Savings Account|Standard Savings|Package Money Market|Elite Money Market",
+            "weight": 3,
+            "description": "Savings product"
+          },
+          {
+            "pattern": "Interest Paid|Interest Earned|Annual Percentage Yield",
+            "weight": 2,
+            "description": "Savings interest"
+          }
+        ]
+      },
+      "checking_native_v1": {
+        "description": "U.S. Bank checking statement candidate; account and period layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "U\\.S\\. Bank|US Bank|U\\.S\\. Bancorp",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Checking Account|Easy Checking|Gold Checking|Smartly Checking",
+            "weight": 3,
+            "description": "Checking product"
+          },
+          {
+            "pattern": "Deposits / Credits|Other Withdrawals|Checks Paid",
+            "weight": 2,
+            "description": "Checking sections"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "U.S. Bank monthly statement candidate; balance, multiline, and OCR rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "U\\.S\\. Bank|US Bank|U\\.S\\. Bancorp",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Statement Period|Billing Cycle",
+            "weight": 2,
+            "description": "Statement period"
+          },
+          {
+            "pattern": "Account Number:?\\s*[X*•\\s-]{0,32}\\d{4}",
+            "weight": 2,
+            "description": "Masked account number"
+          },
+          {
+            "pattern": "Beginning Balance|Previous Balance",
+            "weight": 2,
+            "description": "Opening balance"
+          }
+        ]
+      }
+    }
+  }
+}

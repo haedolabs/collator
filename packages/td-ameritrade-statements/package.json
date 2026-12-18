@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "td-ameritrade-statements",
+  "version": "1.1.0",
+  "description": "TD Ameritrade statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "monthly_native_v1": {
+        "description": "Monthly TD Ameritrade statement candidate; Schwab layouts are not assumed.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "TD Ameritrade|TD AMERITRADE",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Reporting Period|Statement Period|Statement for",
+            "weight": 3,
+            "description": "Statement period"
+          },
+          {
+            "pattern": "Account Summary|Portfolio Summary|Total Account Value",
+            "weight": 2,
+            "description": "Account summary"
+          },
+          {
+            "pattern": "Market Value|Positions|Cash Sweep|Realized Gain/Loss",
+            "weight": 2,
+            "description": "Brokerage holdings"
+          }
+        ]
+      }
+    }
+  }
+}

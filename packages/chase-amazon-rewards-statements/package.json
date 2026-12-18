@@ -1,0 +1,72 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "chase-amazon-rewards-statements",
+  "version": "1.1.0",
+  "description": "Historical Chase Amazon Rewards statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled historical Chase Amazon Rewards statement candidate; product and period rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Amazon Rewards|Amazon\\.com Rewards",
+            "weight": 4,
+            "description": "Card product"
+          },
+          {
+            "pattern": "JPMorgan Chase|Chase Card Services|CHASE",
+            "weight": 3,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Opening/Closing Date \\d{2}/\\d{2}/\\d{2} - \\d{2}/\\d{2}/\\d{2}",
+            "weight": 3,
+            "description": "Statement period"
+          },
+          {
+            "pattern": "Account Number: XXXX XXXX XXXX \\d{4}",
+            "weight": 2,
+            "description": "Masked account number"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly historical Chase Amazon Rewards statement candidate; the Prime layout is not assumed.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Amazon Rewards|Amazon\\.com Rewards",
+            "weight": 4,
+            "description": "Card product"
+          },
+          {
+            "pattern": "JPMorgan Chase|Chase Card Services|CHASE",
+            "weight": 3,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Payment, Credits -?\\$",
+            "weight": 2,
+            "description": "Payments control"
+          },
+          {
+            "pattern": "Purchases \\+?\\$",
+            "weight": 2,
+            "description": "Purchases control"
+          },
+          {
+            "pattern": "Points Summary|Rewards Summary",
+            "weight": 2,
+            "description": "Rewards section"
+          }
+        ]
+      }
+    }
+  }
+}

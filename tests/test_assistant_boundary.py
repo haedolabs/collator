@@ -1,0 +1,1882 @@
+"""What an AI assistant is shown of fenced material, command by command, under both profiles.
+
+One invented workspace per profile holds an open original; an original fenced from AI and still searchable by
+the person; one fenced from AI and from search; an unreadable file fenced from AI; a table fenced as a whole,
+whose first row describes the open original; a deadlines table with one row fenced by its path; a record
+quoting the fenced original and one quoting the open one; a seal over each original; bases set on the fenced
+record, on the fenced table, and on the open record; rules declared on both tables; and two statements, one
+citing the fenced record (marked wrong) and one citing the open record.
+
+In assistant mode (COLLATOR_ASSISTANT=1) nothing fenced from AI is named, quoted, or described: it is counted,
+and a refusal never tells a true guess from a false one. Each test also reads the person's own view of the same
+command, so the fixtures are known to hold what an assistant must not see, and that view is left as it was.
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+from collator import CollatorError, ROOT, candidate_categories, mcp
+from collator import records as R
+from collator import sources as S
+from collator import statements as ST
+from collator import tables as TB
+from collator import workspace as W
+from collator.cli import main
+
+from _helpers import PROFILES, TempCache
+
+AI_FENCE = {"court-matter": "minor", "research-archive": "identifying"}        # kept from AI, searchable by the person
+SEARCH_FENCE = {"court-matter": "privileged", "research-archive": "restricted"}  # kept from AI and from search
+AUDIENCE = {"court-matter": "court", "research-archive": "journal"}
+LEVEL = {"court-matter": "party-statement", "research-archive": "anecdote"}
+TODAY = "2026-12-01"
+
+TRUE_QUOTE = "The child cried at recess on Tuesday."
+DEADLINE_HEADER = "id,due,what,who,status,kind,time,zoom,source_doc,source_locator,quote,note"
+DESK_COLUMNS = "id,due,what,who,status,kind,time,zoom"  # what the case desk's start script reads; none names the proof
+FALSE_QUOTE = "The child laughed at lunch on Friday."
+
+# Words only fenced material holds. None of them may reach an assistant, except where it typed them itself.
+SECRETS = ("kid-notes", "counsel-memo", "zinnia", "school_log", "absent with a fever", "picked up early",
+           "counselor's intake", "advised settling", "tearful", "cried at recess", "intake.pdf")
+
+
+LEFT_OUT = re.compile(r"^(\d+) rows? fenced from AI left out of this view\.$", re.M)  # the line a script tests
+
+
+def left_out(text: str) -> int:
+    """The count an assistant's view of a table says it leaves out; it is always said, so a script can test it."""
+    found = LEFT_OUT.findall(text)
+    assert len(found) == 1, text
+    return int(found[0])
+
+
+class _Out(io.StringIO):
+    """Standard output with a byte buffer, as export-table writes the table's bytes to it."""
+
+    def __init__(self):
+        super().__init__()
+        self.buffer = io.BytesIO()
+
+    def text(self) -> str:
+        return self.getvalue() + self.buffer.getvalue().decode("utf-8", "replace")
+
+
+def run(argv, assistant=False):
+    out = _Out()
+    saved = os.environ.get("COLLATOR_ASSISTANT")
+    if assistant:
+        os.environ["COLLATOR_ASSISTANT"] = "1"
+    else:
+        os.environ.pop("COLLATOR_ASSISTANT", None)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = main(argv)
+            except SystemExit as e:
+                code = e.code
+    finally:
+        if saved is None:
+            os.environ.pop("COLLATOR_ASSISTANT", None)
+        else:
+            os.environ["COLLATOR_ASSISTANT"] = saved
+    return code, out.text()
+
+
+def png(path: Path, rgb=(200, 40, 40)) -> Path:
+    """A small picture, four pixels square, of one color."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + bytes(rgb) * 4 for _ in range(4))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    return path
+
+
+def build(base: Path, profile: str) -> dict:
+    """The invented workspace for one profile, and the ids the tests need."""
+    ws = W.init(base / f"ws-{profile}", profile)
+    w = ["-w", str(ws.root)]
+    f = base / f"files-{profile}"
+    f.mkdir()
+    (f / "order.txt").write_text("The hearing was moved to March 3, 2026.\nBring the blue backpack.\n", encoding="utf-8")
+    (f / "kid-notes.txt").write_text(TRUE_QUOTE + "\nThe zinnia teacher called home.\n", encoding="utf-8")
+    (f / "counsel-memo.txt").write_text("Counsel advised settling before the hearing.\n", encoding="utf-8")
+    (f / "zinnia-scan.bin").write_bytes(b"\x00\x01\x02\xff\xfe" * 50)
+    (f / "school_log.csv").write_text("id,date,what,file\nS1,2026-03-02,Absent with a fever,order.txt\n"
+                                      "S2,2026-03-09,Picked up early by the nurse,\n", encoding="utf-8")
+    (f / "deadlines.csv").write_text(  # the desk's columns, with invented values; the proof columns hold words never shown
+        DEADLINE_HEADER + "\n"
+        "D1,2026-12-05,File the reply brief,Pat,open,deadline,,,,,,\n"
+        "D2,2026-12-08,Return the counselor's intake form,Pat,open,deadline,09:00,https://meet.example.test/d2,"
+        "minor/intake.pdf,p2,the zinnia counselor wrote it,Ask the zinnia counselor first\n", encoding="utf-8")
+    (f / "hearings.csv").write_bytes(b"id,date,what\r\nH1,2026-03-03,Hearing moved\r\n")  # its own line endings, kept on export
+    order = S.add_paths(ws, [f / "order.txt"]).added[0]["id"]
+    kid = S.add_paths(ws, [f / "kid-notes.txt"], fences=[AI_FENCE[profile]]).added[0]["id"]
+    counsel = S.add_paths(ws, [f / "counsel-memo.txt"], fences=[SEARCH_FENCE[profile]]).added[0]["id"]
+    scan = S.add_paths(ws, [f / "zinnia-scan.bin"], fences=[AI_FENCE[profile]]).added[0]["id"]
+    for name, fences, rgb in (("zinnia-picture.png", [AI_FENCE[profile]], (200, 40, 40)), ("garden-picture.png", [], (10, 200, 10))):
+        S.add_paths(ws, [png(f / name, rgb)], fences=fences, text="skip", text_why="pictures kept to look at")
+    TB.add_table(ws, f / "school_log.csv", schema={"id": "id", "describes": "file"}, fences=[AI_FENCE[profile]],
+                 why="the zinnia school's log")
+    TB.add_table(ws, f / "deadlines.csv", schema={"id": "id", "rests_on": [{"source": "source_doc", "quote": "quote",
+                                                                             "locator": "source_locator"}],
+                                                  "fences_by_path": [{"match": "^minor/", "fence": AI_FENCE[profile]}]}, why="deadlines")
+    TB.add_table(ws, f / "hearings.csv", schema={"id": "id"}, why="hearings")
+    if profile == "court-matter":
+        kid_rec = R.create(ws, "event", {"date": "2026-03-03", "what": "Tearful at recess, zinnia notes"},
+                           [(TRUE_QUOTE, f"{kid}#l1")], why="from the zinnia counselor")
+        open_rec = R.create(ws, "event", {"date": "2026-03-03", "what": "Hearing moved"},
+                            [("The hearing was moved to March 3, 2026.", f"{order}#l1")], why="the order")
+    else:
+        kid_rec = R.create(ws, "statement", {"said": "Tearful at recess, zinnia notes", "recorded_on": "2026-03-03"},
+                           [(TRUE_QUOTE, f"{kid}#l1")], why="from the zinnia counselor")
+        open_rec = R.create(ws, "statement", {"said": "Hearing moved", "recorded_on": "2026-03-03"},
+                            [("The hearing was moved to March 3, 2026.", f"{order}#l1")], why="the order")
+    for item, title in ((kid, "Zinnia notes as the school sent them"), (order, "Order as filed")):
+        code, out = run(["seal", item, "--title", title, *w])
+        assert code == 0, out
+    for item, why in ((kid_rec["id"], "the zinnia teacher's account"), ("table:school_log", "the zinnia school's own log"),
+                      (open_rec["id"], "the order")):
+        code, out = run(["basis", item, "--set", LEVEL[profile], "--why", why, *w])
+        assert code == 0, out
+    for table, rule, why in (("school_log", "zinnia-what", "zinnia log rules"), ("deadlines", "what-given", "deadline rules")):
+        decl = f / f"{table}-rules.json"
+        decl.write_text(json.dumps({"rules": [{"name": rule, "require": "what"}]}), encoding="utf-8")
+        code, out = run(["table-rules", table, "--set", str(decl), "--why", why, *w])
+        assert code == 0, out
+    fenced_st = ST.add_by_hand(ws, [AUDIENCE[profile]], "2026-03-05", "I told them the zinnia child was tearful.",
+                               [kid_rec["id"]], why="said at the zinnia meeting")
+    ST.add_by_hand(ws, [AUDIENCE[profile]], "2026-03-06", "I told them the hearing moved to March 3.", [open_rec["id"]],
+                   why="said at the hearing")
+    ST.mark(ws, [fenced_st["id"]], "wrong", why="the zinnia note was misread")
+    receipts = {json.loads((p / "receipt.json").read_text())["title"]: p.name for p in (ws.root / "receipts").iterdir()}
+    drafts = {}
+    for name, quote, cite in (("plain", TRUE_QUOTE, ""), ("plain-false", FALSE_QUOTE, ""),
+                              ("place", TRUE_QUOTE, f" [{kid}#l1]"), ("place-false", FALSE_QUOTE, f" [{kid}#l1]"),
+                              ("record", TRUE_QUOTE, f" [{kid_rec['id']}]"), ("record-false", FALSE_QUOTE, f" [{kid_rec['id']}]")):
+        drafts[name] = f / f"letter-{name}.txt"
+        drafts[name].write_text(f"The note says “{quote}”{cite}\n", encoding="utf-8")
+    return {"ws": ws, "w": w, "order": order, "kid": kid, "counsel": counsel, "scan": scan, "kid_rec": kid_rec["id"],
+            "open_rec": open_rec["id"], "fenced_statement": fenced_st["id"], "fenced_receipt": receipts["Zinnia notes as the school sent them"],
+            "open_receipt": receipts["Order as filed"], "drafts": drafts, "profile": profile, "files": f}
+
+
+class AssistantBoundaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cache = TempCache().__enter__()
+        cls.saved_today = os.environ.get("COLLATOR_TODAY")
+        os.environ["COLLATOR_TODAY"] = TODAY
+        cls.fx = {p: build(Path(cls.tmp.name), p) for p in PROFILES}
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.saved_today is None:
+            os.environ.pop("COLLATOR_TODAY", None)
+        else:
+            os.environ["COLLATOR_TODAY"] = cls.saved_today
+        cls.cache.__exit__()
+        cls.tmp.cleanup()
+
+    def both(self, check):
+        """Runs `check` on each profile's workspace, each as its own subtest."""
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                check(self.fx[profile])
+
+    def assertWithheld(self, text, allow=(), what=""):
+        low = text.lower()
+        for secret in SECRETS:
+            if secret not in allow:
+                self.assertNotIn(secret, low, f"{secret!r} reached an assistant{(' in ' + what) if what else ''}:\n{text}")
+
+    def assistant(self, fx, *argv):
+        return run([*argv, *fx["w"]], assistant=True)
+
+    def person(self, fx, *argv):
+        return run([*argv, *fx["w"]])
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_follicle_measurements_check_both_boundaries_before_reading_pixels(self):
+        from collator import follicles, media, packages
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "photos", profile)
+                packages.install(ws, ROOT / "packages" / "dermatology")
+                path = png(root / "zinnia-picture.png")
+                added = media.add(ws, [path], "zinnia", package="dermatology")
+                sid = added["captures"][0]["source_id"]
+                with patch.object(follicles, "_measurement", side_effect=AssertionError("fenced measurement was opened")):
+                    for args, assistant in [([], True), (["--for-export"], False)]:
+                        code, out = run(["media", "follicles", *args, "--json", "-w", str(ws.root)], assistant)
+                        self.assertEqual(code, 0, out)
+                        report = json.loads(out)
+                        self.assertEqual((report["withheld_sources"], report["captures"], report["comparisons"]), (1, [], []))
+                        self.assertNotIn(sid, out)
+                        self.assertWithheld(out)
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_follicle_report_excludes_pairs_with_a_hidden_earlier_image(self):
+        from collator import media, packages
+        from test_follicle_intake import _photo
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                photos = root / "photos"
+                photos.mkdir()
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, "health", [])
+                ws = W.open_workspace(ws.root)
+                packages.install(ws, ROOT / "packages" / "dermatology")
+                first = _photo(photos, "early.jpg", 1)
+                last = _photo(photos, "late.jpg", 2, later=True)
+                hidden = media.add(ws, [first], "site", package="dermatology", fences=[AI_FENCE[profile]])["captures"][0]["source_id"]
+                added = media.add(ws, [last], "site", package="dermatology")
+                self.assertEqual(added["follicles"]["comparisons"][0]["status"], "compared")
+                for args, assistant in [([], True), (["--for-export"], False)]:
+                    code, out = run(["media", "follicles", "--json", *args, "-w", str(ws.root)], assistant)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn(hidden, out)
+                    data = json.loads(out)
+                    self.assertEqual([r["source_id"] for r in data["captures"]], [added["captures"][0]["source_id"]])
+                    self.assertEqual((data["withheld_sources"], data["comparisons"]), (1, []))
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_public_reference_search_checks_private_query_before_opening_it(self):
+        from collator import image_references, media
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "photos", profile)
+                intake = media.add(ws, [png(root / "zinnia-picture.png")], "zinnia", fences=["health"],
+                                   text="skip", modality="clinical")
+                sid = intake["captures"][0]["source_id"]
+                with patch.object(image_references, "search_many", side_effect=AssertionError("queried fenced pixels")), \
+                        patch.object(S, "verified_original", side_effect=AssertionError("opened fenced original")):
+                    args = ["--library", str(root / "public"), "--json", "-w", str(ws.root)]
+                    for assistant, extra in [(True, []), (False, ["--for-export"]), (False, [])]:
+                        code, text = run(["media", "references", sid, *extra, *args], assistant=assistant)
+                        self.assertEqual(code, 0, text)
+                        self.assertEqual(json.loads(text)["withheld_or_unavailable"], 1)
+                        self.assertEqual(json.loads(text)["queries"], [])
+                        self.assertNotIn(sid, text)
+                        self.assertWithheld(text)
+                    self.assertEqual(run(["media", "references", sid, *args], True),
+                                     run(["media", "references", "src-000000000000", *args], True))
+
+    # ------------------------------------------------------------------ 1. the change log
+
+    def test_log_counts_changes_to_fenced_items(self):
+        def check(fx):
+            code, out = self.person(fx, "log")
+            self.assertIn("the zinnia school's log", out, "the person reads every change")
+            self.assertIn("table:school_log", out)
+            code, out = self.assistant(fx, "log")
+            self.assertEqual(code, 0, out)
+            self.assertWithheld(out, what="log")
+            self.assertIn("table:deadlines: deadlines", out, "changes to open items are shown")
+            self.assertIn(f"{fx['open_rec']}: the order", out)
+            self.assertRegex(out, r"\d+ change\(s\) in all; \d+ about material fenced from AI (is|are) not shown")
+            code, out = self.assistant(fx, "log", "--last", "2")
+            self.assertWithheld(out, what="log --last")
+            code, out = self.assistant(fx, "log", "--verify")
+            self.assertIn("each following from the one before", out, "checking the log names nothing")
+        self.both(check)
+
+    # ------------------------------------------------------------------ 2. a table's file
+
+    def test_export_table_writes_no_table_with_fenced_rows(self):
+        def check(fx):
+            code, out = self.person(fx, "export-table", "school_log")
+            self.assertIn("Absent with a fever", out, "the person exports every row")
+            code, out = self.person(fx, "export-table", "deadlines")
+            self.assertIn("counselor's intake", out)
+            code, out = self.assistant(fx, "export-table", "school_log")
+            self.assertNotEqual(code, 0, out)
+            self.assertWithheld(out, allow=("school_log",), what="export-table of a fenced table")
+            self.assertIn("school_log is fenced from AI", out)
+            code, out = self.assistant(fx, "export-table", "deadlines")
+            self.assertNotEqual(code, 0, "a table with a fenced row is not exported: its bytes would not be the table")
+            self.assertWithheld(out, what="export-table deadlines")
+            self.assertNotIn("File the reply brief", out, "no part of it either")
+            self.assertIn("1 row fenced from AI is left out", out)
+            target = Path(self.tmp.name) / f"deadlines-{fx['profile']}.csv"
+            code, out = self.assistant(fx, "export-table", "deadlines", "--to", str(target))
+            self.assertNotEqual(code, 0, out)
+            self.assertFalse(target.exists(), "and no file is written from it")
+            code, out = self.assistant(fx, "export-table", "deadlines", "--assistant-view")
+            self.assertEqual(code, 0, out)
+            self.assertWithheld(out, what="export-table --assistant-view, nothing declared")
+            self.assertIn(DEADLINE_HEADER + "\nD1,2026-12-05,File the reply brief,Pat,open,deadline,,,,,,\n", out,
+                          "the view keeps the header and its order, and open rows in full")
+            self.assertEqual(left_out(out), 1, "the view says how many rows it leaves out")
+            self.assertIn("never the table", out)
+            code, js = self.assistant(fx, "deadlines", "--all", "--json")
+            self.assertEqual(json.loads(js)["hidden_by_table"].get("deadlines", 0), left_out(out), "and deadlines counts the same rows")
+            code, out = self.assistant(fx, "export-table", "hearings")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out, (fx["files"] / "hearings.csv").read_bytes().decode("utf-8"),
+                             "a table with nothing fenced exports byte for byte, as before")
+        self.both(check)
+
+    # ------------------------------------------------------------------ 3. receipts
+
+    def test_receipts_and_verify_withhold_a_seal_over_fenced_material(self):
+        def check(fx):
+            code, out = self.person(fx, "receipts")
+            self.assertIn("Zinnia notes as the school sent them", out, "the person sees every title")
+            code, out = self.person(fx, "verify", fx["fenced_receipt"])
+            self.assertIn("Zinnia notes", out)
+            code, out = self.assistant(fx, "receipts")
+            self.assertWithheld(out, what="receipts")
+            self.assertIn("Order as filed", out)
+            self.assertNotIn(fx["fenced_receipt"], out)
+            self.assertIn("1 receipt sealing material fenced from AI is not shown", out)
+            code, out = self.assistant(fx, "verify", fx["fenced_receipt"])
+            self.assertEqual(code, 0, out)
+            self.assertWithheld(out, what="verify")
+            self.assertNotIn(fx["kid"], out, "nor the fenced file's place")
+            self.assertIn("The receipt is intact", out, "the seal is still checked")
+            self.assertIn("fenced from AI", out)
+            code, out = self.assistant(fx, "verify", fx["open_receipt"])
+            self.assertIn("Order as filed", out)
+        self.both(check)
+
+    # ------------------------------------------------------------------ 4. tables, their rules, and the workspace check
+
+    def test_tables_rules_and_the_workspace_check_count_a_fenced_table(self):
+        def check(fx):
+            code, out = self.person(fx, "tables")
+            self.assertIn("school_log", out)
+            code, out = self.person(fx, "check", "--all")
+            self.assertIn("school_log", out)
+            self.assertIn("zinnia-scan.bin", out)
+            code, out = self.assistant(fx, "tables")
+            self.assertWithheld(out, what="tables")
+            self.assertIn("deadlines: 2 rows", out)
+            self.assertIn("1 table fenced from AI is left out", out)
+            code, out = self.assistant(fx, "tables", "school_log")
+            self.assertNotEqual(code, 0, out)
+            self.assertWithheld(out, allow=("school_log",), what="tables school_log")
+            code, out = self.assistant(fx, "tables", "nosuch")
+            self.assertWithheld(out, what="tables nosuch")
+            code, out = self.assistant(fx, "table-rules")
+            self.assertWithheld(out, what="table-rules")
+            self.assertIn("deadlines: by", out)
+            self.assertIn("1 table fenced from AI is left out", out)
+            code, out = self.assistant(fx, "table-rules", "school_log")
+            self.assertNotEqual(code, 0, out)
+            self.assertWithheld(out, allow=("school_log",), what="table-rules school_log")
+            code, out = self.assistant(fx, "check", "--all")
+            self.assertWithheld(out, what="check --all")
+            self.assertIn("deadlines (file", out)
+            self.assertIn("1 table fenced from AI is left out", out)
+            self.assertNotIn(fx["scan"], out, "an unread fenced file is counted, not listed")
+        self.both(check)
+
+    # ------------------------------------------------------------------ 5. a draft's quotes
+
+    def _findings(self, fx, name, assistant):
+        code, out = run(["check", str(fx["drafts"][name]), "--json", *fx["w"]], assistant=assistant)
+        report = json.loads(out[out.index("{"):])
+        quote = TRUE_QUOTE if not name.endswith("-false") else FALSE_QUOTE
+        shown = sorted((f["check"], f["level"], f["message"].replace(quote, "QUOTE")) for f in report["findings"])
+        return out, report, shown
+
+    def test_a_quoted_guess_is_never_confirmed(self):
+        def check(fx):
+            for case in ("plain", "place", "record"):
+                with self.subTest(case=case):
+                    out, report, true_seen = self._findings(fx, case, assistant=False)
+                    _, _, false_seen = self._findings(fx, case + "-false", assistant=False)
+                    self.assertNotEqual(true_seen, false_seen, "the person learns whether the words are there")
+                    if case != "record":
+                        self.assertIn("kid-notes.txt", out, "and from which file")
+                    out, report, true_seen = self._findings(fx, case, assistant=True)
+                    self.assertWithheld(out, allow=("cried at recess",), what=f"check --json ({case})")
+                    _, _, false_seen = self._findings(fx, case + "-false", assistant=True)
+                    self.assertEqual(true_seen, false_seen, "an assistant cannot tell a true guess from a false one")
+                    self.assertTrue(any(f["level"] == "stop" for f in report["findings"]), "and the draft still cannot leave")
+                    code, text = self.assistant(fx, "check", str(fx["drafts"][case]))
+                    self.assertWithheld(text, allow=("cried at recess",), what=f"check ({case})")
+                    written = Path(re.search(r"Report: (\S+)", text).group(1))
+                    stamp = re.search(r"check-(.+)\.md$", written.name).group(1)
+                    files = sorted(written.parent.glob(f"*{stamp}*"))
+                    self.assertGreaterEqual(len(files), 4, "the report, its JSON, and the citation map's page and CSV")
+                    for path in files:
+                        self.assertWithheld(path.read_text(encoding="utf-8", errors="replace"), allow=("cried at recess",),
+                                            what=f"the report an assistant is pointed to ({path.name})")
+        self.both(check)
+
+    def test_a_map_of_an_assistants_draft_reads_the_same_for_a_true_and_a_false_guess(self):
+        def check(fx):
+            seen = {}
+            for case in ("place", "place-false", "plain", "plain-false"):
+                path = fx["drafts"][case]
+                self.assistant(fx, "check", str(path))
+                did = "drf-" + hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+                code, out = self.assistant(fx, "map", did)
+                self.assertEqual(code, 0, out)
+                self.assertWithheld(out, allow=("cried at recess",), what=f"map of an assistant's draft ({case})")
+                seen[case] = (out.replace(did, "DRAFT").replace(path.name, "NAME")
+                              .replace(TRUE_QUOTE, "QUOTE").replace(FALSE_QUOTE, "QUOTE"))
+                folder = fx["ws"].root / "drafts" / did
+                record = json.loads(sorted(folder.glob("check-*.json"))[-1].read_text(encoding="utf-8"))
+                self.assertEqual(record.get("asked_by"), "assistant", "the person's own check is kept as the record's")
+                self.assertTrue((folder / record["assistant_report"]).is_file(), "with the assistant's beside it")
+                self.assertNotIn("for_assistant", record.get("options", {}))
+            self.assertEqual(seen["place"], seen["place-false"])
+            self.assertEqual(seen["plain"], seen["plain-false"])
+        self.both(check)
+
+    def test_an_assistant_seals_the_persons_own_check(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fx = build(Path(tmp), profile)
+                    path = fx["drafts"]["record"]
+                    code, out = self.assistant(fx, "check", str(path), "--seal", "--to", AUDIENCE[profile])
+                    self.assertWithheld(out, allow=("cried at recess",), what="check --seal")
+                    receipt_id = re.search(r"Receipt (rct-[0-9a-f]{12})", out).group(1)
+                    receipt = json.loads((fx["ws"].root / "receipts" / receipt_id / "receipt.json").read_text(encoding="utf-8"))
+                    report = next(f for f in receipt["files"] if f["role"] == "report" and f["path"].endswith(".json"))
+                    sealed = json.loads((fx["ws"].root / report["path"]).read_text(encoding="utf-8"))
+                    self.assertEqual(sealed.get("asked_by"), "assistant")
+                    self.assertIn("kid-notes.txt", json.dumps(sealed), "what is sealed is the person's own check")
+                    code, out = self.person(fx, "said", "--about", fx["kid_rec"])
+                    self.assertIn("I told them the zinnia child was tearful.", out)
+                    self.assertIn(path.name, out, "and the statements it records are the person's")
+
+    def test_an_assistants_file_tools_are_denied_the_persons_checks_and_receipts(self):
+        import fnmatch
+
+        def check(fx):
+            self.assistant(fx, "check", str(fx["drafts"]["place"]))  # the person's check is kept beside the assistant's
+            deny = json.loads((fx["ws"].root / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+            for rule in ("Read(./drafts/*/check-*)", "Read(./drafts/*/map-*)", "Read(./receipts/**)", "Read(./records/log.jsonl)"):
+                self.assertIn(rule, deny)
+            names = [p.name for d in (fx["ws"].root / "drafts").iterdir() if d.is_dir() for p in d.iterdir()]
+            record = [n for n in names if fnmatch.fnmatch(n, "check-*") or fnmatch.fnmatch(n, "map-*")]
+            mine = [n for n in names if n.startswith("assistant-")]
+            self.assertTrue(record and mine, names)
+            self.assertFalse([n for n in mine if fnmatch.fnmatch(n, "check-*") or fnmatch.fnmatch(n, "map-*")],
+                             "an assistant's own check stays readable")
+            self.assertTrue(any("kid-notes" in p.read_text(encoding="utf-8", errors="replace")
+                                for d in (fx["ws"].root / "drafts").iterdir() if d.is_dir() for p in d.glob("check-*")),
+                            "the person's check names the fenced file, which is why it is denied")
+        self.both(check)
+        for profile in PROFILES:
+            with self.subTest(profile=profile, fenced="nothing"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    ws = W.init(Path(tmp) / "plain", profile)
+                    (Path(tmp) / "note.txt").write_text("An open note.\n", encoding="utf-8")
+                    S.add_paths(ws, [Path(tmp) / "note.txt"])
+                    deny = json.loads((ws.root / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+                    self.assertNotIn("Read(./receipts/**)", deny, "with nothing fenced, the deny list is as it was")
+
+    # ------------------------------------------------------------------ 6. basis
+
+    def test_basis_of_fenced_items_and_through_them(self):
+        def check(fx):
+            code, out = self.person(fx, "basis", fx["kid_rec"])
+            self.assertIn("the zinnia teacher's account", out)
+            code, out = self.person(fx, "basis", fx["order"])
+            self.assertIn("school_log/S1, which describes it", out, "the person sees the row that describes the file")
+            code, out = self.assistant(fx, "basis", fx["kid_rec"])
+            self.assertWithheld(out, what="basis of a fenced record")
+            self.assertIn("fenced from AI", out)
+            code, out = self.assistant(fx, "basis", "school_log/S1")
+            self.assertWithheld(out, allow=("school_log",), what="basis of a fenced row")
+            self.assertIn("fenced from AI", out)
+            code, out = self.assistant(fx, "basis", fx["order"])
+            self.assertWithheld(out, what="basis of an open file a fenced row describes")
+            code, out = self.assistant(fx, "basis", fx["open_rec"], "--json")
+            self.assertIn("the order", out, "an open item's basis is shown")
+            code, out = self.assistant(fx, "trace", fx["order"])
+            self.assertWithheld(out, what="trace of an open file a fenced row describes")
+        self.both(check)
+
+    # ------------------------------------------------------------------ 7. statements
+
+    def test_said_owed_and_needs_count_statements_citing_fenced_items(self):
+        def check(fx):
+            code, out = self.person(fx, "said")
+            self.assertIn("zinnia child", out)
+            code, out = self.person(fx, "owed")
+            self.assertIn("the zinnia note was misread", out)
+            code, out = self.assistant(fx, "said")
+            self.assertWithheld(out, what="said")
+            self.assertIn("the hearing moved to March 3", out)
+            self.assertIn("1 statement citing material fenced from AI is not shown", out)
+            code, out = self.assistant(fx, "said", "--json")
+            self.assertWithheld(out, what="said --json")
+            code, out = self.assistant(fx, "said", "--about", fx["kid_rec"])
+            self.assertWithheld(out, what="said --about")
+            code, out = self.assistant(fx, "owed")
+            self.assertWithheld(out, what="owed")
+            self.assertIn("fenced from AI", out)
+            for argv in (["needs"], ["check", "--all"], ["audiences"]):
+                code, out = self.assistant(fx, *argv)
+                self.assertWithheld(out, what=" ".join(argv))
+        self.both(check)
+
+    # ------------------------------------------------------------------ the brief, deadlines, and the table agree
+
+    def test_brief_deadlines_and_export_table_agree(self):
+        def check(fx):
+            for argv in (["brief"], ["deadlines"], ["export-table", "deadlines"]):
+                code, out = self.person(fx, *argv)
+                self.assertIn("counselor's intake", out.lower(), f"the person sees the fenced deadline in {argv[0]}")
+                code, out = self.assistant(fx, *argv)
+                self.assertWithheld(out, what=" ".join(argv))
+                self.assertRegex(out, r"1 (deadline|row)[ (s)]*fenced from AI", f"{argv[0]} counts the fenced one")
+                if argv[0] != "export-table":
+                    self.assertIn("File the reply brief", out, f"{argv[0]} shows the open deadline")
+        self.both(check)
+
+    def test_the_persons_declared_columns_show_a_deadline_whose_proof_is_fenced(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fx = build(Path(tmp), profile)
+                    (fx["files"] / "deadlines_school.csv").write_text(  # a deadlines table fenced as a whole
+                        DEADLINE_HEADER + "\nS9,2026-12-09,Pick up the zinnia school records,Pat,open,deadline,,,,,,\n", encoding="utf-8")
+                    TB.add_table(fx["ws"], fx["files"] / "deadlines_school.csv", schema={"id": "id"}, fences=[AI_FENCE[profile]],
+                                 why="the zinnia school's own deadlines")
+                    declare = ["table-rules", "deadlines", "--shown-to-ai", DESK_COLUMNS, "--why", "an assistant sees the deadline line, never its proof"]
+                    code, out = self.assistant(fx, *declare)
+                    self.assertNotEqual(code, 0, "only the person decides it")
+                    self.assertIn("only the person decides", out)
+                    for column in ("quote", "source_doc", "source_locator"):
+                        code, out = self.person(fx, "table-rules", "deadlines", "--shown-to-ai", f"due,{column}", "--why", "a mistake")
+                        self.assertNotEqual(code, 0, f"{column} names or quotes the proof")
+                        self.assertIn(f"{column!r} names or quotes what a row rests on", out)
+                    code, out = self.person(fx, *declare)
+                    self.assertEqual(code, 0, out)
+                    code, out = self.person(fx, "table-rules", "deadlines_school", "--shown-to-ai", "what", "--why", "trying a whole table")
+                    self.assertEqual(code, 0, out)
+                    code, out = self.assistant(fx, "tables", "deadlines")
+                    self.assertIn("Shown to an AI assistant of a row fenced from AI only through what it rests on", out)
+                    for argv in (["deadlines"], ["deadlines", "--all", "--json"], ["brief"],
+                                 ["export-table", "deadlines", "--assistant-view"]):
+                        code, out = self.assistant(fx, *argv)
+                        self.assertEqual(code, 0, out)
+                        self.assertIn("Return the counselor's intake form", out, f"{argv[0]} shows the declared columns")
+                        self.assertWithheld(out, allow=("counselor's intake",), what=" ".join(argv))
+                        self.assertNotIn("school records", out, "a table fenced as a whole stays closed")
+                    code, out = self.assistant(fx, "deadlines")
+                    self.assertIn("[its proof is fenced from AI]", out, "the line says so")
+                    self.assertIn("1 deadline shown rests on proof fenced from AI", out, "and the list counts them")
+                    self.assertIn("1 deadline fenced from AI not shown", out, "the fenced table's row is still left out")
+                    code, out = self.assistant(fx, "deadlines", "--all", "--json")
+                    data = json.loads(out)
+                    line = next(d for d in data["all"] if d["id"] == "deadlines/D2")
+                    # `source` says what kind of item a deadline is (a row here), never what it rests on: it stays.
+                    self.assertEqual((line["source"], line["due"], line["status"], line["what"]),
+                                     ("row", "2026-12-08", "open", "Return the counselor's intake form"))
+                    self.assertEqual(line["basis"], None)
+                    self.assertEqual(set(line) - {"proof_fenced"}, set(next(d for d in data["all"] if d["id"] == "deadlines/D1")),
+                                     "every key kept")
+                    self.assertEqual((line["fences"], line["proof_fenced"]), ([], True),
+                                     "the proof's fence is not described: proof_fenced carries the meaning")
+                    self.assertEqual((data["hidden"], data["proof_fenced"]), (1, 1))
+                    code, out = self.assistant(fx, "export-table", "deadlines")
+                    self.assertNotEqual(code, 0, "without the flag, still refused")
+                    self.assertIn("--assistant-view", out, "and the refusal names the flag")
+                    code, out = self.assistant(fx, "export-table", "deadlines", "--assistant-view")
+                    self.assertIn(DEADLINE_HEADER + "\n", out, "the header and its order, exactly")
+                    self.assertIn("D2,2026-12-08,Return the counselor's intake form,Pat,open,deadline,09:00,https://meet.example.test/d2,,,,\n",
+                                  out, "the declared columns filled, every other cell blank")
+                    self.assertIn("never the table", out)
+                    self.assertEqual(left_out(out), 0, "nothing of a live deadline is left out once the person declared it")
+                    self.assertEqual(data["hidden_by_table"].get("deadlines", 0), 0, "and deadlines agrees")
+                    self.assertEqual(data["hidden_by_table"].get("deadlines_school"), 1, "the fenced table's row is counted there")
+                    target = Path(tmp) / "deadlines.csv"
+                    code, out = self.assistant(fx, "export-table", "deadlines", "--assistant-view", "--to", str(target))
+                    self.assertNotEqual(code, 0, out)
+                    self.assertFalse(target.exists(), "a view is never written to a file")
+                    for flag in (["--assistant-view"], []):
+                        code, out = self.assistant(fx, "export-table", "deadlines_school", *flag)
+                        self.assertNotEqual(code, 0, "a table fenced as a whole is not shown")
+                        self.assertEqual(out.strip().splitlines()[-1].split(": ", 1)[-1],
+                                         "deadlines_school is fenced from AI; its rows are not shown here.",
+                                         "and the refusal says nothing of its columns or its rows")
+                    for name in ("deadlines", "brief"):
+                        text = mcp.call(fx["ws"], name, {"days": 30})
+                        self.assertIn("Return the counselor's intake form", text, f"the tool server's {name}")
+                        self.assertIn("[its proof is fenced from AI]", text)
+                        self.assertWithheld(text, allow=("counselor's intake",), what=f"the {name} tool")
+                        local = mcp.call(fx["ws"], name, {"days": 30}, boundary="local")
+                        self.assertNotIn("counselor's intake", local, "a local model is untouched by the declaration")
+                    code, out = self.assistant(fx, "trace", "deadlines/D2")
+                    self.assertNotEqual(code, 0, "everywhere else, the row stays closed")
+                    for argv in (["find", "intake"], ["lookup", "intake form"], ["basis", "deadlines/D2"]):
+                        code, out = self.assistant(fx, *argv)
+                        self.assertNotIn("counselor's intake", out, f"{argv[0]} keeps it closed")
+                    code, out = self.person(fx, "export-table", "deadlines")
+                    self.assertIn("minor/intake.pdf,p2,the zinnia counselor wrote it", out, "the person's export as before")
+                    code, out = self.person(fx, "deadlines")
+                    self.assertNotIn("[its proof is fenced from AI]", out, "and the person's own view")
+                    code, out = self.assistant(fx, "table-rules", "deadlines", "--off", "--why", "tidying")
+                    self.assertNotEqual(code, 0, "nor can an assistant take the person's decision away")
+                    code, out = self.person(fx, "table-rules", "deadlines", "--shown-to-ai-none", "--why", "closed again")
+                    self.assertEqual(code, 0, out)
+                    code, out = self.assistant(fx, "deadlines")
+                    self.assertNotIn("counselor's intake", out)
+                    self.assertIn("2 deadlines fenced from AI not shown", out)
+                    code, out = self.assistant(fx, "export-table", "deadlines", "--assistant-view")
+                    self.assertEqual(left_out(out), 1, "withdrawn, the row is left out of the view again")
+                    code, js = self.assistant(fx, "deadlines", "--all", "--json")
+                    self.assertEqual(json.loads(js)["hidden_by_table"]["deadlines"], 1)
+
+    def test_a_row_the_person_fenced_itself_stays_closed_under_the_declaration(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fx = build(Path(tmp), profile)
+                    code, out = self.person(fx, "table-rules", "deadlines", "--shown-to-ai", DESK_COLUMNS, "--why", "the desk's lines")
+                    self.assertEqual(code, 0, out)
+                    code, out = self.person(fx, "record", "fence", "deadlines/D1", AI_FENCE[profile], "--why", "the person closes this row")
+                    self.assertEqual(code, 0, out)
+
+                    def seen():
+                        outs = {}
+                        for argv in (["deadlines"], ["deadlines", "--all", "--json"], ["brief"],
+                                     ["export-table", "deadlines", "--assistant-view"]):
+                            outs[" ".join(argv)] = self.assistant(fx, *argv)[1]
+                        outs["tool deadlines"] = mcp.call(fx["ws"], "deadlines", {"days": 30})
+                        outs["tool brief"] = mcp.call(fx["ws"], "brief", {})
+                        return outs
+
+                    for what, out in seen().items():
+                        with self.subTest(view=what, fenced="by the person"):
+                            self.assertNotIn("File the reply brief", out, "a row the person fenced is closed, declaration or not")
+                            self.assertIn("Return the counselor's intake form", out,
+                                          "a row fenced only by its path rule is shown, as the person declared")
+                            self.assertWithheld(out, allow=("counselor's intake",), what=what)
+                    outs = seen()
+                    data = json.loads(outs["deadlines --all --json"])
+                    self.assertEqual((data["hidden"], data["proof_fenced"], data["hidden_by_table"].get("deadlines")), (1, 1, 1))
+                    self.assertEqual([d["id"] for d in data["all"]], ["deadlines/D2"])
+                    self.assertEqual(left_out(outs["export-table deadlines --assistant-view"]), 1, "the view and deadlines agree")
+                    code, out = self.person(fx, "record", "fence", "deadlines/D1", "--why", "open again")
+                    self.assertEqual(code, 0, out)
+                    outs = seen()
+                    for what, out in outs.items():
+                        with self.subTest(view=what, fenced="cleared"):
+                            self.assertIn("File the reply brief", out, "its fence cleared, the open row is shown again")
+                    data = json.loads(outs["deadlines --all --json"])
+                    self.assertEqual((data["hidden"], data["proof_fenced"]), (0, 1))
+                    self.assertEqual(left_out(outs["export-table deadlines --assistant-view"]), 0)
+                    self.assertIn("D1,2026-12-05,File the reply brief,Pat,open,deadline,,,,,,\n",
+                                  outs["export-table deadlines --assistant-view"], "in full, as the table holds it")
+
+    # ------------------------------------------------------------------ what is listed of the sources
+
+    def test_sources_status_and_coverage_count_fenced_files(self):
+        def check(fx):
+            code, out = self.person(fx, "sources")
+            self.assertIn("kid-notes.txt", out)
+            for argv in (["sources"], ["sources", "--unread"], ["status"], ["coverage"], ["map"], ["map", "--all"]):
+                code, out = self.assistant(fx, *argv)
+                # a map shows the drafts checked here in their own words, and the guessed quote is in them
+                self.assertWithheld(out, allow=("cried at recess",) if argv[0] == "map" else (), what=" ".join(argv))
+            code, out = self.assistant(fx, "sources")
+            self.assertIn("order.txt", out)
+            self.assertRegex(out, r"\d+ source(s)? fenced from AI (is|are) not listed")
+            code, out = self.person(fx, "status")
+            self.assertIn("Kept to look at: 2 pictures", out, "the person counts both pictures kept to look at")
+            self.assertIn("zinnia-scan.bin", out)
+            code, out = self.assistant(fx, "status")
+            self.assertIn("Kept to look at: 1 picture,", out, "a fenced picture is counted with the fenced, never here")
+            self.assertIn("1 file fenced from AI, counted and not named", out)
+            code, out = self.assistant(fx, "status", "--json")
+            self.assertWithheld(out, what="status --json")
+            data = json.loads(out)
+            self.assertEqual((data["skipped"], data["not_fully_read"], data["not_fully_read_fenced"]), (1, [], 1))
+            # How many sources a list made for an assistant leaves out, and of which labels: counts, for another tool.
+            listed = json.loads(self.assistant(fx, "sources", "--json")[1])
+            self.assertEqual(data["fenced_from_ai"]["sources"], data["sources"] - len(listed))
+            self.assertGreater(data["fenced_from_ai"]["sources"], 0)
+            self.assertFalse(set(data["fenced_from_ai"]["by_label"]) - set(fx["ws"].profile.fences))
+            mine = json.loads(self.person(fx, "status", "--json")[1])
+            self.assertEqual(mine["fenced_from_ai"], data["fenced_from_ai"], "the same counts for the person")
+            self.assertIn("1 picture(s) are kept to look at", mcp.call(fx["ws"], "status", {}))
+        self.both(check)
+
+    def test_financial_schedule_withholds_fenced_rows_and_citations(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                ws = W.init(Path(tmp) / "workspace", profile)
+                fx = {"ws": ws, "w": ["-w", str(ws.root)]}
+                for package in ("accounting", "financial-chronology"):
+                    code, out = self.person(fx, "package", "install", str(ROOT / "packages" / package), "--why", "invented schedule")
+                    self.assertEqual(code, 0, out)
+                items = Path(tmp) / "items.csv"
+                balances = Path(tmp) / "balances.csv"
+                items.write_text("id,item,kind,title,owner,note\nI1,open,asset,Open equipment,Aster,\n"
+                                 "I2,closed,asset,Zinnia schedule,Aster,\n", encoding="utf-8")
+                balances.write_text("id,date,account,currency,balance,kind,owner,institution,description\n"
+                                    "B1,2090-06-30,open,USD,1.00,asset,Aster,Invented bank,open\n"
+                                    "B2,2090-06-30,closed,USD,9.00,asset,Aster,Invented bank,zinnia amount\n", encoding="utf-8")
+                for package, dataset, path, table in (
+                    ("financial-chronology", "items", items, "schedule_items"),
+                    ("accounting", "balances", balances, "schedule_balances"),
+                ):
+                    code, out = self.person(fx, "package", "import", package, dataset, str(path),
+                                            "--table", table, "--why", "invented schedule")
+                    self.assertEqual(code, 0, out)
+                W.set_fence_policy(ws.root, "financial", [])
+                for row in ("schedule_items/I2", "schedule_balances/B2"):
+                    R.set_fences(ws, row, [SEARCH_FENCE[profile]], why="close the invented row")
+                request = json.dumps({"as_of": "2090-06-30", "currency": "USD",
+                                      "selected": {"values": [], "classifications": [], "milestones": []}})
+                code, out = self.person(fx, "financial-schedule", request, "--json")
+                self.assertEqual(code, 0, out)
+                self.assertIn("Zinnia schedule", out)
+                code, out = self.assistant(fx, "financial-schedule", request, "--json")
+                self.assertEqual(code, 0, out)
+                self.assertIn("Open equipment", out)
+                self.assertWithheld(out, what="financial schedule")
+                self.assertNotIn("schedule_items/I2", out)
+                self.assertNotIn("schedule_balances/B2", out)
+                self.assertGreater(json.loads(out)["evidence_appendix"]["withheld"], 0)
+
+    def test_statement_reads_are_person_only(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                ws = W.init(Path(tmp) / "workspace", profile)
+                fx = {"ws": ws, "w": ["-w", str(ws.root)]}
+                for package in ("accounting", "statement-ledger"):
+                    code, out = self.person(fx, "package", "install", str(ROOT / "packages" / package), "--why", "invented register")
+                    self.assertEqual(code, 0, out)
+                entities = Path(tmp) / "entities.csv"
+                entities.write_text("entity,name,kind\naster,Zinnia holder,person\n", encoding="utf-8")
+                code, out = self.person(fx, "package", "import", "statement-ledger", "entities", str(entities),
+                                        "--table", "register_entities", "--why", "invented register")
+                self.assertEqual(code, 0, out)
+                request = json.dumps({"since": "2090-01-01", "until": "2090-12-31"})
+                before = ws.records_log.read_bytes()
+                for command in ("statement-register", "statement-ledger", "daily-balances", "activity-report"):
+                    with self.subTest(command=command):
+                        code, out = self.person(fx, command, request, "--json")
+                        self.assertEqual(code, 0, out)
+                        if command not in ("daily-balances", "activity-report"):
+                            self.assertIn("Zinnia holder", out)
+                        code, out = self.assistant(fx, command, request, "--json")
+                        self.assertNotEqual(code, 0, out)
+                        self.assertIn("Only the person", out)
+                        self.assertWithheld(out, what=command)
+                for command in ("household-cashflow", "expert-reconciliation"):
+                    code, out = self.assistant(fx, command, request, "--json")
+                    self.assertNotEqual(code, 0, out)
+                    self.assertIn("Only the person", out)
+                    self.assertWithheld(out, what=command)
+                self.assertEqual(ws.records_log.read_bytes(), before)
+
+    def test_an_assistants_lead_proposal_reads_the_whole_record_and_names_nothing_fenced(self):
+        from collator import CollatorError
+        from collator import leads as L
+        from collator.rules import assistant_mode
+
+        def stops(_ws):
+            raise CollatorError("zinnia_secret/Z1 could not be read")
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                ws = W.init(Path(tmp) / "workspace", profile)
+                fx = {"ws": ws, "w": ["-w", str(ws.root)]}
+                files = Path(tmp) / "files"
+                files.mkdir()
+                (files / "people.csv").write_text("id,name,email\nP1,Robin Vale,robin@example.test\n", encoding="utf-8")
+                (files / "open_notes.csv").write_text("id,text\nN1,Robin Vale visited the open library\n", encoding="utf-8")
+                (files / "zinnia_secret.csv").write_text(
+                    "id,text\nZ1,Robin Vale attended the secret zinnia intake\n", encoding="utf-8")
+                TB.add_table(ws, files / "people.csv", why="invented people")
+                TB.add_table(ws, files / "open_notes.csv", why="invented open notes")
+                TB.add_table(ws, files / "zinnia_secret.csv", fences=[AI_FENCE[profile]], why="invented fenced table")
+                code, out = self.assistant(fx, "leads", "propose", "--kind", "about", "--json")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(json.loads(out), {"proposed": {"about": 1}, "withheld": {"about": 1}})
+                code, text = self.assistant(fx, "leads", "propose", "--kind", "about")
+                self.assertEqual(code, 0, text)
+                self.assertIn("about: 1 proposed", text)
+                self.assertIn("1 lead(s) touching material fenced from AI left out", text)
+                for shown in (out, text):
+                    self.assertWithheld(shown, what="leads propose")
+                    self.assertNotIn("Z1", shown)
+                before = ws.records_log.read_bytes()
+                code, out = self.person(fx, "leads", "propose", "--kind", "about", "--json")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(json.loads(out), {"proposed": {"about": 2}, "withheld": {"about": 0}})
+                self.assertEqual(ws.records_log.read_bytes(), before)
+                code, out = self.assistant(fx, "leads", "propose", "--kind", "about", "--json")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(ws.records_log.read_bytes(), before)
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}), patch.dict(L.FINDERS, about=stops):
+                    with self.assertRaises(L.LeadError) as stopped:
+                        L.propose(ws, ["about"])
+                    self.assertEqual(stopped.exception.code, "person_only")
+                    self.assertWithheld(str(stopped.exception), what="a stopped proposal")
+                    self.assertTrue(stopped.exception.__suppress_context__)
+                    self.assertTrue(assistant_mode())
+
+    def test_transaction_category_candidates_refuse_fenced_descriptions_before_a_model(self):
+        def check(fx):
+            for package in ("accounting", "statement-ledger"):
+                code, out = self.person(fx, "package", "install", str(ROOT / "packages" / package), "--why", "invented categories")
+                self.assertEqual(code, 0, out)
+            taxonomy = fx["files"] / "taxonomy.csv"
+            taxonomy.write_text("main,sub\nFood,Groceries\n", encoding="utf-8")
+            code, out = self.person(fx, "package", "import", "statement-ledger", "category_taxonomy", str(taxonomy),
+                                    "--table", "category_taxonomy", "--why", "invented categories")
+            self.assertEqual(code, 0, out)
+            request = {"items": [{
+                "item": "invented-flow", "description": TRUE_QUOTE,
+                "provenance": [{"source": fx["kid"], "origin": fx["kid"] + "#l1"}],
+            }]}
+            with self.assertRaisesRegex(Exception, "fenced from local models"):
+                candidate_categories.propose(
+                    fx["ws"], request, model="invented-never-called",
+                    transport=lambda *_: self.fail("a fenced description reached a model"),
+                )
+        self.both(check)
+
+    def test_workbook_sync_is_person_only(self):
+        def check(fx):
+            request = json.dumps({"workbook": "invented.xlsx", "manifest": "invented.json"})
+            code, out = self.assistant(fx, "workbook-sync", request)
+            self.assertNotEqual(code, 0)
+            self.assertIn("Only the person", out)
+            self.assertWithheld(out, what="workbook sync")
+        self.both(check)
+
+    def test_display_label_candidates_refuse_fenced_descriptions_before_a_model(self):
+        def check(fx):
+            request = json.dumps({"items": [{
+                "item": "invented-flow", "original_description": "The zinnia teacher called home.",
+                "working_description": None,
+                "provenance": [{"source": fx["kid"], "origin": fx["kid"] + "#l2"}],
+            }]})
+            code, out = self.assistant(fx, "candidate", "labels", request, "--model", "invented-never-called", "--json")
+            self.assertNotEqual(code, 0)
+            self.assertIn("fenced from local models", out)
+            self.assertWithheld(out, what="display-label candidate refusal")
+            self.assertNotIn(fx["kid"], out)
+        self.both(check)
+
+    # ------------------------------------------------------------------ the tool server
+
+    def test_every_tool_of_the_server_withholds_fenced_material(self):
+        def check(fx):
+            ws = fx["ws"]
+            calls = [("find", {"query": q}) for q in ("recess", "fever", "settling", "zinnia", "hearing", "intake")]
+            calls += [("show", {"locator": fx["kid"]}), ("show", {"locator": fx["counsel"]}), ("records", {}),
+                      ("record", {"id": fx["kid_rec"]}), ("record", {"id": fx["open_rec"]}),
+                      ("related", {"item": fx["order"]}), ("related", {"item": fx["open_rec"]}),
+                      ("trace", {"item": fx["order"]}), ("trace", {"item": fx["open_rec"]}), ("trace", {"item": "deadlines/D1"}),
+                      ("map", {}), ("map", {"item": fx["order"]}), ("map", {"item": fx["open_rec"]}),
+                      ("map", {"item": fx["open_receipt"]}), ("map", {"item": fx["fenced_receipt"]}),
+                      ("check_quote", {"quote": TRUE_QUOTE, "locator": fx["kid"]}), ("needs", {}), ("status", {}),
+                      ("deadlines", {"days": 30}), ("documents", {"name": ""}), ("documents", {"name": "kid"}),
+                      ("item", {"query": "recess"}), ("item", {"query": "fever"}), ("brief", {}), ("coverage", {})]
+            calls += [("lookup", {"query": q}) for q in ("fever", "intake form", "tearful", "hearing")]
+            for name, args in calls:
+                with self.subTest(tool=name, args=args):
+                    try:
+                        text = mcp.call(ws, name, args)
+                    except Exception as e:  # a refusal, which names nothing either
+                        text = str(e)
+                    self.assertWithheld(text, what=f"the {name} tool")
+            self.assertIn("Order as filed", mcp.call(ws, "map", {"item": fx["open_receipt"]}))
+            self.assertIn("File the reply brief", mcp.call(ws, "deadlines", {"days": 30}))
+        self.both(check)
+
+class OnlyThePersonLiftsAFenceTests(unittest.TestCase):
+    """Everything above keeps fenced material from an assistant. None of it holds if an assistant can take the
+    fence off, or put its own file in a fenced one's place. Each workspace here is its own, since these change it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = TempCache().__enter__()
+        self.addCleanup(self.cache.__exit__)
+        self.base = Path(self.tmp.name)
+
+    def fill(self, profile):
+        ws = W.init(self.base / f"ws-{profile}", profile)
+        w = ["-w", str(ws.root)]
+        f = self.base / f"in-{profile}"
+        f.mkdir()
+        (f / "closed.txt").write_text("An invented line kept from AI.\n", encoding="utf-8")
+        (f / "plan.md").write_text("The person's invented plan.\n", encoding="utf-8")
+        (f / "list.md").write_text("The person's invented list.\n", encoding="utf-8")
+        (f / "tasks.csv").write_text("id,due,what\nT1,2026-12-05,File the reply\nT2,2026-12-09,A private appointment\n", encoding="utf-8")
+        closed = S.add_paths(ws, [f / "closed.txt"], fences=[AI_FENCE[profile]]).added[0]["id"]
+        TB.add_table(ws, f / "tasks.csv", schema={"id": "id"}, why="invented tasks")
+        return ws, w, f, closed
+
+    def test_an_assistant_cannot_take_a_fence_off_a_source_a_record_or_a_row(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws, w, f, closed = self.fill(profile)
+                fence = AI_FENCE[profile]
+                rtype, fields = ("event", {"date": "2026-03-03", "what": "An invented event"}) if profile == "court-matter" \
+                    else ("statement", {"said": "An invented remark", "recorded_on": "2026-03-03"})
+                rec = R.create(ws, rtype, fields, [], why="invented", fences=[fence])["id"]
+                code, out = run(["record", "fence", "tasks/T2", fence, "--why", "the person closes this row itself", *w])
+                self.assertEqual(code, 0, out)
+                before = len(R.read_log(ws))
+                # Lifting is refused the same way whatever the item carries, so a refusal names no fence.
+                for argv in (["fence", closed, "--remove", fence, "--why", "an assistant tries"],
+                             ["fence", closed, "--remove", "no-such-label", "--why", "an assistant tries"],
+                             ["record", "fence", rec, "--why", "an assistant tries"],
+                             ["record", "fence", "tasks/T2", "--why", "an assistant tries"]):
+                    code, out = run([*argv, *w], assistant=True)
+                    self.assertNotEqual(code, 0, argv)
+                    self.assertIn("An assistant cannot lift a fence", out, argv)
+                    self.assertNotIn(fence, out, "the refusal does not say which fence it carries")
+                self.assertEqual(len(R.read_log(ws)), before, "nothing was written")
+                self.assertEqual(S.load_meta(ws, closed)["fences"], [fence])
+                self.assertEqual(R.replay(ws)[rec]["fences"], [fence])
+                # It still cannot read what it tried to open.
+                code, out = run(["show", closed, "--include-fenced", *w], assistant=True)
+                self.assertNotIn("kept from AI.", out)
+                # Adding a fence to an already AI-fenced record refuses uniformly with a missing record
+                # (blocking superset label probing), while adding a fence to an OPEN record still works cleanly.
+                other = "health" if "health" in ws.profile.fences and "health" != fence else SEARCH_FENCE[profile]
+                c_miss, out_miss = run(["record", "fence", "rec-9999", other, "--why", "probe miss", *w], assistant=True)
+                self.assertEqual(c_miss, 2, out_miss)
+                code, out = run(["record", "fence", rec, fence, other, "--why", "an assistant closes it further", *w], assistant=True)
+                self.assertEqual(code, 2, out)
+                self.assertEqual(out.replace(rec, "RID"), out_miss.replace("rec-9999", "RID"))
+                open_rec = R.create(ws, rtype, fields, [], why="invented open")["id"]
+                code, out = run(["record", "fence", open_rec, other, "--why", "an assistant closes an open record", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(R.replay(ws)[open_rec]["fences"], [other])
+                code, out = run(["fence", closed, "--add", other, "--why", "an assistant closes it further", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                # The person lifts it, as ever.
+                code, out = run(["fence", closed, "--remove", fence, "--remove", other, "--why", "the person opens it", *w])
+                self.assertEqual((code, S.load_meta(ws, closed)["fences"]), (0, []), out)
+                code, out = run(["record", "fence", rec, "--why", "the person opens it", *w])
+                self.assertEqual((code, R.replay(ws)[rec]["fences"]), (0, []), out)
+                code, out = run(["record", "fence", open_rec, "--why", "the person opens it", *w])
+                self.assertEqual((code, R.replay(ws)[open_rec]["fences"]), (0, []), out)
+
+    def test_an_unfenced_workspace_opens_to_an_assistant_only_on_the_persons_word(self):
+        def withheld(argv, allow=()):
+            code, out = run([*argv, *w], assistant=True)
+            low = out.lower()
+            for secret in SECRETS:
+                if secret not in allow:
+                    self.assertNotIn(secret, low, f"{secret!r} reached an assistant in {' '.join(argv)}:\n{out}")
+            return out
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                base = self.base / f"unfenced-{profile}"
+                base.mkdir()
+                fx = build(base, profile)
+                ws, w = fx["ws"], fx["w"]
+                readings = (["show", fx["kid"]], ["show", fx["counsel"]], ["find", "teacher called home"], ["find", "counsel advised"],
+                            ["status"], ["status", "--json"], ["brief"], ["fences"])
+                for argv in readings:
+                    withheld(argv)
+                self.assertFalse(json.loads(run(["status", "--json", *w], assistant=True)[1])["unfenced"])
+                # An assistant can neither open the workspace nor close it, and a refusal writes nothing.
+                config, log = (ws.root / "workspace.json").read_bytes(), len(R.read_log(ws))
+                for argv in (["fences", "--default", "open", "--why", "an assistant tries"],
+                             ["fences", "--default", "closed", "--why", "an assistant tries"]):
+                    code, out = run([*argv, *w], assistant=True)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn("An assistant cannot change what the fences keep out", out)
+                self.assertEqual(((ws.root / "workspace.json").read_bytes(), len(R.read_log(ws))), (config, log))
+                self.assertIn("Edit(./workspace.json)", json.loads((ws.root / ".claude" / "settings.json").read_text())["permissions"]["deny"])
+                # On, on the person's word: the fences still mark, and keep nothing from the assistant.
+                code, out = run(["fences", "--default", "open", "--why", "my own records", *w])
+                self.assertEqual(code, 0, out)
+                self.assertNotEqual(R.read_log(ws)[-1]["by"], "assistant")
+                code, out = run(["show", fx["kid"], *w], assistant=True)
+                self.assertIn(TRUE_QUOTE, out)
+                self.assertIn("advised settling", run(["show", fx["counsel"], *w], assistant=True)[1].lower())
+                self.assertIn("kid-notes", run(["find", "teacher called home", *w], assistant=True)[1])
+                self.assertIn("counsel-memo", run(["find", "counsel advised", *w], assistant=True)[1])
+                data = json.loads(run(["status", "--json", *w], assistant=True)[1])
+                self.assertEqual((data["unfenced"], data["fenced_from_ai"]["sources"]), (True, 0))
+                self.assertIn("unfenced by the person's choice", run(["brief", *w], assistant=True)[1])
+                self.assertIn("unfenced", (ws.root / "AGENTS.md").read_text())
+                deny = json.loads((ws.root / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+                self.assertNotIn(f"Read(./sources/{fx['kid']}/**)", deny)
+                self.assertIn("Edit(./workspace.json)", deny, "an assistant still cannot edit the setting by hand")
+                # It cannot close a fence here, or the workspace, either: what fences keep out is the person's.
+                config, log = (ws.root / "workspace.json").read_bytes(), len(R.read_log(ws))
+                for argv in (["fences", AI_FENCE[profile], "--block", "ai", "--why", "an assistant tries"],
+                             ["fences", "--default", "closed", "--why", "an assistant tries"]):
+                    self.assertEqual(run([*argv, *w], assistant=True)[0], 2, argv)
+                self.assertEqual(((ws.root / "workspace.json").read_bytes(), len(R.read_log(ws))), (config, log))
+                # Closed here: the person keeps one fence from assistants again; the rest stay open.
+                code, out = run(["fences", AI_FENCE[profile], "--block", "ai", "--why", "not this one", *w])
+                self.assertEqual(code, 0, out)
+                for argv in readings:
+                    withheld(argv, allow=("counsel-memo", "advised settling"))
+                deny = json.loads((ws.root / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+                self.assertIn(f"Read(./sources/{fx['kid']}/**)", deny)
+                self.assertNotIn(f"Read(./sources/{fx['counsel']}/**)", deny)
+                # Off: every fence keeps out what it did before.
+                code, out = run(["fences", "--default", "closed", "--why", "back to the profile", *w])
+                self.assertEqual(code, 0, out)
+                for argv in readings:
+                    withheld(argv)
+                self.assertFalse(json.loads(run(["status", "--json", *w], assistant=True)[1])["unfenced"])
+                deny = json.loads((ws.root / ".claude" / "settings.json").read_text())["permissions"]["deny"]
+                self.assertIn(f"Read(./sources/{fx['counsel']}/**)", deny)
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_a_packages_fence_follows_the_unfenced_workspace(self):
+        from collator import media, packages, rules
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"photos-{profile}", profile)
+                w = ["-w", str(ws.root)]
+                packages.install(ws, ROOT / "packages" / "dermatology")
+                folder = self.base / f"photos-in-{profile}"
+                folder.mkdir()
+                sid = media.add(ws, [png(folder / "zinnia-picture.png")], "zinnia", package="dermatology",
+                                text="skip")["captures"][0]["source_id"]
+                self.assertEqual(S.load_meta(ws, sid)["fences"], ["health"], "the package still marks what it brings in")
+                self.assertTrue(rules.fenced_from_ai(ws, S.load_meta(ws, sid)))
+                code, out = run(["fences", "--default", "open", "--why", "my own photos", *w])
+                self.assertEqual(code, 0, out)
+                ws = W.open_workspace(ws.root)
+                self.assertFalse(rules.fenced_from_ai(ws, S.load_meta(ws, sid)))
+                self.assertEqual(json.loads(run(["status", "--json", *w], assistant=True)[1])["fenced_from_ai"]["sources"], 0)
+                later = media.add(ws, [png(folder / "garden-picture.png", (10, 200, 10))], "zinnia", package="dermatology",
+                                  text="skip")["captures"][0]["source_id"]
+                self.assertEqual(S.load_meta(ws, later)["fences"], ["health"])
+                self.assertNotIn(f"Read(./sources/{later}/**)", rules.claude_settings(ws)["permissions"]["deny"])
+                code, out = run(["fences", "health", "--block", "ai", "--why", "photos kept from assistants", *w])
+                self.assertEqual(code, 0, out)
+                ws = W.open_workspace(ws.root)
+                self.assertTrue(all(rules.fenced_from_ai(ws, S.load_meta(ws, x)) for x in (sid, later)))
+
+    def test_an_assistants_file_never_replaces_a_note_fenced_from_it(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws, w, f, _ = self.fill(profile)
+                plan = S.add_paths(ws, [f / "plan.md"], fences=["notes"]).added[0]["id"]
+                listed = S.add_paths(ws, [f / "list.md"], fences=["notes"]).added[0]["id"]
+                code, out = run(["fences", "notes", "--block", "ai", "--why", "keep the invented notes from assistants", *w])
+                self.assertEqual(code, 0, out)
+                before = [e for e in R.read_log(ws) if e.get("op") == "source_version"]
+                (f / "plan.md").write_text("An assistant's different words.\n", encoding="utf-8")
+                (f / "list.md").write_text("An assistant's other words.\n", encoding="utf-8")
+                # A note is replaced by its newer version from the same place; --supersede does it for any file.
+                for path, flags in ((f / "plan.md", ["--fence", "notes"]), (f / "list.md", ["--supersede"])):
+                    code, out = run(["add", str(path), *flags, *w], assistant=True)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn("Newer versions", out, "it is not told a version is there")
+                    self.assertNotIn("replace", out)
+                ws = W.open_workspace(ws.root)
+                for sid in (plan, listed):
+                    self.assertNotIn("superseded_by", S.load_meta(ws, sid), "the person's note stays the current one")
+                self.assertEqual([e for e in R.read_log(ws) if e.get("op") == "source_version"], before)
+                self.assertEqual(len(S.list_sources(ws)), 6, "each of its files came in as a source of its own")
+                # The person's own newer version replaces the note, as before, and the assistant's file with it.
+                (f / "plan.md").write_text("The person's newer invented plan.\n", encoding="utf-8")
+                code, out = run(["add", str(f / "plan.md"), "--fence", "notes", *w])
+                self.assertIn("Newer versions: 2 replace their earlier versions", out)
+                self.assertIn("superseded_by", S.load_meta(W.open_workspace(ws.root), plan))
+
+    def test_an_assistant_still_replaces_a_note_it_may_read(self):
+        """With the built-in policy a note is kept out of evidence alone: an assistant may read it, and its newer
+        version from the same place replaces it, with the change log saying an assistant did."""
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws, w, f, _ = self.fill(profile)
+                plan = S.add_paths(ws, [f / "plan.md"], fences=["notes"]).added[0]["id"]
+                (f / "plan.md").write_text("A newer invented plan.\n", encoding="utf-8")
+                code, out = run(["add", str(f / "plan.md"), "--fence", "notes", *w], assistant=True)
+                self.assertIn("Newer versions: 1 replace", out)
+                self.assertIn("superseded_by", S.load_meta(W.open_workspace(ws.root), plan))
+
+
+class IntakeBoundaryTests(unittest.TestCase):
+    """What an assistant's own intake tells it about files it takes in behind a fence that keeps them from it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = TempCache().__enter__()
+        self.addCleanup(self.cache.__exit__)
+        self.base = Path(self.tmp.name)
+
+    def lock(self, path):
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o644)  # before the temporary folder is removed
+        return path
+
+    def assertNamesNothing(self, text):
+        self.assertNotIn("zinnia", text.lower(), "a name reached an assistant")
+        self.assertNotRegex(text, r"src-[0-9a-f]{12}", "an ID reached an assistant")
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("ffmpeg"), "AVFoundation and a video fixture encoder")
+    def test_clips_fenced_from_ai_are_neither_read_nor_named_for_an_assistant(self):
+        from collator import media
+        from extractors import visual
+        from test_media import clip, picture
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"speech-{profile}", profile)
+                still = picture(self.base / f"still-{profile}.png")
+                fenced = clip(self.base / f"zinnia-{profile}.mov", still, "2026-05-01T10:00:00Z")
+                open_clip = clip(self.base / f"open-{profile}.mov", still, "2026-05-02T10:00:00Z")
+                media.add(ws, [fenced], "target", fences=[AI_FENCE[profile]])
+                media.add(ws, [open_clip], "target")
+                named = {S.load_meta(ws, sid)["original_name"]: sid for sid in media._state(ws)}
+
+                def stops(path, locale):
+                    raise CollatorError("The speech model stopped.")
+
+                with patch.object(visual, "speech", stops):
+                    code, out = run(["media", "speech", "-w", str(ws.root)], assistant=True)
+                self.assertEqual(code, 1, repr(out))
+                self.assertNotIn("zinnia", out.lower())
+                self.assertNotIn(named[fenced.name], out)
+                self.assertIn(f"{named[open_clip.name]}: The speech model stopped.", out)
+                self.assertIn("Not read, since a fence keeps them from local processing: 1.", out)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_an_intake_counts_what_it_takes_in_behind_a_fence(self):
+        from _helpers import make_eml
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                w = ["-w", str(ws.root)]
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                make_eml(f / "zinnia-letter.eml", attachment=("zinnia-scan.bin", b"\x00\x01\x02" * 60))
+                (f / "zinnia.zip").write_bytes(b"PK\x03\x04 no listing")
+                closed = self.lock(f / "zinnia-closed.txt") if (f / "zinnia-closed.txt").write_text("Closed.\n") else None
+                fenced = ["add", str(f), "--fence", AI_FENCE[profile], *w]
+                code, out = run(fenced, assistant=True)
+                self.assertEqual(code, 1, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Added 2 files and 1 attachment; 0 already in.", out)
+                self.assertIn("Fenced from AI, so not listed here: 2.", out, "the archive and the attachment, which no reader fits")
+                self.assertIn("Could not be read, so not taken in: 1.", out)
+                self.assertIn("fenced from AI, so not named: 1 (Permission denied)", out)
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    self.assertEqual(S.add_paths(ws, [f], fences=[AI_FENCE[profile]], partial=True).unreadable, [(None, "Permission denied")])
+                    with self.assertRaises(W.WorkspaceError) as stopped:
+                        S.add_paths(ws, [f], fences=[AI_FENCE[profile]])
+                self.assertNamesNothing(str(stopped.exception))
+                # The person running the same command is told which.
+                code, out = run(fenced)
+                self.assertEqual(code, 1, out)
+                self.assertIn("zinnia-closed.txt (Permission denied)", out)
+                # A batch no fence keeps from an assistant is named to it, as ever.
+                (f / "open.zip").write_bytes(b"PK\x03\x04 an open one")
+                code, out = run(["add", str(f / "open.zip"), str(closed), *w], assistant=True)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(out, r"src-[0-9a-f]{12}  unread   open\.zip")
+                self.assertIn("zinnia-closed.txt (Permission denied)", out)
+                # Every source, listed when asked for (-v): still none of the fenced ones.
+                (f / "zinnia-two.txt").write_text("Another invented note.\n", encoding="utf-8")
+                code, out = run(["add", str(f / "zinnia-two.txt"), "--fence", AI_FENCE[profile], "-v", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Fenced from AI, so not listed here: 1.", out)
+
+    def test_a_stopped_intake_still_closes_its_files_to_an_assistant_when_it_is_run_again(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                for name in ("one.txt", "two.txt"):
+                    (f / name).write_text(f"An invented line of {name}.\n", encoding="utf-8")
+                argv = ["add", str(f), "--fence", AI_FENCE[profile], "-w", str(ws.root)]
+                with patch.object(S, "_read_all", side_effect=KeyboardInterrupt):
+                    self.assertEqual(run(argv, assistant=True)[0], 130)
+                code, out = run(argv, assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Added 0 files and 0 attachments; 2 already in.", out)
+                denied = " ".join(json.loads((ws.root / ".claude" / "settings.json").read_text())["permissions"]["deny"])
+                for meta in S.list_sources(W.open_workspace(ws.root)):
+                    self.assertEqual(meta["coverage"]["status"], "read")
+                    self.assertIn(meta["id"], denied, "an assistant's file tools are kept from it")
+
+    def test_a_damaged_copy_of_a_fenced_file_is_not_named_to_an_assistant(self):
+        """A run stops; the person has fenced what it took in; the copies are damaged; an assistant runs it again, unfenced."""
+        from _helpers import make_eml
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                letter = make_eml(f / "letter.eml", attachment=("zinnia-scan.txt", b"The zinnia note."))
+                write = S.write_text_atomic
+
+                def stop(dest, text):
+                    if "zinnia note" in text:
+                        raise KeyboardInterrupt
+                    return write(dest, text)
+
+                with patch.object(S, "write_text_atomic", side_effect=stop), self.assertRaises(KeyboardInterrupt):
+                    S.add_paths(ws, [letter], fences=[AI_FENCE[profile]])
+                scan = next(m for m in S.list_sources(ws) if m.get("derived_from"))
+                self.assertEqual((scan["original_name"], scan["coverage"]["status"]), ("zinnia-scan.txt", "pending"))
+                copy = next((ws.sources_dir / scan["id"]).glob("original*"))
+                copy.chmod(0o644)
+                copy.write_bytes(b"")
+                argv = ["add", str(letter), "-w", str(ws.root)]
+                code, out = run(argv, assistant=True)
+                self.assertEqual(code, 1, out)
+                self.assertNamesNothing(out)
+                self.assertIn("fenced from AI, so not named: 1 (the workspace's copy of it is missing or changed)", out)
+                self.assertIn("zinnia-scan.txt (the workspace's copy of it is missing or changed)", run(argv)[1])
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_a_photo_intake_says_how_many_were_registered_and_what_waits_for_the_person(self):
+        from collator import follicles, media, packages
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                packages.install(ws, ROOT / "packages" / "dermatology")
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                for n in range(2):
+                    png(f / f"zinnia-{n}.png", (200, 40 + n, 40))
+                closed = self.lock(png(f / "zinnia-9.png", (1, 2, 3)))
+                intake = ["media", "add", str(f), "--subject", "S 01", "--package", "dermatology", "-w", str(ws.root)]
+                code, out = run(intake, assistant=True)
+                self.assertEqual(code, 1, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered: 2. Skipped: 0. Could not be read: 1.", out)
+                self.assertIn("Fenced from AI, so not listed here: 2.", out)
+                self.assertIn("Not measured: 2.", out)
+                self.assertIn("collator media follicles --subject 'S 01'", out, "what the person runs to measure them")
+                self.assertIn("withheld: could not be read (Permission denied)", out)
+                data = json.loads(run([*intake, "--json"], assistant=True)[1])
+                self.assertEqual({k: data[k] for k in ("registered", "captures", "fenced_from_assistant", "not_measured", "unreadable", "errors")},
+                                 {"registered": 2, "captures": [], "fenced_from_assistant": 2, "not_measured": 2, "unreadable": 1,
+                                  "errors": [{"reason": "could not be read (Permission denied)"}]})
+                self.assertEqual(sorted(media._state(W.open_workspace(ws.root))), sorted(m["id"] for m in S.list_sources(ws)))
+                closed.chmod(0o644)
+                code, out = run(intake, assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Registered: 3. Skipped: 0.\n", out)
+                # The person's own run lists and measures them, and nothing waits.
+                with patch.object(follicles, "report", return_value={"errors": [], "captures": []}) as measured:
+                    data = json.loads(run([*intake, "--json"])[1])
+                self.assertEqual((data["registered"], len(data["captures"]), measured.call_count), (3, 3, 1))
+                self.assertNotIn("not_measured", data)
+                # Photos of tissue, of no package, or of one that measures nothing, are only counted.
+                swatches = self.base / f"swatches-{profile}.json"
+                swatches.write_text(json.dumps({"schema_version": 2, "id": "swatches", "version": "1",
+                                                "capabilities": {"visual": {"instructions": "Describe the swatch."}}}))
+                packages.install(ws, swatches)
+                for n, flags in enumerate((["--text", "skip"], ["--text", "skip", "--package", "swatches"],
+                                           ["--package", "dermatology", "--modality", "histology"])):
+                    plain = png(f / f"zinnia-plain-{n}.png", (9, 9, n))
+                    code, out = run(["media", "add", str(plain), "--subject", "S02", "--fence", AI_FENCE[profile], *flags,
+                                     "-w", str(ws.root)], assistant=True)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("Registered: 1. Skipped: 0.\n", out)
+                    self.assertIn("Fenced from AI, so not listed here: 1.", out)
+                    self.assertNotIn("measure", out.lower())
+
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_why_a_fenced_photo_is_refused_is_said_without_naming_it(self):
+        import shutil
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                for n in range(2):
+                    png(f / f"zinnia-{n}.png", (200, 40 + n, 40))
+                (f / "zinnia.zinnia").write_bytes(b"\0\1\2 nothing that any reader fits")
+                w = ["--fence", AI_FENCE[profile], "--text", "skip", "-w", str(ws.root)]
+                code, out = run(["media", "add", str(f), "--subject", "S01", "--modality", "clinical", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered: 2. Skipped: 1.\n", out, "what it left out is counted, with no kind that could name it")
+                again = self.base / f"again-{profile}"
+                again.mkdir()
+                for n in range(2):
+                    shutil.copy(f / f"zinnia-{n}.png", again / f"zinnia-copy-{n}.png")
+                (again / "zinnia-broken.png").write_bytes(b"\x89PNG\r\n\x1a\n and no more")
+                said = "withheld: A fenced capture could not be registered. "
+                code, out = run(["media", "add", str(again), "--subject", "S02", *w], assistant=True)
+                self.assertEqual(code, 1, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered: 0. Skipped: 0.\n", out)
+                self.assertIn(said + "These bytes already belong to a different subject. (2 of these)\n", out)
+                self.assertIn(said + "It could not be opened as a whole photo or video.\n", out)
+                code, out = run(["media", "add", str(again), "--subject", "S01", "--modality", "dermoscopy", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn(said + "Give a reason to correct the registered acquisition modality. (2 of these)\n", out)
+                code, out = run(["media", "add", str(again), "--subject", "S01", "--modality", "dermoscopy", "--why", "relabeled", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered before, and changed now: 2.\n", out)
+                code, out = run(["status", "-w", str(ws.root)], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered for visual review: 2 of 3 photos and videos.\n", out)
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_a_registration_behind_a_fence_is_taken_back_without_naming_it(self):
+        from collator import media
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"ws-{profile}", profile)
+                f = self.base / f"in-{profile}"
+                f.mkdir()
+                for n in range(4):
+                    png(f / f"zinnia-{n}.png", (200, 40 + n, 40))
+                w = ["-w", str(ws.root)]
+                fenced = ["--fence", AI_FENCE[profile], "--text", "skip", *w]
+                self.assertEqual(run(["media", "add", str(f), "--subject", "S01", *fenced])[0], 0)
+                ids = {m["original_name"]: m["id"] for m in S.list_sources(ws)}
+                reviewed = ids["zinnia-0.png"] + "#image/obs:1"
+                code, out = run(["media", "review", ids["zinnia-0.png"] + "#image", "--set", "level=region", "--set", "region=panel",
+                                 "--set", "label=zinnia", "--why", "marked by eye", *w])
+                self.assertEqual(code, 0, out)
+                take = ["media", "unregister", "--subject", "S01", "--why", "zinnia is not S01"]
+                places = [[command, reviewed, *w] for command in ("show", "trace")]
+                registered = [run(argv, assistant=True) for argv in places]
+
+                # It may take back what nobody reviewed, and learns only how many.
+                code, out = run([*take, str(f), *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertEqual((code, out), (1, "No longer registered to S01: 3. Each file stays in the workspace, with its fences and "
+                                                  "labels.\nFenced from AI, so not listed here: 3.\n  withheld: A fenced capture was left as it "
+                                                  "was. Only the person can take it back: run it in your own terminal.\n"))
+                self.assertEqual(list(media._state(ws)), [ids["zinnia-0.png"]])
+                self.assertIn("Registered for visual review: 1 of 4 photos and videos. Taken back: 3.\n", run(["status", *w], assistant=True)[1])
+                for argv in (["log"], ["log", "--last", "3"], ["status"], ["media", "list", "--include-drafts"], ["brief"], ["needs"]):
+                    self.assertNamesNothing(run([*argv, *w], assistant=True)[1])
+                self.assertIn("zinnia is not S01", run(["log", *w])[1])
+                data = json.loads(run([*take, "--undo", str(f), "--json", *w], assistant=True)[1])
+                self.assertEqual(data, {"taken_back": 0, "restored": 3, "not_registered": 1, "captures": [], "fenced_from_assistant": 3, "errors": []})
+                self.assertEqual(len(media._state(ws)), 4)
+                # The person takes back any of them, and reads which.
+                code, out = run([*take, str(f), *w])
+                self.assertEqual((code, len(re.findall(r"^src-[0-9a-f]{12}  image  S01  undated$", out, re.M))), (0, 4), out)
+
+                # What was marked in one tells the person why it is gone, and an assistant what it always did.
+                for argv, before in zip(places, registered):
+                    self.assertIn("was taken back", run([*argv, "--include-fenced"] if argv[0] == "show" else argv)[1], argv)
+                    self.assertEqual(run(argv, assistant=True), before)
+                    self.assertNotIn("zinnia", before[1])
+                note = self.base / f"note-{profile}.txt"
+                note.write_text(f"See [{reviewed}].", encoding="utf-8")
+                for argv in (["relate", reviewed, "labeled", "wall", "--why", "x"], ["check", str(note)]):
+                    self.assertIn("was taken back", run([*argv, *w])[1], argv)
+                    self.assertNotIn("taken back", run([*argv, *w], assistant=True)[1], argv)
+                # Registering them again, with the same subject or another, names none either.
+                code, out = run(["media", "add", str(f), "--subject", "S01", *fenced], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("Registered: 0. Skipped: 0.\nTaken back from S01 before, so left out: 4.", out)
+                code, out = run(["media", "add", str(f), "--subject", "S02", *fenced], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertNamesNothing(out)
+                self.assertIn("Fenced from AI, so not listed here: 4.", out)
+                code, out = run([*take, "--undo", str(f), *w], assistant=True)
+                self.assertEqual(code, 1)
+                self.assertNamesNothing(out)
+                self.assertIn("It is registered to another subject now: take that back first. (4 of these)", out)
+
+                # A file it named itself is named back to it; one found in its folder is not.
+                locked = self.lock(png(f / "zinnia-locked.png", (9, 9, 9)))
+                code, out = run(["media", "unregister", str(f), "--subject", "S02", "--why", "a slip", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("No longer registered to S02: 3.", out)
+                self.assertIn("withheld: could not be read (Permission denied)", out)
+                code, out = run(["media", "unregister", str(locked), "--subject", "S02", "--why", "a slip", *w], assistant=True)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{locked}: could not be read (Permission denied)", out)
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_in_an_unfenced_workspace_an_assistant_reads_what_it_took_back(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"open-{profile}", profile)
+                w = ["-w", str(ws.root)]
+                photo = png(self.base / f"photo-{profile}.png", (20, 40, 60))
+                self.assertEqual(run(["fences", "--default", "open", "--why", "my own records", *w])[0], 0)
+                run(["media", "add", str(photo), "--subject", "S01", "--fence", AI_FENCE[profile], "--text", "skip", *w], assistant=True)
+                code, out = run(["media", "unregister", str(photo), "--subject", "S01", "--why", "not S01", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertRegex(out, r"^src-[0-9a-f]{12}  image  S01  undated\nNo longer registered to S01: 1\.")
+
+
+class CliBoundaryRemediationTests(unittest.TestCase):
+    """Adversarial regression tests for CLI dispatch, record/log/CSV/timeline, and obligation/deadline boundaries."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = TempCache().__enter__()
+        self.addCleanup(self.cache.__exit__)
+        self.saved_today = os.environ.get("COLLATOR_TODAY")
+        os.environ["COLLATOR_TODAY"] = TODAY
+        self.addCleanup(self._restore_today)
+        self.base = Path(self.tmp.name)
+
+    def _restore_today(self):
+        if self.saved_today is None:
+            os.environ.pop("COLLATOR_TODAY", None)
+        else:
+            os.environ["COLLATOR_TODAY"] = self.saved_today
+
+    def _assert_no_secrets(self, text: str, allow=(), what: str = ""):
+        low = text.lower()
+        for secret in SECRETS:
+            if secret not in allow:
+                self.assertNotIn(secret, low, f"{secret!r} leaked in {what}:\n{text}")
+
+    def test_sec25_show_and_record_show_unify_fenced_and_missing_without_leaking_tables_or_labels(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard25-show-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                metas = S.list_sources(ws)
+                school_src = next(m["id"] for m in metas if m.get("table") == "school_log")
+                hearings_src = next(m["id"] for m in metas if m.get("table") == "hearings")
+                missing_src = "src-000000000000"
+
+                # Open table source still explains how to read rows.
+                code, out = run(["show", hearings_src, *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("is the table hearings", out)
+
+                # Fenced table source, AI-fenced sources, and missing source all fail identically (exit 2),
+                # leaking neither the table name nor any fence label.
+                c_miss, out_miss = run(["show", missing_src, *w], assistant=True)
+                self.assertEqual(c_miss, 2, out_miss)
+                norm_miss = out_miss.replace(missing_src, "SID")
+                for sid, extra in (
+                    (school_src, []),
+                    (fx["kid"], []),
+                    (fx["kid"], ["--include-fenced"]),
+                    (fx["counsel"], []),
+                    (fx["kid"], ["--json"]),
+                ):
+                    code, out = run(["show", sid, *extra, *w], assistant=True)
+                    self.assertEqual(code, 2, (sid, extra, out))
+                    self.assertEqual(out.replace(sid, "SID"), norm_miss, (sid, extra, out))
+                    self._assert_no_secrets(out, what=f"show {sid}")
+                    for label in (AI_FENCE[profile], SEARCH_FENCE[profile]):
+                        self.assertNotIn(label, out, f"fence label {label!r} leaked in show {sid}")
+
+                # record show unifies fenced records/rows with missing ones and omits fence labels.
+                c_rmiss, out_rmiss = run(["record", "show", "rec-9999", *w], assistant=True)
+                self.assertEqual(c_rmiss, 2, out_rmiss)
+                norm_rmiss = out_rmiss.replace("rec-9999", "RID")
+                for rid in (fx["kid_rec"], "school_log/S1", "deadlines/D2", "nosuch/X1"):
+                    code, out = run(["record", "show", rid, *w], assistant=True)
+                    self.assertEqual(code, 2, (rid, out))
+                    self.assertEqual(out.replace(rid, "RID"), norm_rmiss, (rid, out))
+                    self._assert_no_secrets(out, allow=("school_log",) if rid.startswith("school_log/") else (), what=f"record show {rid}")
+                    for label in (AI_FENCE[profile], SEARCH_FENCE[profile]):
+                        self.assertNotIn(label, out, f"fence label {label!r} leaked in record show {rid}")
+
+                # find --type and records --type treat fenced tables identically to nonexistent ones.
+                c_f1, out_f1 = run(["find", "anything", "--type", "school_log", *w], assistant=True)
+                c_f2, out_f2 = run(["find", "anything", "--type", "nosuch", *w], assistant=True)
+                self.assertEqual((c_f1, c_f2), (2, 2))
+                self.assertEqual(out_f1.replace("school_log", "TBL"), out_f2.replace("nosuch", "TBL"))
+
+                c_r1, out_r1 = run(["records", "--type", "school_log", *w], assistant=True)
+                c_r2, out_r2 = run(["records", "--type", "nosuch", *w], assistant=True)
+                self.assertEqual((c_r1, c_r2), (0, 0))
+                self.assertEqual(out_r1, out_r2)
+
+    def test_sec25_find_related_and_person_withhold_neighbors_of_fenced_items(self):
+        from collator import relations as RL
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard25-rel-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                # Link fenced items directly to open items.
+                RL.relate(ws, "about", fx["kid_rec"], fx["open_rec"], why="invented link")
+                RL.relate(ws, "same_as", fx["kid"], fx["order"], why="invented file link")
+                people = fx["files"] / "private_people.csv"
+                people.write_text("id,name,email\nP1,Aster Example,aster@example.test\n", encoding="utf-8")
+                TB.add_table(ws, people, name="private_people", schema={"id": "id"}, fences=[AI_FENCE[profile]],
+                             why="fenced people")
+                RL.relate(ws, "sent_by", fx["order"], "private_people/P1", why="invented message link")
+
+                # Person sees every neighbor.
+                self.assertIn(fx["open_rec"], run(["find", "--related", fx["kid_rec"], *w])[1])
+                self.assertIn(fx["order"], run(["find", "--related", fx["kid"], *w])[1])
+                self.assertIn(fx["order"], run(["find", "--person", "private_people/P1", *w])[1])
+
+                # Assistant gets zero neighbors for fenced roots and matches nonexistent roots.
+                c_miss, out_miss = run(["find", "--related", "src-000000000000", *w], assistant=True)
+                self.assertEqual(c_miss, 0, out_miss)
+                for item in (fx["kid_rec"], fx["kid"], "school_log/S1"):
+                    code, out = run(["find", "--related", item, *w], assistant=True)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn(f"Related to {item}: 0", out)
+                    self.assertNotIn(fx["open_rec"], out)
+                    self.assertNotIn(fx["order"], out)
+                    self.assertEqual(out.replace(item, "ITEM"), out_miss.replace("src-000000000000", "ITEM"))
+                code, out = run(["find", "--person", "private_people/P1", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Messages private_people/P1 sent or received: 0", out)
+                self.assertNotIn(fx["order"], out)
+
+    def test_sec05_fence_and_record_commands_suppress_names_labels_and_checks_in_assistant_mode(self):
+        from collator import cli_records
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard05-cli-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                ai_fence = AI_FENCE[profile]
+                strict_fence = SEARCH_FENCE[profile]
+
+                # cmd_fence: adding a new fence or an already-present fence prints identical neutral output,
+                # suppressing original_name and existing fence labels.
+                c_same, out_same = run(["fence", fx["kid"], "--add", ai_fence, "--why", "probe same", *w], assistant=True)
+                c_new, out_new = run(["fence", fx["kid"], "--add", strict_fence, "--why", "tighten", *w], assistant=True)
+                self.assertEqual((c_same, c_new), (0, 0), (out_same, out_new))
+                self.assertEqual(out_same, out_new, "no 'No change.' oracle on already-present fence")
+                for out in (out_same, out_new):
+                    self._assert_no_secrets(out, what="cmd_fence")
+                    self.assertNotIn(ai_fence, out)
+                    self.assertNotIn(strict_fence, out)
+
+                # cmd_record_fence: AI-fenced records/rows refuse uniformly with missing records;
+                # adding a fence to an open record/row succeeds with neutral output suppressing labels.
+                c_fmiss, out_fmiss = run(["record", "fence", "rec-9999", "health", "--why", "probe", *w], assistant=True)
+                self.assertEqual(c_fmiss, 2, out_fmiss)
+                for target in (fx["kid_rec"], "deadlines/D2"):
+                    code, out = run(["record", "fence", target, "health", "--why", "tighten", *w], assistant=True)
+                    self.assertEqual(code, 2, out)
+                    self.assertEqual(out.replace(target, "RID"), out_fmiss.replace("rec-9999", "RID"))
+                    self.assertNotIn(ai_fence, out)
+                    self.assertNotIn(strict_fence, out)
+                for target in (fx["open_rec"], "deadlines/D1"):
+                    code, out = run(["record", "fence", target, "health", "--why", "tighten open", *w], assistant=True)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn("health", out)
+                    self.assertNotIn(ai_fence, out)
+                    self.assertNotIn(strict_fence, out)
+                    self.assertNotIn("with its sources", out)
+
+                # cmd_record_add with --fence suppresses status, fence labels, and checks.
+                rtype, fields = ("event", ["--set", "date=2026-03-04", "--set", "what=Open text"]) if profile == "court-matter" \
+                    else ("statement", ["--set", "recorded_on=2026-03-04", "--set", "said=Open text"])
+                code, out = run(["record", "add", rtype, *fields, "--recalled", "--fence", ai_fence, "--why", "closed", *w],
+                                assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn(ai_fence, out)
+                self.assertNotIn("recalled", out)
+
+                # _print_checks defense-in-depth withholds original_name and check description under assistant_mode().
+                kid_rec_obj = R.replay(ws)[fx["kid_rec"]]
+                buf = io.StringIO()
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}), contextlib.redirect_stdout(buf):
+                    cli_records._print_checks(ws, kid_rec_obj)
+                out = buf.getvalue()
+                self._assert_no_secrets(out, what="_print_checks")
+                self.assertNotIn("found word for word", out)
+                self.assertIn("withheld: its source is fenced from AI", out)
+
+    def test_sec05_obligations_and_set_off_note_withhold_fenced_triggers_and_tables(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard05-obl-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                ai_fence = AI_FENCE[profile]
+                rtype = "event" if profile == "court-matter" else "statement"
+
+                # Person adds a fenced obligation watching open records of rtype.
+                code, out = run(["obligation", "add", "Secret zinnia filing", "--rule", "15 days after", "--trigger", rtype,
+                                 "--starts", "2026-04-01", "--fence", ai_fence, "--why", "fenced duty", *w])
+                self.assertEqual(code, 0, out)
+                fenced_obl_id = out.split(":", 1)[0].strip()
+
+                # Assistant adds an open record triggering that fenced obligation: set_off_note prints nothing about it.
+                vals = ["--set", "date=2026-04-10", "--set", "what=Open notice"] if profile == "court-matter" \
+                    else ["--set", "recorded_on=2026-04-10", "--set", "said=Open notice"]
+                code, out = run(["record", "add", rtype, *vals, "--recalled", "--why", "open entry", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("This started", out)
+                self.assertNotIn("2026-04-25", out)
+                self._assert_no_secrets(out, what="set_off_note")
+
+                # obligation add rejects fenced table identically to nonexistent table and omits fenced table names.
+                c_ft, out_ft = run(["obligation", "add", "Probe", "--rule", "30 days after", "--trigger", "school_log",
+                                    "--why", "probe", *w], assistant=True)
+                c_nt, out_nt = run(["obligation", "add", "Probe", "--rule", "30 days after", "--trigger", "nosuch",
+                                    "--why", "probe", *w], assistant=True)
+                self.assertEqual((c_ft, c_nt), (2, 2))
+                self.assertEqual(out_ft.replace("school_log", "TBL"), out_nt.replace("nosuch", "TBL"))
+                self._assert_no_secrets(out_nt, what="obligation add unknown trigger")
+
+                # obligation add rejects fenced item trigger identically to missing item trigger.
+                c_fi, out_fi = run(["obligation", "add", "Probe", "--rule", "30 days after", "--trigger", fx["kid_rec"],
+                                    "--why", "probe", *w], assistant=True)
+                c_ni, out_ni = run(["obligation", "add", "Probe", "--rule", "30 days after", "--trigger", "rec-9999",
+                                    "--why", "probe", *w], assistant=True)
+                self.assertEqual((c_fi, c_ni), (2, 2))
+                self.assertEqual(out_fi.replace(fx["kid_rec"], "RID"), out_ni.replace("rec-9999", "RID"))
+
+                # obligation add with word-matching trigger over fenced record leaks no made deadline, due date,
+                # or error oracle (matching secret word behaves identically to non-matching word).
+                code, out_hit = run(["obligation", "add", "Word probe", "--rule", "30 days after",
+                                     "--trigger", f"{rtype}: zinnia", "--why", "probe", "--json", *w], assistant=True)
+                self.assertEqual(code, 0, out_hit)
+                data_hit = json.loads(out_hit)
+                code, out_miss = run(["obligation", "add", "Word probe", "--rule", "30 days after",
+                                      "--trigger", f"{rtype}: banana", "--why", "probe", "--json", *w], assistant=True)
+                self.assertEqual(code, 0, out_miss)
+                data_miss = json.loads(out_miss)
+                self.assertEqual((data_hit["made"], data_hit["waiting"], data_hit["problems"]), ([], 0, []))
+                self.assertEqual((data_hit["made"], data_hit["waiting"], data_hit["problems"]),
+                                 (data_miss["made"], data_miss["waiting"], data_miss["problems"]))
+                self.assertNotIn("2026-04-02", out_hit)
+
+                # obligations run does not disclose fenced deadlines or errors.
+                code, out = run(["obligations", "run", "--why", "run", "--json", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                run_data = json.loads(out)
+                self.assertEqual((run_data["made"], run_data["problems"]), ([], []))
+
+                # deadline done refuses fenced obligation uniformly with missing one.
+                c_fd, out_fd = run(["deadline", "done", f"{fenced_obl_id}@2026-12-01", "--why", "probe", *w], assistant=True)
+                c_nd, out_nd = run(["deadline", "done", "rec-9999@2026-12-01", "--why", "probe", *w], assistant=True)
+                self.assertEqual((c_fd, c_nd), (2, 2))
+                self.assertEqual(out_fd.replace(fenced_obl_id, "OBL"), out_nd.replace("rec-9999", "OBL"))
+
+    def test_sec07_timeline_withholds_stale_fenced_ids_and_page_refuses_assistant_mode(self):
+        from collator import page as page_mod
+        from collator import textfmt
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard07-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                # Re-sign the fenced source's twin with changed text so kid_rec becomes genuinely stale.
+                meta = S.load_meta(ws, fx["kid"])
+                twin = S.twin_file(ws, meta)
+                updated_twin = textfmt.dumps(fx["kid"], [textfmt.Block("doc", "", ["Different invented line."])])
+                twin.write_text(updated_twin, encoding="utf-8")
+                meta["text_sha256"] = hashlib.sha256(updated_twin.encode("utf-8")).hexdigest()
+                S.write_meta(ws, meta, "updated twin")
+
+                # Person sees the stale fenced record id in timeline output.
+                p_html = self.base / f"p-{profile}.html"
+                p_csv = self.base / f"p-{profile}.csv"
+                code, p_out = run(["timeline", "--html", str(p_html), "--csv", str(p_csv), *w])
+                self.assertEqual(code, 0, p_out)
+                self.assertIn(fx["kid_rec"], p_out)
+
+                # Even when ai_fence is allowed for exports (still fenced from AI), assistant timeline excludes it
+                # from both stale reporting and exported HTML/CSV.
+                code, out = run(["fences", AI_FENCE[profile], "--allow", "export", "--why", "allow export only", *w])
+                self.assertEqual(code, 0, out)
+                a_html = self.base / f"a-{profile}.html"
+                a_csv = self.base / f"a-{profile}.csv"
+                code, a_out = run(["timeline", "--html", str(a_html), "--csv", str(a_csv), *w], assistant=True)
+                self.assertEqual(code, 0, a_out)
+                self.assertNotIn(fx["kid_rec"], a_out)
+                self._assert_no_secrets(a_out, what="timeline stdout")
+                self._assert_no_secrets(a_html.read_text(encoding="utf-8"), what="timeline html")
+                self._assert_no_secrets(a_csv.read_text(encoding="utf-8"), what="timeline csv")
+
+                # cmd_page refuses in assistant mode without invoking page.serve.
+                with patch.object(page_mod, "serve", side_effect=AssertionError("page.serve ran in assistant mode")):
+                    for extra in ([], ["--no-open"], ["--service"], ["--hub-app"]):
+                        code, out = run(["page", *extra, *w], assistant=True)
+                        self.assertEqual(code, 2, (extra, out))
+                        self.assertIn("Only the person can open the Collator page", out)
+
+    def test_sec26_sec27_sec35_log_validation_verify_before_read_and_check_seal_summary(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"guard27-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+
+                # check --seal in assistant mode passes ws to _summary so fenced receipt title is withheld.
+                code, out = run(["check", str(fx["drafts"]["record"]), "--seal", *w], assistant=True)
+                self.assertIn("its title is not shown: it seals material fenced from AI", out)
+                self.assertNotIn("Check of letter-record.txt", out)
+
+                # log --last 0 and negative --last are rejected (never dumping the full log).
+                for bad in ("0", "-1", "-10"):
+                    for as_ai in (False, True):
+                        code, out = run(["log", "--last", bad, *w], assistant=as_ai)
+                        self.assertEqual(code, 2, (bad, as_ai, out))
+                        self.assertIn("--last must be at least 1", out)
+                        self.assertNotIn("change 1 ", out)
+
+                # log --verify reports problems (exit 1) even when log.jsonl cannot be parsed by read_log().
+                saved_log = ws.records_log.read_bytes()
+                for suffix, expected in ((b"{corrupt json\n", "cannot be read"), (b"\n", "is blank")):
+                    ws.records_log.write_bytes(saved_log + suffix)
+                    code, out = run(["log", "--verify", *w])
+                    self.assertEqual(code, 1, (suffix, out))
+                    self.assertIn("The change log has", out)
+                    self.assertIn(expected, out)
+                ws.records_log.write_bytes(saved_log)
+
+    def test_sec44_sec45_sec47_records_csv_enforces_export_fence_and_sanitizes_formulas(self):
+        import csv
+        from collator import cli_records
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"guard44-{profile}", profile)
+                w = ["-w", str(ws.root)]
+                ai_fence = AI_FENCE[profile]
+                strict_fence = SEARCH_FENCE[profile]
+                src_file = self.base / f"formula-{profile}.txt"
+                src_file.write_text("=SUM(A1:A2)\n+cmd|' /C calc'!A0\n", encoding="utf-8")
+                sid = S.add_paths(ws, [src_file]).added[0]["id"]
+
+                def mk(text, date="2026-03-03"):
+                    if profile == "court-matter":
+                        return "event", {"date": date, "what": text}
+                    return "statement", {"recorded_on": date, "said": text}
+
+                rtype, open_fields = mk("Open benign entry")
+                R.create(ws, rtype, open_fields, why="open", recalled=True)
+                _, exp_fields = mk("ExportFencedSecret")
+                R.create(ws, rtype, exp_fields, why="export fenced", recalled=True, fences=[ai_fence])
+                _, ai_fields = mk("AiAndExportSecret")
+                R.create(ws, rtype, ai_fields, why="ai fenced", recalled=True, fences=[strict_fence])
+
+                # Formula payloads in open records and quotes.
+                for idx, payload in enumerate(("=SUM(A1:A2)", "+cmd|' /C calc'!A0", "-2+3", "@SUM(1+1)"), 1):
+                    _, ffields = mk(payload, f"2026-03-0{idx + 3}")
+                    quotes = [("=SUM(A1:A2)", f"{sid}#l1")] if idx == 1 else []
+                    R.create(ws, rtype, ffields, quotes, why=f"formula {idx}", recalled=not quotes)
+
+                # Allow ai_fence for AI while leaving it blocked from exports.
+                code, out = run(["fences", ai_fence, "--allow", "ai", "--why", "allow ai keep export blocked", *w])
+                self.assertEqual(code, 0, out)
+
+                # records --csv in assistant mode MUST still enforce the export boundary.
+                csv_path = self.base / f"ai-export-{profile}.csv"
+                code, out = run(["records", "--csv", str(csv_path), *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("fenced from AI", out)
+                self.assertIn("fenced from exports", out)
+                raw = csv_path.read_text(encoding="utf-8")
+                self.assertIn("Open benign entry", raw)
+                self.assertNotIn("ExportFencedSecret", raw)
+                self.assertNotIn("AiAndExportSecret", raw)
+
+                # all CSV formula cells are neutralized with a leading apostrophe; normal cells untouched.
+                with open(csv_path, newline="", encoding="utf-8") as f:
+                    rows = list(csv.DictReader(f))
+                main_col = "what" if profile == "court-matter" else "said"
+                values = [r[main_col] for r in rows]
+                self.assertIn("Open benign entry", values)
+                self.assertIn("'=SUM(A1:A2)", values)
+                self.assertIn("'+cmd|' /C calc'!A0", values)
+                self.assertIn("'-2+3", values)
+                self.assertIn("'@SUM(1+1)", values)
+                eq_row = next(r for r in rows if r[main_col] == "'=SUM(A1:A2)")
+                self.assertEqual(eq_row["quotes"], "'=SUM(A1:A2)")
+                self.assertEqual(eq_row["status"], "verified")
+
+        # Direct unit check of _csv_cell for control characters and whitespace-prefixed formulas.
+        for dangerous in ("=1+1", "+1", "-1", "@SUM(A1)", "\t=1+1", "\r=1+1", "  =1+1", "\n+cmd"):
+            self.assertEqual(cli_records._csv_cell(dangerous), "'" + dangerous)
+        for safe in ("", None, "Open text", "2026-03-03", "rec-0001"):
+            self.assertEqual(cli_records._csv_cell(safe), "" if safe is None else safe)
+
+    def test_reread_and_seal_withhold_ai_fenced_sources_uniformly_in_assistant_mode(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = build(self.base / f"reread-seal-{profile}", profile)
+                ws, w = fx["ws"], fx["w"]
+                metas = S.list_sources(ws)
+                fenced_pic = next(m["id"] for m in metas if m["original_name"] == "zinnia-picture.png")
+                open_pic = next(m["id"] for m in metas if m["original_name"] == "garden-picture.png")
+
+                # 1. reread by ID refuses AI-fenced sources uniformly with missing sources.
+                c_miss, out_miss = run(["reread", "src-000000000000", *w], assistant=True)
+                self.assertEqual(c_miss, 2, out_miss)
+                norm_miss = out_miss.replace("src-000000000000", "SID")
+                for sid, extra in ((fx["kid"], []), (fx["counsel"], []), (fx["scan"], []),
+                                   (fenced_pic, []), (fenced_pic, ["--read-text"])):
+                    code, out = run(["reread", sid, *extra, *w], assistant=True)
+                    self.assertEqual(code, 2, (sid, extra, out))
+                    self.assertEqual(out.replace(sid, "SID"), norm_miss, (sid, extra, out))
+                    self._assert_no_secrets(out, what=f"reread {sid}")
+                    self.assertNotIn("Read again:", out)
+                # AI-fenced image kept reading.text == "skip".
+                self.assertTrue(S.skipped(S.load_meta(ws, fenced_pic)))
+
+                # 2. Bulk reread --unread / --read-text never touches or reveals AI-fenced sources.
+                code, out = run(["reread", "--unread", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Nothing to read again", out)
+                self._assert_no_secrets(out, what="reread --unread")
+
+                code, out = run(["reread", "--read-text", *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Read again: 1.", out)
+                self._assert_no_secrets(out, what="reread --read-text")
+                self.assertTrue(S.skipped(S.load_meta(ws, fenced_pic)), "fenced picture stays skipped")
+                self.assertFalse(S.skipped(S.load_meta(ws, open_pic)), "open picture was read")
+
+                # 3. reread on an open source still works in assistant mode, and person can reread fenced sources.
+                code, out = run(["reread", fx["order"], *w], assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Read again: 1.", out)
+                code, out = run(["reread", fx["kid"], *w], assistant=False)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Read again: 1.", out)
+
+                # 4. seal refuses AI-fenced source IDs uniformly and writes nothing to --out.
+                out_dir = self.base / f"seal-out-{profile}"
+                c_smiss, out_smiss = run(["seal", "src-000000000000", "--title", "Probe", "--out", str(out_dir), *w], assistant=True)
+                self.assertEqual(c_smiss, 2, out_smiss)
+                for sid in (fx["kid"], fx["counsel"], fx["scan"]):
+                    c_sf, out_sf = run(["seal", sid, "--title", "Probe", "--out", str(out_dir), *w], assistant=True)
+                    self.assertEqual(c_sf, 2, (sid, out_sf))
+                    self.assertEqual(out_sf.replace(sid, "SID"), out_smiss.replace("src-000000000000", "SID"))
+                    self._assert_no_secrets(out_sf, what=f"seal {sid}")
+                self.assertFalse(out_dir.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

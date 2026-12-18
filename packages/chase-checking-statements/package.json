@@ -1,0 +1,46 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "chase-checking-statements",
+  "version": "1.1.0",
+  "description": "Chase checking statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled Chase checking statement candidate; account and period layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "JPMorgan Chase Bank|Chase Total Checking|Chase College Checking|Chase Sapphire Banking|Chase Premier Plus Checking",
+            "weight": 4,
+            "description": "Issuer and checking product"
+          },
+          {
+            "pattern": "CHECKING SUMMARY",
+            "weight": 4,
+            "description": "Checking summary heading"
+          },
+          {
+            "pattern": "Deposits and Additions|ATM & Debit Card Withdrawals|Electronic Withdrawals",
+            "weight": 3,
+            "description": "Checking sections"
+          },
+          {
+            "pattern": "Beginning Balance",
+            "weight": 2,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Ending Balance",
+            "weight": 2,
+            "description": "Closing balance"
+          }
+        ]
+      }
+    }
+  }
+}

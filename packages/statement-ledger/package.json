@@ -1,0 +1,161 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "statement-ledger",
+  "version": "0.6.0",
+  "requires": {"accounting": "1.1.0"},
+  "description": "Entities, accounts, and statement periods for bank and card records.",
+  "fence": "financial",
+  "capabilities": {
+    "fences": {
+      "financial": {
+        "description": "Financial records: searchable by the person, closed to models, assistants, and exports unless allowed.",
+        "keeps_out": ["local", "ai", "export"]
+      }
+    },
+    "datasets": {
+      "entities": {
+        "description": "People and organizations that hold accounts.",
+        "fields": {
+          "entity": {"required": true, "description": "Stable entity ID."},
+          "name": {"required": true},
+          "kind": {"required": true, "description": "Person, company, trust, or another recorded kind."},
+          "note": {}
+        },
+        "unique_by": ["entity"],
+        "reports": {"by_kind": {"group_by": ["kind"]}}
+      },
+      "accounts": {
+        "description": "One row per account and currency, named as the Accounting rows name it.",
+        "fields": {
+          "account": {"required": true, "description": "The value the Accounting rows and the inventory series use."},
+          "currency": {"required": true},
+          "name": {"description": "A display name, when it differs from the account value."},
+          "type": {"required": true, "description": "checking, savings, credit_card, brokerage, loan, or other."},
+          "statement_sign": {"type": "decimal", "required": true, "description": "1 when a statement amount has the ledger's sign; -1 when the statement inverts it, as a card statement does."},
+          "entity": {"description": "The holder's entity ID, when recorded."},
+          "institution": {"aliases": ["bank"]},
+          "number": {"description": "The account number as recorded, whole or masked."},
+          "opened": {"type": "date", "format": "mdy"},
+          "closed": {"type": "date", "format": "mdy"},
+          "note": {}
+        },
+        "unique_by": ["account", "currency"],
+        "reports": {"by_type": {"group_by": ["type"]}}
+      },
+      "period_locks": {
+        "description": "A reviewed account period and the exact record head it had when locked.",
+        "fields": {
+          "account_period": {"required": true, "description": "Stable ap- account period ID."},
+          "locked_by": {"required": true},
+          "locked_on": {"type": "date", "format": "mdy", "required": true},
+          "record_head": {"required": true, "description": "Canonical JSON from statement-register provenance.record_head."},
+          "why": {"required": true}
+        },
+        "unique_by": ["account_period"]
+      },
+      "plugs": {
+        "description": "Reviewed, labeled statement-convention adjustments that are never evidence.",
+        "fields": {
+          "plug": {"required": true, "description": "Stable plug ID."},
+          "account_period": {"required": true},
+          "amount": {"type": "decimal", "required": true, "description": "Signed amount in the statement's own convention."},
+          "currency": {"required": true},
+          "reason": {"required": true},
+          "reviewer": {"required": true}
+        },
+        "unique_by": ["plug"]
+      },
+      "items": {
+        "description": "Reviewed checks and deposit items linked to their source places.",
+        "fields": {
+          "item": {"required": true, "description": "Stable item ID."},
+          "type": {"required": true, "description": "check or deposit."},
+          "number": {"description": "The visible check or deposit number."},
+          "date": {"type": "date", "format": "mdy"},
+          "payee": {},
+          "payor": {},
+          "memo": {},
+          "amount": {"type": "decimal", "required": true},
+          "currency": {"required": true},
+          "account_number": {},
+          "source_place": {"description": "A source locator or visual observation place."},
+          "status": {"required": true, "description": "reviewed or candidate; only reviewed items match."}
+        },
+        "unique_by": ["item"]
+      },
+      "category_taxonomy": {
+        "description": "Workspace-owned main and subcategory pairs.",
+        "fields": {
+          "main": {"required": true},
+          "sub": {}
+        },
+        "unique_by": ["main", "sub"]
+      },
+      "category_assignments": {
+        "description": "Reviewed person, accepted candidate, and rule assignments by transaction row and slot.",
+        "fields": {
+          "row": {"required": true},
+          "slot": {"required": true},
+          "main": {"required": true},
+          "sub": {},
+          "basis": {"required": true, "description": "person, candidate, or rule."},
+          "run": {},
+          "reviewer": {}
+        },
+        "unique_by": ["row", "slot", "basis", "main", "sub"]
+      },
+      "custom_field_definitions": {
+        "description": "Labels for custom slots 1 through 9.",
+        "fields": {
+          "slot": {"required": true},
+          "label": {"required": true}
+        },
+        "unique_by": ["slot"]
+      },
+      "custom_field_values": {
+        "description": "Optional controlled values for custom slots; an empty list accepts any text.",
+        "fields": {
+          "slot": {"required": true},
+          "value": {"required": true}
+        },
+        "unique_by": ["slot", "value"]
+      },
+      "custom_values": {
+        "description": "Reviewed person, accepted candidate, and rule values by transaction row and custom slot.",
+        "fields": {
+          "row": {"required": true},
+          "slot": {"required": true},
+          "value": {"required": true},
+          "basis": {"required": true, "description": "person, candidate, or rule."},
+          "run": {},
+          "reviewer": {}
+        },
+        "unique_by": ["row", "slot", "basis", "value"]
+      },
+      "stories": {
+        "description": "Named story labels that visible ledger rows can join through labeled relationships.",
+        "fields": {
+          "story": {"required": true, "description": "Stable story ID."},
+          "title": {"required": true},
+          "description": {},
+          "label": {"required": true, "description": "Existing labeled relationship name."}
+        },
+        "unique_by": ["story"],
+        "reports": {"by_label": {"group_by": ["label"]}}
+      },
+      "fx_rates": {
+        "description": "Declared official exchange rates that apply only on their own date.",
+        "fields": {
+          "date": {"type": "date", "format": "mdy", "required": true},
+          "from": {"required": true},
+          "to": {"required": true},
+          "rate": {"type": "decimal", "required": true},
+          "kind": {"required": true, "description": "official or another recorded rate kind."},
+          "source_place": {"description": "The rate's evidence locator."}
+        },
+        "unique_by": ["date", "from", "to", "kind"]
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+id,type,title,path,bates_start,bates_end
+D1,order,"Order of February 20, 2026",evidence/order.pdf,EX000001,EX000002
+D2,statement,"Bank statement, January and February 2026",evidence/bank-statement.pdf,EX000003,EX000004
+D3,letter,"Employer letter of January 30, 2026",evidence/employer-letter.txt,EX000005,EX000005

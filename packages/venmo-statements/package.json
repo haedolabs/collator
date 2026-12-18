@@ -1,0 +1,83 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "venmo-statements",
+  "version": "1.1.0",
+  "description": "Venmo statement and transaction-history formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled Venmo statement candidate; linearized table and period rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Venmo|VENMO",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Statement Period|Account Statement",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Beginning Balance|Ending Balance",
+            "weight": 2,
+            "description": "Balance summary"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly Venmo statement candidate; issued status and balance-column alignment are not upgraded.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "VenmoStatement_|Venmo Account Statement",
+            "weight": 4,
+            "description": "Statement label"
+          },
+          {
+            "pattern": "Datetime",
+            "weight": 2,
+            "description": "Transaction timestamp"
+          },
+          {
+            "pattern": "Amount \\(total\\)",
+            "weight": 2,
+            "description": "Transaction total"
+          },
+          {
+            "pattern": "Status",
+            "weight": 1,
+            "description": "Transaction status"
+          },
+          {
+            "pattern": "Account Activity|Statement Period",
+            "weight": 2,
+            "description": "PDF statement section"
+          }
+        ]
+      },
+      "csv_v1": {
+        "description": "Venmo native CSV export candidate; columns, row counts, and execution results are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "ID,Datetime,Type,Status",
+            "weight": 4,
+            "description": "CSV identity columns"
+          },
+          {
+            "pattern": "Note,From,To,Amount \\(total\\)",
+            "weight": 4,
+            "description": "CSV transfer and amount columns"
+          }
+        ]
+      }
+    }
+  }
+}

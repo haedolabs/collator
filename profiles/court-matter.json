@@ -1,0 +1,183 @@
+{
+  "name": "court-matter",
+  "description": "A court case kept by the person in it: events, figures, deadlines, facts, and what has already been said to others.",
+  "record_types": {
+    "event": {
+      "description": "Something that happened, on a date, with its proof.",
+      "fields": {
+        "date": {"type": "date", "required": true},
+        "what": {"type": "text", "required": true},
+        "people": {"type": "text"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "figure": {
+      "description": "An amount or a count, as of a date, with where it is shown.",
+      "fields": {
+        "label": {"type": "text", "required": true},
+        "value": {"type": "number", "required": true},
+        "unit": {"type": "text"},
+        "as_of": {"type": "date"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "deadline": {
+      "description": "Something due by a date, and what set it. The date can wait until it is known, such as 30 days after an order not yet entered.",
+      "fields": {
+        "due": {"type": "date"},
+        "what": {"type": "text", "required": true},
+        "who": {"type": "text", "description": "Who must do it."},
+        "basis": {"type": "text", "description": "The order, rule, or agreement that sets it."},
+        "status": {"type": "category", "values": "@deadline_status"},
+        "note": {"type": "text"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "fact": {
+      "description": "A statement of fact that is not an event or a figure, with its value if it has one (a name, a date, an amount, a yes or no), as of a date, and its proof.",
+      "fields": {
+        "statement": {"type": "text", "required": true},
+        "value": {"type": "text"},
+        "unit": {"type": "text"},
+        "as_of": {"type": "date"},
+        "topics": {"type": "text", "description": "Words to find it by, such as the issues it bears on."},
+        "note": {"type": "text"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "person": {
+      "description": "Someone in the matter: a party, a lawyer, a witness, a child, an agency, with how to recognize them in messages.",
+      "fields": {
+        "name": {"type": "text", "required": true},
+        "role": {"type": "text"},
+        "side": {"type": "text"},
+        "organization": {"type": "text"},
+        "email": {"type": "text", "description": "One or more, separated by ; so messages from them can be recognized."},
+        "phone": {"type": "text"},
+        "note": {"type": "text"}
+      }
+    },
+    "statement_made": {
+      "description": "Something already told to the court, the other side, or anyone else, so later statements can be checked against it.",
+      "fields": {
+        "on": {"type": "date", "required": true},
+        "to": {"type": "text", "required": true},
+        "said": {"type": "text", "required": true},
+        "about": {"type": "link", "link_to": "figure"},
+        "evidence": {"type": "quote"}
+      }
+    }
+  },
+  "relationship_types": {
+    "about": {"inverse": "subject of", "from": ["any"], "to": ["record:person", "record"], "description": "An item and the person or record it concerns."},
+    "part_of": {"inverse": "has part", "from": ["any"], "to": ["any"], "description": "An item and the larger one it belongs to, such as a document in a production."},
+    "replies_to": {"inverse": "replied to by", "from": ["place", "source"], "to": ["place", "source"], "description": "A message and the one it answers."},
+    "superseded_by": {"inverse": "supersedes", "from": ["any"], "to": ["any"], "description": "An item and the one that replaced it, such as an amended filing."}
+  },
+  "vocabularies": {
+    "deadline_status": ["open", "met", "missed", "moved", "vacated"]
+  },
+  "fences": {
+    "privileged": {
+      "keeps_out": ["index", "local", "ai", "export"],
+      "description": "Communications with a lawyer, and other privileged material."
+    },
+    "mediation": {
+      "keeps_out": ["index", "local", "ai", "export"],
+      "description": "Material from mediation that stays confidential."
+    },
+    "health": {
+      "keeps_out": ["local", "ai", "export"],
+      "description": "Medical and health records: searchable by the person and marked as health; kept out of local models, AI assistants, and exports unless the person allows them (collator fences health --allow local)."
+    },
+    "minor": {
+      "keeps_out": ["local", "ai", "export"],
+      "description": "Records about a child: searchable by the person, kept out of AI and exports."
+    },
+    "notes": {
+      "keeps_out": ["evidence"],
+      "description": "Your own notes and analysis: searchable like anything else, but never evidence. A quote found only here does not verify a record, a row, or a draft, and cannot be confirmed."
+    }
+  },
+  "reading": {"pdf_ocr": "every-page"},
+  "checks_before_export": ["quote", "citation", "figure", "consistency", "basis", "audience", "privacy"],
+  "issues": {"part": "element"},
+  "basis": {
+    "levels": [
+      {"name": "entered-order", "label": "an entered order", "description": "An order or a judgment the court entered."},
+      {"name": "court-stated", "label": "the court's own words", "description": "What the court said or wrote outside an entered order: a hearing's transcript, a minute entry, an opinion."},
+      {"name": "produced-document", "label": "a produced document", "description": "A document made or kept in the ordinary course, or produced in the matter: a bank statement, a report, a school or medical record."},
+      {"name": "counsel-statement", "label": "a party's counsel's statement", "must_say": "who", "description": "What a party's lawyer said or wrote: a letter, a brief, an argument."},
+      {"name": "party-statement", "label": "a party's own statement", "must_say": "who", "description": "What a party said or wrote: an email, a declaration, an affidavit, testimony."},
+      {"name": "inferred", "label": "an inference", "must_say": "inference", "description": "Worked out from other items and stated nowhere."}
+    ],
+    "claims": [
+      {"name": "ruling", "description": "a ruling, which only the court makes",
+       "words": ["found", "finds", "held", "holds", "ruled", "rules", "ordered", "orders", "determined", "determines", "adjudged", "decreed", "concluded", "concludes", "granted", "grants", "denied", "denies", "awarded", "awards"],
+       "with": ["court", "judge", "order", "ruling", "judgment", "decree", "tribunal", "commissioner", "magistrate"],
+       "at_least": "court-stated"},
+      {"name": "admission", "description": "an admission, which only a party's own words, or the record of them, show",
+       "words": ["admitted", "admits", "admit", "conceded", "concedes", "concede", "acknowledged", "acknowledges", "confessed", "confesses"],
+       "levels": ["entered-order", "court-stated", "counsel-statement", "party-statement"]},
+      {"name": "measurement", "description": "a measurement",
+       "words": ["measured", "tested", "weighed", "assayed"], "observed_by": ["measurement"]}
+    ]
+  },
+  "audiences": {
+    "court": {"description": "The judge and the court's record."},
+    "opposing-counsel": {"description": "The other party's lawyer, or the other party when they have none."},
+    "evaluator": {"description": "A custody evaluator, a guardian ad litem, or another person the court appoints."},
+    "insurer": {"description": "An insurance company or its adjuster."},
+    "regulator": {"description": "An agency, a licensing board, or another public body."},
+    "press": {"description": "Reporters and the public."}
+  },
+  "citations": {
+    "bates": [{"table": "documents"}, {"table": "productions"}],
+    "exhibits": [{"table": "exhibits", "label": ["exhibit", "label"], "group": "filing"}]
+  },
+  "outputs": ["timeline", "receipt"],
+  "tables": {
+    "deadlines": {
+      "description": "Deadlines kept as a table: each due on a day, with a status from deadline_status; one still open after its day is flagged.",
+      "key": "id",
+      "columns": {
+        "what": {"required": true},
+        "due": {"type": "date", "precision": "day"},
+        "status": {"required": true, "values": "@deadline_status"}
+      },
+      "rules": [
+        {"name": "past-due", "when": {"status": "open"}, "column": "due", "compare": {"op": ">=", "to": "today"}, "level": "warning",
+         "message": "still open after its day: say what happened (met, missed, moved, or vacated)"}
+      ]
+    },
+    "facts": {
+      "description": "Facts kept as a table, each live, superseded, or retired: a superseded fact names the live fact that replaced it, and a live one names none.",
+      "key": "id",
+      "live": {"status": ["live", ""]},
+      "vocabularies": {"fact_status": ["live", "superseded", "retired"]},
+      "columns": {
+        "statement": {"required": true},
+        "status": {"values": "@fact_status"},
+        "superseded_by": {"ref": {"to": "facts", "live": true, "not_self": true}}
+      },
+      "rules": [
+        {"name": "successor", "when": {"status": "superseded"}, "require": "superseded_by",
+         "message": "name the fact that replaced it, or set its status to retired"},
+        {"name": "no-successor-while-live", "when": {"status": "live"}, "forbid": "superseded_by", "level": "warning",
+         "message": "set its status to superseded, or clear superseded_by"},
+        {"name": "status-given", "require": "status", "level": "warning", "message": "a blank status is read as live"}
+      ]
+    },
+    "documents": {
+      "description": "A document registry: each row names one file that is in the workspace, no file twice, and a Bates range has both ends.",
+      "key": "id",
+      "columns": {
+        "path": {"required": true, "source": true, "unique": true, "among": "all"}
+      },
+      "rules": [
+        {"name": "bates-range", "when": {"bates_start": {"filled": true}}, "require": "bates_end", "message": "a range has two ends"},
+        {"name": "bates-range-start", "when": {"bates_end": {"filled": true}}, "require": "bates_start", "message": "a range has two ends"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "wells-fargo-statements",
+  "version": "1.1.0",
+  "description": "Wells Fargo checking statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "checking_bundle_native_v1": {
+        "description": "Bundled Wells Fargo checking statement candidate; account and period layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Wells Fargo|WELLS FARGO",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Everyday Checking|Prime Checking|Premier Checking|Clear Access Banking|Checking Account",
+            "weight": 3,
+            "description": "Checking product"
+          },
+          {
+            "pattern": "Statement period activity summary|Transaction history|Deposits/Additions|Withdrawals/Subtractions",
+            "weight": 3,
+            "description": "Checking summary sections"
+          },
+          {
+            "pattern": "Beginning balance on|Ending balance on|Beginning Balance|Ending Balance",
+            "weight": 2,
+            "description": "Balance summary"
+          }
+        ]
+      }
+    }
+  }
+}

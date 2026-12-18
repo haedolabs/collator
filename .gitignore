@@ -1,0 +1,12 @@
+# Real records never enter this repository: a workspace lives outside it.
+# These two are a second guard.
+workspaces/
+private/
+# notes and settings for one machine: read by sessions here, never committed
+*.local.*
+CLAUDE.local.md
+# build products
+build/
+__pycache__/
+*.pyc
+.DS_Store

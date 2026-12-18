@@ -1,0 +1,41 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "voya-retirement-statements",
+  "version": "1.1.0",
+  "description": "Voya retirement statement formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "retirement_native_v1": {
+        "description": "Voya retirement statement candidate; quarterly and YTD holdings/transaction layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Voya Financial|Voya Retirement|\\bVoya\\b|\\bVOYA\\b",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Account Statement|Statement Period|Quarterly Statement",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Vested Balance|Account Balance|Plan Summary|Retirement Plan",
+            "weight": 2,
+            "description": "Retirement plan summary"
+          },
+          {
+            "pattern": "Contributions|Employee Contributions|Employer Match|Investment Elections|Fund Performance",
+            "weight": 2,
+            "description": "Retirement activity"
+          }
+        ]
+      }
+    }
+  }
+}

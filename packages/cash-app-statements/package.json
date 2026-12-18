@@ -1,0 +1,67 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "cash-app-statements",
+  "version": "1.1.0",
+  "description": "Cash App statement and complete-history formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "complete_history_native_v1": {
+        "description": "Cash App complete-history candidate; the long-period layout is not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Cash App|CASH APP|Block, Inc\\.|Square, Inc\\.",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Transaction History|Complete History|Account Activity",
+            "weight": 2,
+            "description": "History heading"
+          },
+          {
+            "pattern": "Cashtag|\\$[A-Za-z][A-Za-z0-9_]{1,20}",
+            "weight": 2,
+            "description": "Account handle"
+          },
+          {
+            "pattern": "Net Amount|Fee|Status",
+            "weight": 2,
+            "description": "Transaction columns"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly Cash App statement candidate; overlap with complete history must be excluded.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Cash App|CASH APP|Sutton Bank",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Monthly Statement|Statement Period",
+            "weight": 3,
+            "description": "Statement heading"
+          },
+          {
+            "pattern": "Beginning Balance|Ending Balance",
+            "weight": 2,
+            "description": "Balance summary"
+          },
+          {
+            "pattern": "Cash Card|Direct Deposit|P2P",
+            "weight": 2,
+            "description": "Cash App activity"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "bank-of-america-statements",
+  "version": "1.1.0",
+  "description": "Bank of America statement and activity formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "bundled_native_v1": {
+        "description": "Bundled Bank of America statement candidate; period selection is not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Bank of America|BANK OF AMERICA",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Customer service information|bankofamerica\\.com",
+            "weight": 3,
+            "description": "Issuer header"
+          },
+          {
+            "pattern": "Account Summary|Statement Period",
+            "weight": 2,
+            "description": "Statement summary"
+          },
+          {
+            "pattern": "Page \\d+ of \\d+",
+            "weight": 1,
+            "description": "Multi-page bundle"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly Bank of America statement candidate; date and nonzero-gap rules are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Bank of America|BANK OF AMERICA",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Beginning balance on|Previous Balance",
+            "weight": 3,
+            "description": "Opening balance"
+          },
+          {
+            "pattern": "Deposits and other additions|Withdrawals and other subtractions|Purchases and Adjustments",
+            "weight": 3,
+            "description": "Activity section"
+          },
+          {
+            "pattern": "Ending balance on|New Balance Total",
+            "weight": 2,
+            "description": "Closing balance"
+          }
+        ]
+      }
+    }
+  }
+}

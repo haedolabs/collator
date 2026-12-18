@@ -1,0 +1,62 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "schwab-statements",
+  "version": "1.2.0",
+  "description": "Charles Schwab statement and balance formats.",
+  "fence": "financial",
+  "requires": {
+    "accounting": "1.1.0"
+  },
+  "capabilities": {
+    "document_formats": {
+      "balance_csv_v1": {
+        "description": "Schwab native balance CSV candidate; exact columns still need verification.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Charles Schwab|Schwab|SCHWAB",
+            "weight": 3,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "(?im)^(?=.{0,512}$)(?=[^\\n]*(?:account|account_number|account name))(?=[^\\n]*,)(?=[^\\n]*(?:balance|amount|market value))",
+            "weight": 4,
+            "description": "CSV balance header"
+          },
+          {
+            "pattern": "(?im)^(?=.{0,512}$)(?=[^\\n]*,)(?=[^\\n]*(?:as_of|as of|date))",
+            "weight": 2,
+            "description": "CSV date column"
+          }
+        ]
+      },
+      "monthly_native_v1": {
+        "description": "Monthly Schwab statement candidate; account-series and transaction layouts are not proven.",
+        "status": "candidate",
+        "signatures": [
+          {
+            "pattern": "Charles Schwab|CHARLES SCHWAB|Schwab One",
+            "weight": 4,
+            "description": "Issuer"
+          },
+          {
+            "pattern": "Account Value|Starting Account Value|Ending Account Value",
+            "weight": 3,
+            "description": "Account value summary"
+          },
+          {
+            "pattern": "Statement Period",
+            "weight": 2,
+            "description": "Statement period"
+          },
+          {
+            "pattern": "Transaction Detail|Positions",
+            "weight": 2,
+            "description": "Statement sections"
+          }
+        ]
+      }
+    }
+  }
+}

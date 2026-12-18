@@ -1,0 +1,147 @@
+{
+  "name": "research-archive",
+  "description": "A research archive of cases: what was said, when it was recorded, the coded variables, and the figures a manuscript reports.",
+  "record_types": {
+    "case": {
+      "description": "One case in the archive.",
+      "fields": {
+        "case_id": {"type": "text", "required": true},
+        "summary": {"type": "text"}
+      }
+    },
+    "statement": {
+      "description": "Something a subject said, with when and by whom it was written down.",
+      "fields": {
+        "case": {"type": "link", "link_to": "case"},
+        "said": {"type": "text", "required": true},
+        "recorded_on": {"type": "date"},
+        "recorded_by": {"type": "text"},
+        "relative_to_identification": {"type": "category", "values": "@identification"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "coded_variable": {
+      "description": "One variable coded for one case, with the words the code rests on.",
+      "fields": {
+        "case": {"type": "link", "link_to": "case"},
+        "variable": {"type": "text", "required": true},
+        "value": {"type": "text", "required": true},
+        "coder": {"type": "text"},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "figure": {
+      "description": "A number a manuscript reports, with where it comes from in the data.",
+      "fields": {
+        "label": {"type": "text", "required": true},
+        "value": {"type": "number", "required": true},
+        "unit": {"type": "text"},
+        "evidence": {"type": "quote"}
+      }
+    }
+  },
+  "relationship_types": {
+    "about": {"inverse": "subject of", "from": ["any"], "to": ["record:case", "record"], "description": "An item and the case or record it concerns."},
+    "part_of": {"inverse": "has part", "from": ["any"], "to": ["any"], "description": "An item and the larger one it belongs to, such as an interview in a case file."},
+    "documented_in": {"inverse": "documents", "from": ["any"], "to": ["any"], "description": "An item and the record where it was first written down."},
+    "verified_by": {"inverse": "verifies", "from": ["any"], "to": ["any"], "description": "An item and the source that checked it."},
+    "contested_by": {"inverse": "contests", "from": ["any"], "to": ["any"], "description": "An item and a source that disputes it, with the point disputed."},
+    "supported_by": {"inverse": "supports", "from": ["any"], "to": ["any"], "description": "A claim and a source recorded as supporting it, with the basis (what was read)."},
+    "contradicted_by": {"inverse": "contradicts", "from": ["any"], "to": ["any"], "description": "A claim and a source recorded as contradicting it, with the basis."}
+  },
+  "vocabularies": {
+    "identification": ["before", "after", "unknown"]
+  },
+  "fences": {
+    "identifying": {
+      "keeps_out": ["local", "ai", "export"],
+      "description": "Names, places, and other details that identify subjects or families."
+    },
+    "health": {
+      "keeps_out": ["local", "ai", "export"],
+      "description": "Medical and health records: searchable by the person and marked as health; kept out of local models, AI assistants, and exports unless the person allows them (collator fences health --allow local)."
+    },
+    "minor": {
+      "keeps_out": ["local", "ai", "export"],
+      "description": "Records about a child."
+    },
+    "restricted": {
+      "keeps_out": ["index", "local", "ai", "export"],
+      "description": "Material a data agreement or an ethics board keeps out of search: opened only by its id, never by AI, never exported."
+    },
+    "notes": {
+      "keeps_out": ["evidence"],
+      "description": "Your own notes and analysis: searchable like anything else, but never evidence. A quote found only here does not verify a record, a row, or a draft, and cannot be confirmed."
+    }
+  },
+  "checks_before_export": ["quote", "citation", "figure", "consistency", "basis", "audience", "privacy"],
+  "issues": {"part": "prediction"},
+  "basis": {
+    "levels": [
+      {"name": "peer-reviewed", "label": "a peer-reviewed publication", "description": "An article or a book that passed peer review."},
+      {"name": "preprint", "label": "a preprint", "description": "A study's own report not yet peer reviewed: a preprint, a working paper, a thesis, a dataset's documentation."},
+      {"name": "secondary-report", "label": "a secondary report", "must_say": "who", "description": "An account of others' work or of a case by someone who was not there: a review, a news story, a summary."},
+      {"name": "anecdote", "label": "an anecdote", "must_say": "who", "description": "A single account, told and not checked."}
+    ],
+    "claims": [
+      {"name": "finding", "description": "a finding, which only a study's own report shows, and never a self-report",
+       "words": ["found", "finds", "showed", "shows", "demonstrated", "demonstrates", "established", "establishes", "confirmed", "confirms", "proved", "proves", "revealed", "reveals"],
+       "at_least": "preprint", "observed_by": ["author", "measurement"]},
+      {"name": "verification", "description": "a verification, which only the investigators' own report shows",
+       "words": ["verified", "verifies", "corroborated", "corroborates"], "at_least": "preprint"},
+      {"name": "measurement", "description": "a measurement",
+       "words": ["measured", "tested", "weighed", "assayed"], "observed_by": ["measurement"]}
+    ]
+  },
+  "audiences": {
+    "journal": {"description": "A journal's editors and reviewers."},
+    "registry": {"description": "A preregistration or a study registry."},
+    "funder": {"description": "A funder or a sponsor."},
+    "ethics-board": {"description": "An ethics board or a review board."},
+    "collaborators": {"description": "Co-authors and colleagues who share the data."},
+    "participants": {"description": "The people studied, or their families."},
+    "press": {"description": "Reporters and the public."}
+  },
+  "citations": {
+    "keys": {"table": "sources", "pages": "page"}
+  },
+  "outputs": ["timeline", "dataset", "receipt"],
+  "tables": {
+    "sources": {
+      "description": "The table a draft's [@key, p. 7] citations name: each key once, with a title, its file in this workspace when it has one, and its pages as numbers.",
+      "key": "id",
+      "columns": {
+        "title": {"required": true},
+        "path": {"source": true, "level": "warning", "message": "take the file in, or leave path empty for a work not held"},
+        "page": {"pattern": "\\d+(-\\d+)?", "message": "write a page, or a range such as 101-103"}
+      }
+    },
+    "statements": {
+      "description": "What a case's subject said, each statement recorded on a day, before or after the previous person was identified; one recorded before needs the day it was recorded.",
+      "key": "id",
+      "columns": {
+        "case": {"required": true},
+        "said": {"required": true},
+        "recorded_on": {"type": "date"},
+        "relative_to_identification": {"values": "@identification"}
+      },
+      "rules": [
+        {"name": "dated-if-before", "when": {"relative_to_identification": "before"}, "require": "recorded_on",
+         "message": "a statement recorded before identification needs the day it was recorded"}
+      ]
+    },
+    "codes": {
+      "description": "Coded variables in long form, one row per case, variable, and coder: every part filled, and no coder codes one variable of a case twice.",
+      "columns": {
+        "case": {"required": true},
+        "variable": {"required": true},
+        "value": {"required": true},
+        "coder": {"required": true}
+      },
+      "rules": [
+        {"name": "once-per-coder", "unique": ["case", "variable", "coder"], "among": "all",
+         "message": "keep one value per coder, or retire the other"}
+      ]
+    }
+  }
+}

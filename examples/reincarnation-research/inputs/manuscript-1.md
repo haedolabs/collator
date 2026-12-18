@@ -1,0 +1,9 @@
+# Violent death and early speaking, re-analysed (a made-up manuscript for this demo, with problems on purpose)
+
+The original study reported that 26 of 40 cases (65%) followed a violent death [@example2099, p. 102].
+In the archive's data, 65% of the cases followed a violent death.
+The study found that “the median interval was 15 months” [@example2099, p. 103].
+In the re-analysis, r = −.41.
+The child said “she lived by the mill and had a sister called Ash.”
+Statements recorded before the identification were verified as often as later ones (t = 2.95).
+Earlier surveys agree [@ghost2096].
