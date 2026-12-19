@@ -7,7 +7,8 @@ answers only requests that carry that key and name this computer, so no website 
 reach it. Nothing is sent anywhere. Close the window that started it to stop it.
 
 On the page: open or create a workspace, add files, search, read a place, see the records and the
-timeline, write the timeline's files, and check a draft. Fenced text is shown only when asked for.
+timeline, write the timeline's files, and check a draft. A source a fence holds back from a reader is shown only
+when asked for; a fence that only marks is named beside the text.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from . import locators as L
 from . import profile as P
 from . import records as R
 from . import data_sources, media, registry
-from . import page_photos, page_plugins
+from . import page_browse, page_photos, page_plugins
 from . import sources as S
 from . import workspace as W
 
@@ -183,6 +184,12 @@ class App:
 
         return NE.build(self._ws(), exclude_ai=False)  # the person at the page sees everything, marked
 
+    def browse(self, q):
+        return page_browse.listing(self._ws(), q.get("fenced") == "1")
+
+    def browse_item(self, q):
+        return page_browse.detail(self._ws(), q.get("id", ""), q.get("fenced") == "1")
+
     def photos(self, q):
         return page_photos.queue(self._ws(), q.get("id"))
 
@@ -235,7 +242,9 @@ class App:
             return [{"name": n["name"], "other": n["other"], "label": RL.describe(ws, n["other"]), "lead": n["lead"],
                      "value": n.get("value"), "made": n.get("made"), "id": n["id"]} for n in found]
 
-        return {"item": t["item"], "name": t["name"], "fences": t["fences"], "as_of": t["as_of"],
+        held = ws.profile.held_from_reading(t["fences"])
+        return {"item": t["item"], "name": t["name"], "fences": held,
+                "marks": [x for x in t["fences"] if x not in held], "as_of": t["as_of"],
                 "came_from": t["came_from"], "state": t["state"], "history": t["history"],
                 "made_from": [{"item": m, "label": RL.describe(ws, m)} for m in t["made_from"]],
                 "rests_on_it": lite(t["rests_on_it"]), "related": lite(t["related"]), "receipts": t["receipts"],
@@ -274,15 +283,17 @@ class App:
         ws = self._ws()
         loc = L.parse(q.get("loc", ""))
         meta = S.load_meta(ws, loc.source_id)
-        if meta["fences"] and q.get("fenced") != "1":
-            return {"fenced": meta["fences"], "name": meta["original_name"], "lines": []}
+        # The rule `collator show` follows for the person: ask first only for what a fence holds back from a reader.
+        held = ws.profile.held_from_reading(meta["fences"])
+        if held and q.get("fenced") != "1":
+            return {"fenced": meta["fences"], "held": held, "name": meta["original_name"], "lines": []}
         if loc.visual:
             from . import media
 
             return {**media.place(ws, loc), "name": meta["original_name"], "status": "visual place",
-                    "fenced": meta["fences"], "lines": []}
+                    "fenced": meta["fences"], "held": [], "lines": []}
         meta, lines = S.read_place(ws, loc)
-        return {"name": meta["original_name"], "status": meta["coverage"]["status"], "fenced": meta["fences"],
+        return {"name": meta["original_name"], "status": meta["coverage"]["status"], "fenced": meta["fences"], "held": [],
                 "lines": [{"place": l.place, "text": t} for l, t in lines]}
 
     def records(self, _):
@@ -406,7 +417,8 @@ GET_ROUTES = {"/api/state": "state", "/api/status": "status", "/api/find": "find
               "/api/issues": "issues", "/api/issue": "issue", "/api/map": "map", "/api/needs": "needs",
               "/api/data-sources": "references", "/api/data-sources/search": "reference_find",
               "/api/data-sources/read": "reference_read", "/api/plugins": "plugins",
-              "/api/plugins/available": "available_plugins", "/api/photos": "photos"}
+              "/api/plugins/available": "available_plugins", "/api/photos": "photos",
+              "/api/browse": "browse", "/api/browse/item": "browse_item"}
 JSON_ROUTES = {"/api/open": "open", "/api/init": "init", "/api/timeline/export": "timeline_export", "/api/ask": "ask",
                "/api/data-sources/add": "reference_add", "/api/data-sources/select": "reference_select",
                "/api/plugins/select": "plugin_select", "/api/photos/choose": "photos_choose"}
@@ -452,6 +464,47 @@ def make_handler(app: App, port_box: list):
             self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(data)
+
+        def _send_file(self, path, ctype):
+            """A clip's own file, whole or in the one range a player asks for."""
+            size = path.stat().st_size
+            asked = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            start, end = 0, size - 1
+            if asked and (asked[1] or asked[2]):
+                if asked[1]:
+                    start, end = int(asked[1]), min(int(asked[2]), end) if asked[2] else end
+                else:
+                    start = max(0, size - int(asked[2]))
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            else:
+                asked = None
+            self.send_response(206 if asked else 200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if asked:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            left = end - start + 1
+            try:
+                with path.open("rb") as handle:
+                    handle.seek(start)
+                    while left:
+                        chunk = handle.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):  # the player moved on
+                pass
 
         def _guard(self) -> bool:
             if not self._allowed_host():
@@ -561,6 +614,15 @@ def make_handler(app: App, port_box: list):
                     self._send(403, {"error": "no key"})
                     return
                 try:
+                    shown = page_browse.VIEW.fullmatch(url.path)
+                    if shown:
+                        if not self._forward(url.path, q):
+                            ws, fenced = app.for_view(q.get("w"))._ws(), q.get("fenced") == "1"
+                            if shown[1] == "clip":
+                                self._send_file(*page_browse.clip(ws, shown[2], fenced))
+                            else:
+                                self._send(200, page_browse.picture(ws, shown[1], shown[2], fenced), "image/jpeg")
+                        return
                     named = page_photos.PICTURE.fullmatch(url.path)
                     if not named or not re.fullmatch(r"[0-9]{0,4}", q.get("side", "")):
                         raise CollatorError("not found")
@@ -744,9 +806,9 @@ def page_html() -> str:
     """The page, its look from theme.py: the face, the tokens, the header, and the color setting."""
     from .mapdraw import PAGE_CSS as MAP_CSS
 
-    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS
+    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS
     return (PAGE.replace("__CSS__", css).replace("__BRAND__", theme.brand_html())
-            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS))
+            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS))
 
 
 PAGE = r"""<!doctype html>
@@ -793,7 +855,7 @@ function say(text) { $("msg").textContent = text || ""; }
 let STATE = null;
 const TABS = [["ask","Ask"],["find","Search"],["trace","Trace"],["records","Records"],["issues","Issues"],["timeline","Timeline"],["needs","Needs you"],["check","Check a draft"],["add","Add files"],["status","What could not be read"]];
 // Photos has its tab where the workspace holds registered photos, and where its engine can show them.
-const tabs = () => STATE.workspace && STATE.workspace.photos ? [...TABS.slice(0, 6), ["photos", "Photos"], ...TABS.slice(6)] : TABS;
+const tabs = () => STATE.workspace && STATE.workspace.photos ? [...TABS.slice(0, 6), ["browse", "Browse"], ["photos", "Photos"], ...TABS.slice(6)] : TABS;
 const MARKS = {held: "✓", cited: "·", look: "!", wrong: "✗", none: "–"};
 const MARK_CLASS = {held: "ok", cited: "muted", look: "check", wrong: "stop", none: "muted"};
 function traceLink(item, text) { const a = el("code", "loc", text || item); a.onclick = () => goItem(item); return a; }
@@ -817,6 +879,7 @@ function route() {
   if (head === "trace" && rest) return traceView(decodeURIComponent(rest));
   if (head === "map" && rest) return scopeView(rest);
   if (head === "issue" && rest) return issueView(decodeURIComponent(rest));
+  if (head === "browse" && STATE.workspace.photos) return browseView();
   if (head === "photos" && STATE.workspace.photos) return photosView(decodeURIComponent(rest));
   return show(TABS.some(([t]) => t === head) ? head : "find");
 }
@@ -866,7 +929,7 @@ async function traceView(item, asOf) {
   let t; try { t = await api("/api/trace?item=" + encodeURIComponent(item) + (asOf ? "&as_of=" + encodeURIComponent(asOf) : "")); }
   catch (e) { remember(here, item); trail.appendChild(trailBar()); head.appendChild(el("h3", "", item)); rest.appendChild(el("p", "muted", e.message)); await drawn; return; }
   remember(here, t.name); trail.appendChild(trailBar());
-  head.appendChild(el("h3", "", t.name)); head.appendChild(el("p", "muted", t.item + (t.fences.length ? " · fenced: " + t.fences.join(", ") : "") + (t.as_of ? " · as of " + t.as_of : "")));
+  head.appendChild(el("h3", "", t.name)); head.appendChild(el("p", "muted", t.item + (t.fences.length ? " · fenced: " + t.fences.join(", ") : "") + ((t.marks || []).length ? " · marked: " + t.marks.join(", ") : "") + (t.as_of ? " · as of " + t.as_of : "")));
   const section = (title, fill) => { rest.appendChild(el("h3", "", title)); const box = el("div", "item"); if (!fill(box)) box.appendChild(el("div", "muted", "None.")); rest.appendChild(box); };
   section("Where it came from", box => { t.came_from.forEach(c => box.appendChild(el("div", "", c))); return t.came_from.length; });
   if (t.state && t.state.fields) section(t.as_of ? "As it stood then" : "As it stands", box => { box.appendChild(el("div", "muted", t.state.type + " · " + t.state.status));
@@ -1048,9 +1111,11 @@ async function resourceView(area, encodedId) {
 async function passage(loc, fenced) {
   const d = await api("/api/show?loc=" + encodeURIComponent(loc) + (fenced ? "&fenced=1" : ""));
   const box = el("div", "item");
-  box.appendChild(el("div", "muted", d.name + (d.status ? " · " + d.status : "")));
+  const head = el("div", "muted", d.name + (d.status ? " · " + d.status : "")); head.appendChild(fenceTag(d.fenced)); box.appendChild(head);
+  // An older engine behind this page sends no "held": it held a fenced source when it sent no text.
+  const held = d.held || (d.lines.length || d.preview_path ? [] : d.fenced);
   if (d.preview_path) { box.appendChild(el("pre", "", "Upright view: " + d.preview_path)); return box; }
-  if (d.fenced.length && !d.lines.length) { const b = el("button", "", "Show fenced source (" + d.fenced.join(", ") + ")"); b.onclick = async () => box.replaceWith(await passage(loc, true)); box.appendChild(b); return box; }
+  if (held.length) { const b = el("button", "", "Show fenced source (" + held.join(", ") + ")"); b.onclick = async () => box.replaceWith(await passage(loc, true)); box.appendChild(b); return box; }
   box.appendChild(el("pre", "", d.lines.map(l => (l.place || "").padEnd(14) + l.text).join("\n")));
   return box;
 }
@@ -1252,6 +1317,7 @@ async function show(k) {
   } catch (e) { say(e.message); }
 }
 __PHOTOS_JS__
+__BROWSE_JS__
 load().catch(e => say(e.message));
 __ACCENT_JS__
 </script></body></html>

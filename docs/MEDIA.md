@@ -106,7 +106,7 @@ A photo of a room, a body, or a limb shows more than its subject, and often more
 
 ```sh
 collator media areas --subject S01     # a quick look: which parts seem worth reading
-collator page                          # the Photos tab: keep, leave out, resize, or draw them
+collator page                          # the Browse tab looks through them; the Photos tab: keep, leave out, resize, or draw them
 collator media analyze --subject S01   # read what was chosen, and nothing else in those photos
 ```
 

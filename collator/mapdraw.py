@@ -313,6 +313,8 @@ def _box(m: GR.Map, b: dict, p, levels: int, chain_ids, idx) -> str:
     tip = b["title"] + (f"\n{b['sub']}" if b.get("sub") else "") + (f"\n{b['item']}" if b.get("item") and b["item"] not in b.get("sub", "") else "")
     if b.get("fences"):
         tip += "\nfenced: " + ", ".join(b["fences"])
+    if b.get("marks"):
+        tip += "\nmarked: " + ", ".join(b["marks"])
     if b.get("level_label"):
         tip += f"\nbasis: {b['level_label']}"
     if b.get("scope"):

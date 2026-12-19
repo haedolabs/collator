@@ -713,6 +713,12 @@ def _box(r: Reader, a: str) -> dict:
     return b
 
 
+def _fenced(r: "Reader", b: dict, labels) -> None:
+    """A box is fenced by the labels that hold its source back from a reader; one that only marks is kept apart."""
+    held = r.ws.profile.held_from_reading(labels)
+    b["fences"], b["marks"] = list(held), [x for x in labels if x not in held]
+
+
 def _traits(r: Reader, a: str) -> dict:
     """What an item is, as folding and counting need it: its lane and kind, its group (and the coarser bucket it is
     counted in), its fences, whether it is dashed, its status, its dead ends, and for a file its level."""
@@ -721,7 +727,7 @@ def _traits(r: Reader, a: str) -> dict:
     if k in ("file", "place"):
         sid = a.split("#")[0]
         s = r.sources[sid]
-        b["fences"] = list(s["fences"])
+        _fenced(r, b, s["fences"])
         if k == "file":
             b["kind"] = "table" if sid in r.table_of else "file"
             b["dashed"] = s["status"] != "read"
@@ -734,7 +740,7 @@ def _traits(r: Reader, a: str) -> dict:
             b["bucket"] = place_kind(a.split("#", 1)[1])
     elif k == "row":
         typ = r.table_name(a)
-        b["fences"] = r.fences(a)
+        _fenced(r, b, r.fences(a))
         b["status"] = r.status.get(a, "")
         if typ == "gap":
             b["kind"], b["dashed"], b["group"] = "gap", True, "gaps"

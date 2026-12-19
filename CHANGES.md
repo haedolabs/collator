@@ -1,5 +1,15 @@
 # Changes
 
+## 0.39.0: the page browses photos and clips
+
+- **Browse**, a new tab wherever photos are registered: every photo and clip in a grid by month, searched by name, description, and speech, narrowed by kind, subject, and date. The viewer zooms, pans, turns, steps with the arrow keys, plays a slideshow, outlines what was noted, shows the details, and sets two pictures side by side. It only reads. Thumbnails are made once and kept in the cache.
+- **Maps and the trace** name a label that only marks as a mark: an unfenced workspace no longer draws its files as fenced.
+
+## 0.38.6: the page shows what a fence only marks
+
+- **A source on the page** no longer waits behind a "Show fenced source" button when its fence only marks it, as in an unfenced workspace. The fence is named beside the text. A fence that keeps its sources from search, local models, AI assistants, or exports, and a label the profile does not define, still ask first: the rule `collator show` follows. So a note kept out of evidence alone now opens at once.
+- A page already running keeps the code it started with: restart it after updating.
+
 ## 0.38.5: the divorce example says who can run it
 
 - **The divorce example** weighs a clinic's note that is fenced from AI assistants. Run by one, it stopped partway with an unclear error; it now stops before it makes anything, says why, and names the example an assistant can run.

@@ -174,6 +174,46 @@ class PageTests(unittest.TestCase):
                 finally:
                     server.shutdown()
 
+    def test_show_asks_first_only_for_what_a_fence_holds_back(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"show-{profile}", profile)
+                fence = next(l for l, s in ws.profile.fences.items() if "index" in s["keeps_out"])
+                self.app = App(ws)
+                server, url = start(self.app)
+                self.base_url = url.split("/?")[0]
+                try:
+                    pid = json.loads(self.upload("/api/add", "private.txt", b"An invented note.\n", {"fence": fence})[1])["added"][0]["id"]
+
+                    def shown(asked=False):
+                        return json.loads(self.request("/api/show?loc=" + pid + ("&fenced=1" if asked else ""))[1])
+
+                    def assert_held():
+                        self.assertEqual((shown()["held"], shown()["lines"]), ([fence], []))
+                        self.assertEqual(shown(asked=True)["lines"][0]["text"], "An invented note.")
+
+                    def changed(change, *args):  # the page reads the workspace again when workspace.json's time changes
+                        path = ws.root / "workspace.json"
+                        before = path.stat().st_mtime_ns
+                        change(ws.root, *args)
+                        os.utime(path, ns=(before + 10**9, before + 10**9))
+
+                    assert_held()
+                    changed(W.set_unfenced, True)
+                    opened = shown()
+                    self.assertEqual((opened["held"], opened["fenced"]), ([], [fence]), "marked, and not held")
+                    self.assertEqual(opened["lines"][0]["text"], "An invented note.")
+                    for boundary in ("index", "local", "ai", "export"):
+                        changed(W.set_closed_fence, fence, [boundary])
+                        assert_held()
+                    changed(W.set_closed_fence, fence, [])
+                    self.assertEqual(shown()["held"], [])
+                    changed(W.set_unfenced, False)
+                    assert_held()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
     def test_one_dropdown_serves_two_engines_in_the_same_ui(self):
         from collator import hub
 
