@@ -124,9 +124,9 @@ def clip(ws, sid, fenced=False):
 
 CSS = """
 main:has(#view .br) { max-width: none; }
-.br-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
+.br-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .br-bar input[type=search] { flex: 1; min-width: 180px; }
-.br-month { font-size: 13px; font-weight: 600; margin: 18px 0 8px; }
+.br-month { font-size: 13px; font-weight: 600; margin: 18px 0 8px; } .br-month:first-child { margin-top: 0; }
 .br-grid { display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(var(--br-size, 160px), 1fr)); }
 .br-cell { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--track); }
 .br-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -161,7 +161,7 @@ function brChoose() {
   if (f.order === "new") BR.shown.reverse();
 }
 async function browseView() {
-  const v = tab("browse"), root = el("div", "br"); v.append(root); root.append(el("p", "muted", "Reading the photos…"));
+  const {top, v} = tab("browse"), root = el("div", "br"); v.append(root); root.append(el("p", "muted", "Reading the photos…"));
   let d; try { d = await api("/api/browse" + (BR.fenced ? "?fenced=1" : "")); } catch (e) { say(e.message); return; }
   if (!root.isConnected) return;
   BR.items = d.items; BR.picked.clear(); root.innerHTML = "";
@@ -180,7 +180,7 @@ async function browseView() {
   const compare = el("button", "", "Compare two"); compare.title = "Command-click two pictures to compare them"; compare.disabled = true;
   compare.onclick = () => brOpen(0, BR.shown.filter(r => BR.picked.has(r.id))); bar.append(compare, count);
   if (d.withheld || BR.fenced) { const b = el("button", "", BR.fenced ? "Hide fenced" : "Show " + d.withheld + " fenced"); b.onclick = () => { BR.fenced = !BR.fenced; browseView(); }; bar.append(b); }
-  root.append(bar, grid); grid.style.setProperty("--br-size", BR.size + "px");
+  top.append(bar); root.append(grid); grid.style.setProperty("--br-size", BR.size + "px");
   const more = el("div"); root.append(more);
   let next = 0, month = null, cells = null;
   const fill = () => {
@@ -199,8 +199,8 @@ async function browseView() {
       cells.append(cell);
     }
   };
-  const draw = () => { brChoose(); grid.innerHTML = ""; next = 0; month = null; count.textContent = BR.shown.length + " of " + BR.items.length; fill(); };
-  new IntersectionObserver((seen, watch) => { if (!more.isConnected) return watch.disconnect(); if (seen[0].isIntersecting && next < BR.shown.length) { fill(); watch.unobserve(more); watch.observe(more); } }, {rootMargin: "800px"}).observe(more);
+  const draw = () => { brChoose(); grid.innerHTML = ""; v.scrollTop = 0; next = 0; month = null; count.textContent = BR.shown.length + " of " + BR.items.length; fill(); };
+  new IntersectionObserver((seen, watch) => { if (!more.isConnected) return watch.disconnect(); if (seen[0].isIntersecting && next < BR.shown.length) { fill(); watch.unobserve(more); watch.observe(more); } }, {root: v, rootMargin: "800px"}).observe(more);
   draw();
 }
 // The viewer. A picture is laid out at its own pixel size and moved by one transform: scale k, a turn, and an offset.

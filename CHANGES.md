@@ -1,5 +1,11 @@
 # Changes
 
+## 0.39.1: the page's controls stay put
+
+- **Only the content scrolls**, on every tab: the header, the tabs, and a view's own controls (Browse's search and filters, the search box, an address to trace, the timeline's choices, a draft to check) stay where they are. Data sources and Plugins work the same way.
+- A new search starts at the top of its results. Page Up and Page Down scroll the content from the search box too.
+- Maps and the Photos tab's pictures fit the space that scrolls, so nothing is drawn behind the controls. In a narrow window the tabs keep to one row, which scrolls sideways.
+
 ## 0.39.0: the page browses photos and clips
 
 - **Browse**, a new tab wherever photos are registered: every photo and clip in a grid by month, searched by name, description, and speech, narrowed by kind, subject, and date. The viewer zooms, pans, turns, steps with the arrow keys, plays a slideshow, outlines what was noted, shows the details, and sets two pictures side by side. It only reads. Thumbnails are made once and kept in the cache.

@@ -1,6 +1,7 @@
 """The page's server: it answers only with its key and only on this computer, under both profiles."""
 import json
 import os
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -9,7 +10,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from collator import registry, sources as S
+from collator import page, registry, sources as S
 from collator import workspace as W
 from collator.page import App, start
 
@@ -74,6 +75,15 @@ class PageTests(unittest.TestCase):
             self.assertRegex(json.loads(body)["color"], r"^#[0-9a-f]{6}$")
         finally:
             server.shutdown()
+
+    def test_every_view_keeps_its_controls_apart_from_what_scrolls(self):
+        html = page.page_html()
+        calls = [line.strip() for line in html.splitlines() if re.search(r"= tab\(", line)]
+        self.assertGreaterEqual(len(calls), 6)
+        for line in calls:
+            self.assertRegex(line, r"const \{top, v\} = tab\(", "a view takes both parts")
+        self.assertIn('{root: v, rootMargin: "800px"}', html, "more pictures load ahead of the part that scrolls")
+        self.assertNotIn("innerHeight", html, "a map is drawn to the height that scrolls, not the window's")
 
     def test_switching_tabs_keeps_the_hub_uploads_and_exports_in_their_workspace(self):
         first = W.init(self.base / "case", PROFILES[0], "First")

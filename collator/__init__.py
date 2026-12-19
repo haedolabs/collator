@@ -8,7 +8,7 @@ from pathlib import Path
 
 MAKER = "Haedo Labs™"
 
-VERSION = "0.39.0"
+VERSION = "0.39.1"
 # The folder Collator runs from, as it was reached: through a link (an installed copy's `current`), the link
 # is kept, so a service started from it follows the link when it moves to another version.
 ROOT = Path(os.path.abspath(__file__)).parent.parent

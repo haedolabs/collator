@@ -385,7 +385,7 @@ class MapTests(unittest.TestCase):
         self.assertIn("pagematrix", app.map({"view": "matrix", "item": i["rec"]})["figure"], "a record is passed over, not refused")
         html = P.page_html()
         self.assertNotIn('["map","Map"]', html, "the map is in every view, not a tab of its own")
-        for part in ("drawMap(", "function route()", "trailBar()", 'go("map/"', "goItem("):
+        for part in ("drawMap(", "function route()", "showTrail(top)", 'go("map/"', "goItem("):
             self.assertIn(part, html)
 
     def test_no_map_is_taller_than_its_window(self):

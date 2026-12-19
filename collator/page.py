@@ -776,7 +776,7 @@ def serve(ws=None, port: int = 0, open_browser: bool = True, token=None, service
 OWN_CSS = """
 main:has(#view svg.chain) { max-width: 1300px; }
 #view .fig svg.chain:not(.mx) { width: 100%; height: auto; min-width: 960px; }
-.trail { margin: 10px 0 0; font-size: 12.5px; } .trail strong { color: var(--ink); font-weight: 500; }
+.trail { margin: 4px 0; font-size: 12.5px; } .trail strong { color: var(--ink); font-weight: 500; }
 #view .item, #view p, #view h3 { overflow-wrap: anywhere; }  /* a fingerprint or a long path wraps on a phone */
 main { max-width: 1040px; margin: 0 auto; padding: 24px; }
 #app > .tabs { padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--ring); }
@@ -798,6 +798,21 @@ input[type=text] { width: min(520px, 100%); }
 .error { color: var(--critical); font-weight: 500; }
 .hidden { display: none !important; }
 @media (max-width: 760px) { main { padding: 16px; } .panel { padding: 14px 16px; } }
+/* The window is a fixed frame: the header, the tabs, and a view's own controls (.head) stay, and its content (.body) scrolls. */
+@media screen {
+  body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  .top { flex: none; }
+  main { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
+  #pick { overflow: auto; }
+  #app, #resources, #view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #app, #resources { padding: 18px 0 0; overflow: hidden; }
+  #app > .tabs { flex: none; margin: 0 20px; }
+  .head { flex: none; max-height: 40vh; overflow: auto; padding: 8px 20px; border-bottom: 1px solid var(--ring); } .head:empty { display: none; }
+  .body { flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 18px; container-type: size; }
+  #view .fig svg.chain:not(.sw) { max-height: calc(100cqh - 32px); }
+  #msg { flex: none; } #msg:empty { margin: 0; }
+}
+@media screen and (max-width: 760px) { #app > .tabs { flex-wrap: nowrap; overflow-x: auto; } #app > .tabs button { flex: none; } }
 """
 
 
@@ -885,18 +900,18 @@ function route() {
 }
 let TRAIL = [];
 function remember(r, label) { TRAIL = TRAIL.filter(t => t.route !== r); TRAIL.push({route: r, label: label.length > 42 ? label.slice(0, 41) + "…" : label}); TRAIL = TRAIL.slice(-8); }
-function trailBar() {
-  const bar = el("div", "trail muted"); if (TRAIL.length < 2) return bar;
+function showTrail(top) {
+  if (TRAIL.length < 2) return;
+  const bar = el("div", "trail muted"); top.append(bar);
   bar.appendChild(el("span", "", "Your path: "));
   TRAIL.forEach((t, i) => { if (i) bar.appendChild(el("span", "", " › ")); const last = i === TRAIL.length - 1;
     const a = el(last ? "strong" : "span", last ? "" : "loc", t.label); if (!last) a.onclick = () => go(t.route); bar.appendChild(a); });
-  return bar;
 }
 // The map a view draws, set in `box`; its boxes go where they point.
 let FIGS = 0;
 async function drawMap(box, params, heading) {
   const p = new URLSearchParams(); Object.entries(params || {}).forEach(([k, x]) => { if (x !== undefined && x !== null && x !== "") p.set(k, x); });
-  if (heading) p.set("heading", heading); p.set("fid", String(++FIGS)); p.set("height", String(Math.max(320, window.innerHeight - 150)));
+  if (heading) p.set("heading", heading); p.set("fid", String(++FIGS)); p.set("height", String(Math.max(320, (box.closest(".body") || document.body).clientHeight - 32)));
   box.innerHTML = ""; box.appendChild(el("p", "muted", "Drawing its map…"));
   let d; try { d = await api("/api/map?" + p.toString()); } catch (e) { box.innerHTML = ""; box.appendChild(el("p", "muted", e.message)); return; }
   box.innerHTML = d.figure || "";
@@ -904,31 +919,31 @@ async function drawMap(box, params, heading) {
   box.querySelectorAll("[data-scope]").forEach(g => g.addEventListener("click", () => go("map/" + g.getAttribute("data-scope"))));
 }
 async function scopeView(query) {
-  const v = tab("trace"); const p = new URLSearchParams(query); const params = {}; p.forEach((x, k) => { params[k] = x; });
+  const {top, v} = tab("trace"); const p = new URLSearchParams(query); const params = {}; p.forEach((x, k) => { params[k] = x; });
   const n = (p.get("item") || "").split(" ").filter(x => x).length;
   const label = p.get("table") === "gap" ? "The known gaps" : p.get("table") ? "Rows of " + p.get("table") : p.get("fence") ? "Fenced: " + p.get("fence")
     : p.get("label") ? "Labeled " + p.get("label") : p.get("view") === "issues" ? "The issues" : n + " item" + (n === 1 ? "" : "s");
-  remember("map/" + query, label); v.appendChild(trailBar()); v.appendChild(el("h3", "", label));
+  remember("map/" + query, label); showTrail(top); v.appendChild(el("h3", "", label));
   const box = el("div"); v.appendChild(box); await drawMap(box, params, "Their chains");
 }
 function fenceTag(f) { return (f && f.length) ? el("span", "fence", "  [" + f.join(", ") + "]") : el("span"); }
 async function traceView(item, asOf) {
-  const v = tab("trace");
+  const {top, v} = tab("trace");
   const row = el("div", "row"); const q = el("input"); q.type = "text"; q.value = item || ""; q.placeholder = "An item: src-…, src-…#p3:l4, rec-…, table/key, rel-…, or label:name";
   const d8 = el("input"); d8.type = "text"; d8.value = asOf || ""; d8.placeholder = "As of (optional), such as 2026-03-03"; d8.style.maxWidth = "14em";
-  const b = el("button", "btn", "Go"); row.append(q, d8, b); v.appendChild(row);
+  const b = el("button", "btn", "Go"); row.append(q, d8, b); top.appendChild(row);
   const goNow = () => { const x = q.value.trim(); if (!x) return; if (d8.value.trim()) traceView(x, d8.value.trim()); else goItem(x); };
   b.onclick = goNow; q.onkeydown = (e) => { if (e.key === "Enter") goNow(); };
   if (!item) { v.appendChild(el("p", "muted", "Click any box in any map, or any address, to go to it: its chain is drawn around it, and from there you can keep going.")); const box = el("div"); v.appendChild(box); await drawMap(box, {view: "counts"}, "Everything here, in its counts"); return; }
-  const trail = el("div"), head = el("div"), mapBox = el("div"), rest = el("div"); v.append(trail, head, mapBox, rest);
+  const head = el("div"), mapBox = el("div"), rest = el("div"); v.append(head, mapBox, rest);
   const here = "trace/" + encodeURIComponent(item);
   if (item.startsWith("label:") || item.startsWith("rct-")) {
-    const name = item.startsWith("rct-") ? "Receipt " + item : "Labeled " + item.slice(6); remember(here, name); trail.appendChild(trailBar()); head.appendChild(el("h3", "", name));
+    const name = item.startsWith("rct-") ? "Receipt " + item : "Labeled " + item.slice(6); remember(here, name); showTrail(top); head.appendChild(el("h3", "", name));
     await drawMap(mapBox, item.startsWith("rct-") ? {item} : {label: item.slice(6)}, item.startsWith("rct-") ? "What it sealed" : "What carries the label, and its chains"); return; }
   const drawn = drawMap(mapBox, {item}, asOf ? "Its chain, as the record stands now" : "Its chain");
   let t; try { t = await api("/api/trace?item=" + encodeURIComponent(item) + (asOf ? "&as_of=" + encodeURIComponent(asOf) : "")); }
-  catch (e) { remember(here, item); trail.appendChild(trailBar()); head.appendChild(el("h3", "", item)); rest.appendChild(el("p", "muted", e.message)); await drawn; return; }
-  remember(here, t.name); trail.appendChild(trailBar());
+  catch (e) { remember(here, item); showTrail(top); head.appendChild(el("h3", "", item)); rest.appendChild(el("p", "muted", e.message)); await drawn; return; }
+  remember(here, t.name); showTrail(top);
   head.appendChild(el("h3", "", t.name)); head.appendChild(el("p", "muted", t.item + (t.fences.length ? " · fenced: " + t.fences.join(", ") : "") + ((t.marks || []).length ? " · marked: " + t.marks.join(", ") : "") + (t.as_of ? " · as of " + t.as_of : "")));
   const section = (title, fill) => { rest.appendChild(el("h3", "", title)); const box = el("div", "item"); if (!fill(box)) box.appendChild(el("div", "muted", "None.")); rest.appendChild(box); };
   section("Where it came from", box => { t.came_from.forEach(c => box.appendChild(el("div", "", c))); return t.came_from.length; });
@@ -1022,7 +1037,17 @@ async function selectWorkspace(endpoint, body) {
 }
 $("openform").onsubmit = e => { e.preventDefault(); selectWorkspace("/api/open", {path: $("openpath").value}); };
 $("newform").onsubmit = e => { e.preventDefault(); selectWorkspace("/api/init", {path: $("newpath").value, profile: $("newprofile").value}); };
-function tab(k) { document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.k === k)); const v = $("view"); v.innerHTML = ""; say(""); return v; }
+// A view's two parts: its controls, which stay, and its content, which scrolls under them.
+function frame(id) { const top = el("div", "head"), v = el("div", "body"); $(id).replaceChildren(top, v); say(""); return {top, v}; }
+function tab(k) { document.querySelectorAll("#tabs button").forEach(b => { b.classList.toggle("on", b.dataset.k === k); if (b.dataset.k === k) b.scrollIntoView({block: "nearest", inline: "nearest"}); }); return frame("view"); }
+// The scrolling keys move the content also when the keyboard is on the controls above it, or nowhere.
+document.addEventListener("keydown", e => {
+  const v = [...document.querySelectorAll(".body")].find(b => b.clientHeight), paging = e.key === "PageDown" || e.key === "PageUp";
+  if (!v || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || document.querySelector("[role=dialog]")) return;
+  if (paging ? e.target.closest(".body, textarea, select") : e.target !== document.body) return;
+  const page = v.clientHeight * .9, by = {PageDown: page, PageUp: -page, " ": e.shiftKey ? -page : page, ArrowDown: 40, ArrowUp: -40, End: v.scrollHeight, Home: -v.scrollHeight}[e.key];
+  if (by) { e.preventDefault(); v.scrollBy(0, by); }
+});
 function resourceButton(label, action) {
   const b = el("button", "", label); b.type = "button";
   b.onclick = async () => { b.disabled = true; try { await action(); } catch (e) { say(e.message); } finally { b.disabled = false; } };
@@ -1046,11 +1071,11 @@ function referenceHits(box, hits) {
   }
 }
 async function resourceView(area, encodedId) {
-  const box = el("div"); $("resources").replaceChildren(box); say("");
+  const {top, v: box} = frame("resources");
   const back = el("a", "", STATE.workspace ? "Back to " + STATE.workspace.name : "Workspaces");
-  back.href = STATE.workspace ? "#find" : "#workspaces"; box.append(back);
+  back.href = STATE.workspace ? "#find" : "#workspaces"; top.append(back);
   if (area === "plugins") {
-    box.append(el("h2", "", "Plugins"), el("p", "muted", "Optional tools installed per workspace."));
+    top.append(el("h2", "", "Plugins"), el("p", "muted", "Optional tools installed per workspace."));
     const capable = STATE.workspace && STATE.plugin_controls;
     const d = await api(STATE.plugin_controls ? "/api/plugins" : "/api/plugins/available");
     if (!STATE.workspace) box.append(el("p", "", "Choose a workspace to manage its plugins."));
@@ -1067,23 +1092,23 @@ async function resourceView(area, encodedId) {
     return;
   }
   const d = await api("/api/data-sources");
-  box.append(el("h2", "", "Data sources"), el("p", "muted", "Read-only reference editions. Attach an edition to include it in a workspace search."));
+  top.append(el("h2", "", "Data sources"), el("p", "muted", "Read-only reference editions. Attach an edition to include it in a workspace search."));
   if (encodedId) {
     const ref = d.editions.find(r => r.id === decodeURIComponent(encodedId));
     if (!ref) throw new Error("This edition is no longer registered.");
-    const list = el("a", "", "All data sources"); list.href = "#data-sources"; box.append(list);
+    const list = el("a", "", "All data sources"); list.href = "#data-sources"; top.append(list);
     box.append(el("h3", "", ref.name + " · " + ref.edition), el("p", "", ref.scope));
     if (ref.publisher_url && /^https?:\/\//i.test(ref.publisher_url)) {
       const source = el("a", "", "Publisher’s index"); source.href = ref.publisher_url; source.target = "_blank"; source.rel = "noreferrer"; box.append(source);
     }
     const form = el("form", "row"), q = el("input"); q.type = "text"; q.placeholder = "Citation, title, or words"; q.setAttribute("aria-label", "Search this edition");
-    form.append(q, el("button", "btn", "Search this edition")); const out = el("div"), more = el("div"); box.append(form, out, more);
+    form.append(q, el("button", "btn", "Search this edition")); const out = el("div"), more = el("div"); top.append(form); box.append(out, more);
     let request = 0;
     const find = async (query, offset) => {
       const turn = ++request;
       const result = await api("/api/data-sources/search?" + new URLSearchParams({id: ref.id, q: query, offset}));
       if (request !== turn) return;
-      if (!offset) out.replaceChildren();
+      if (!offset) { out.replaceChildren(); box.scrollTop = 0; }
       more.replaceChildren(); referenceHits(out, result.hits);
       if (result.next !== null) more.append(resourceButton("Show more entries", () => find(query, result.next)));
       if (!result.hits.length) out.append(el("p", "", ref.count ? "No matching entries in this edition." : "Finding aid only; no indexed texts."));
@@ -1120,9 +1145,9 @@ async function passage(loc, fenced) {
   return box;
 }
 async function issueView(item) {
-  const v = tab("issues"); let d; try { d = await api("/api/issue?item=" + encodeURIComponent(item)); } catch (e) { say(e.message); return; }
+  const {top, v} = tab("issues"); let d; try { d = await api("/api/issue?item=" + encodeURIComponent(item)); } catch (e) { say(e.message); return; }
   const word = d.part_word || "part";
-  remember("issue/" + encodeURIComponent(item), d.question); v.appendChild(trailBar());
+  remember("issue/" + encodeURIComponent(item), d.question); showTrail(top);
   v.appendChild(el("h3", "", d.question)); v.appendChild(el("p", "muted", d.issue + " · nothing here is a score"));
   const chain = el("div"), grid = el("div"); v.append(chain, grid);
   drawMap(chain, {item}, "Its chain: each theory, what must hold, and what is weighed on it"); drawMap(grid, {view: "matrix", item}, "What each part rests on");
@@ -1141,14 +1166,14 @@ async function issueView(item) {
     d.not_weighed.slice(0, 300).forEach(x => { const r = el("div"); r.append(traceLink(x.item), el("span", "muted", "  " + x.how)); n.appendChild(r); }); v.appendChild(n); }
 }
 async function show(k) {
-  const v = tab(k);
+  const {top, v} = tab(k);
   try {
   if (k === "find") {
     const row = el("div", "row"); const q = el("input"); q.type = "text"; q.placeholder = 'Words, "a phrase", or word*'; const b = el("button", "btn", "Search");
-    row.append(q, b); v.append(row); const out = el("div"); const pane = el("div"); const mapBox = el("div"); v.append(out, pane, mapBox);
+    row.append(q, b); top.append(row); const out = el("div"); const pane = el("div"); const mapBox = el("div"); v.append(out, pane, mapBox);
     drawMap(mapBox, {view: "counts"}, "Everything here, in its counts");
     let request = 0;
-    const search = async () => { out.innerHTML = ""; pane.innerHTML = ""; const turn = ++request, query = q.value; try {
+    const search = async () => { out.innerHTML = ""; pane.innerHTML = ""; v.scrollTop = 0; const turn = ++request, query = q.value; try {
       const d = await api("/api/find?q=" + encodeURIComponent(query));
       if (request !== turn) return;
       const seeds = [...d.records.map(r => r.id), ...d.hits.map(h => h.locator)].slice(0, 12);
@@ -1184,7 +1209,7 @@ async function show(k) {
   if (k === "timeline") {
     const key = "collator.timeline." + STATE.workspace.root;
     let saved = null; try { saved = JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { saved = null; }
-    const top = el("div"), mapBox = el("div"), list = el("div"); v.append(top, mapBox, list);
+    const mapBox = el("div"), list = el("div"); v.append(mapBox, list);
     const draw = async (chosen) => {
       list.innerHTML = ""; list.appendChild(el("p", "muted", "Working…"));
       let d; try { d = await api("/api/timeline" + (chosen ? "?types=" + encodeURIComponent(chosen.join(",")) : "")); } catch (e) { list.innerHTML = ""; say(e.message); return; }
@@ -1224,7 +1249,7 @@ async function show(k) {
     let fence = null;
     if (k === "add") { fence = el("select"); fence.appendChild(el("option", "", "")); STATE.workspace.fences.forEach(x => fence.appendChild(el("option", "", x))); row.append(el("span", "muted", "Fence:"), fence); }
     const b = el("button", "btn", k === "add" ? "Add" : "Check"); row.appendChild(b);
-    v.append(el("p", "muted", k === "add" ? "Files are copied in unchanged and kept read-only. Choose a fence for privileged, health, or other private files." : "The draft is checked against your record: quotes, citations, numbers and dates, and private details."), row);
+    top.append(el("p", "muted", k === "add" ? "Files are copied in unchanged and kept read-only. Choose a fence for privileged, health, or other private files." : "The draft is checked against your record: quotes, citations, numbers and dates, and private details."), row);
     const out = el("div"), maps = el("div"), grid = el("div"); v.append(out, maps, grid);
     f.onchange = () => { out.replaceChildren(); maps.replaceChildren(); grid.replaceChildren(); };
     const checkFile = async (choice, digest) => { out.innerHTML = ""; maps.innerHTML = ""; grid.innerHTML = ""; if (!f.files.length) { say("Choose a file first."); return; }
@@ -1266,7 +1291,7 @@ async function show(k) {
     const q = el("textarea"); q.rows = 3; q.placeholder = "A question about this workspace, such as: when was the hearing moved, and who asked for it?";
     q.style.width = "min(720px,100%)"; q.style.font = "inherit"; q.style.padding = "8px";
     const b = el("button", "btn", "Ask"); const out = el("div"); const mapBox = el("div");
-    v.append(el("p", "muted", "A local model answers from what this workspace's search finds, through the Local Models Hub; nothing leaves this computer, and nothing kept out of local models is sent. Each sentence of the answer is then checked like a draft."), q, el("div", "row"), b, out, mapBox);
+    top.append(el("p", "muted", "A local model answers from what this workspace's search finds, through the Local Models Hub; nothing leaves this computer, and nothing kept out of local models is sent. Each sentence of the answer is then checked like a draft."), q, el("div", "row"), b); v.append(out, mapBox);
     const go = async () => { if (!q.value.trim()) return; b.disabled = true; out.innerHTML = ""; out.appendChild(el("p", "muted", "Asking the local model…"));
       try { const r = await post("/api/ask", {question: q.value}); out.innerHTML = "";
         out.appendChild(el("p", "muted", r.model ? `${r.model} · ${r.seconds} s · from ${r.excerpts.length} excerpt(s)` : ""));

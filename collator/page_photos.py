@@ -49,7 +49,8 @@ def picture(ws, sid, side=None) -> bytes:
 
 CSS = """
 main:has(#view .ph) { max-width: none; }
-.ph { --used: 232px; scroll-margin-top: 8px; } .ph.known { --used: 204px; } .ph.known .ph-help { display: none; }
+.ph { --used: 176px; }  /* what a card and the bar take of the height, beside the photo itself */
+.body:has(.ph) { padding-bottom: 0; }
 .ph-line { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; justify-content: space-between; }
 .ph-line p { margin: 0; }
 .ph-cards { display: grid; gap: 12px; align-items: start; margin: 12px 0;
@@ -129,7 +130,7 @@ function phPull(box, grip, [x, y]) {
 let phSaves = Promise.resolve(), phHeld = {changed: () => [], busy: () => false};
 window.addEventListener("beforeunload", e => { if (phHeld.busy() || phHeld.changed().length) e.preventDefault(); });
 async function photosView(only) {
-  const v = tab("photos"), wait = el("p", "muted", "Reading the photos…"); v.append(wait);
+  const {top, v} = tab("photos"), wait = el("p", "muted", "Reading the photos…"); v.append(wait);
   let d; try { await phSaves; d = await api("/api/photos" + (only ? "?id=" + encodeURIComponent(only) : "")); } catch (e) { wait.remove(); say(e.message); return; }
   if (!wait.isConnected) return;  // another tab was opened meanwhile
   wait.remove();
@@ -137,10 +138,11 @@ async function photosView(only) {
     v.append(el("p", "", "No photo waits for you to choose its areas."), el("p", "muted", "Where photos are wide, a local model can look over them first and suggest the parts to describe: collator media areas --subject ID. They then wait here. Any photo can be opened here too, at #photos/ and its source ID."));
     return;
   }
-  phChooser(v, d, Boolean(only));
+  phChooser(top, v, d, Boolean(only));
 }
-function phChooser(v, d, opened) {
+function phChooser(top, v, d, opened) {
   const screens = [], root = el("div", "ph"), line = el("div", "ph-line"), cards = el("div", "ph-cards"), bar = el("div", "ph-bar"), ctl = new AbortController();
+  const help = el("p", "muted", "Each box is described on its own, up close, and what lies outside them is left out. Click a box to leave it out or bring it back, drag on a photo to draw one, and drag an edge or a corner to change one.");
   for (const g of d.groups) for (let i = 0; i < g.length; i += PH_SIDE) screens.push({cards: g.slice(i, i + PH_SIDE).map(p => phCard(p, opened)), from: i + 1, of: g.length});
   const all = screens.flatMap(s => s.cards), subjects = new Set(all.map(c => c.p.subject)), pictures = new Map();
   const left = () => all.filter(c => !phSaved(c)).length;
@@ -150,8 +152,7 @@ function phChooser(v, d, opened) {
   let at = Math.max(0, screens.findIndex(s => s.cards.some(c => !phSaved(c)))), now = null, big = null, asking = false, again = false, unsaved = 0, did = false;
   const failed = new Map(), note = el("span", "muted"), togo = el("p", "muted"); note.setAttribute("role", "status");
   phHeld = {changed: () => [...elsewhere, ...changed()], busy: () => unsaved > 0 || failed.size > 0};
-  root.append(line, el("p", "muted ph-help", "Each box is described on its own, up close, and what lies outside them is left out. Click a box to leave it out or bring it back, drag on a photo to draw one, and drag an edge or a corner to change one."), cards, bar);
-  v.append(root);
+  top.append(line, help); root.append(cards, bar); v.append(root);
 
   function picture(p, side) {
     const key = p.id + (side ? "/large" : "");
@@ -274,7 +275,7 @@ function phChooser(v, d, opened) {
     if (!s.cards.includes(now)) now = s.cards[0];
     const cols = show.length < 4 ? show.length : tall ? 4 : 2, rows = Math.ceil(show.length / cols);
     cards.style.setProperty("--cols", cols);
-    cards.style.setProperty("--h", big ? "400vh" : rows > 1 ? "max(280px, calc((100vh - var(--used) - 80px) / 2))" : "max(320px, calc(100vh - var(--used)))");
+    cards.style.setProperty("--h", big ? "400vh" : rows > 1 ? "max(280px, calc((100cqh - var(--used) - 80px) / 2))" : "max(320px, calc(100cqh - var(--used)))");
     cards.replaceChildren(...show.map(c => {
       const n = s.cards.indexOf(c); c.card = el("section", "ph-card"); c.stage = el("div", "ph-stage"); c.layer = el("div"); c.says = el("p"); c.names = el("ul", "ph-names");
       c.stage.style.setProperty("--r", c.p.width / c.p.height);
@@ -289,7 +290,7 @@ function phChooser(v, d, opened) {
     const last = s.from + s.cards.length - 1, part = last > s.from ? `Photos ${s.from} to ${last}` : `Photo ${s.from}`;
     const where = s.of === 1 ? "One photo" : s.of > s.cards.length ? `${part} of ${s.of} taken together` : `${s.of} photos taken together`;
     line.replaceChildren(el("p", "", (subjects.size > 1 ? s.cards[0].p.subject + " · " : "") + where + " · " + phWhen(s.cards[0].p.taken)), togo);
-    tools(); paint(); ahead(); root.scrollIntoView();  // the photos take the window
+    tools(); paint(); ahead(); v.scrollTop = 0;
   }
   const unseen = kind => all.filter(c => !phSaid(c) && (kind === "whole" || (c.p.suggested || []).length));
   function tools() {
@@ -326,7 +327,7 @@ function phChooser(v, d, opened) {
     if (ask) { mark(ask); ask.says.scrollIntoView({block: "nearest"}); return paint(); }
     if (!here.every(shown)) return;  // a choice is made against the photo, so not before it is there
     const some = here.filter(c => !phSaved(c)); if (some.length) save(some);
-    root.classList.add("known"); step(1);
+    help.remove(); step(1);
   }
   function step(by) {
     big = null; asking = false;
@@ -344,7 +345,7 @@ function phChooser(v, d, opened) {
   }
   function finished() {
     const areas = all.reduce((n, c) => n + phKept(c).filter(a => !phSame(a.box, PH_WHOLE)).length, 0), whole = all.filter(c => c.whole).length, no = all.filter(c => !phKept(c).length).length;
-    line.replaceChildren(el("p", "", opened ? "This photo’s areas are chosen." : "Every photo here is chosen.")); root.classList.add("known"); now = null;
+    line.replaceChildren(el("p", "", opened ? "This photo’s areas are chosen." : "Every photo here is chosen.")); help.remove(); now = null;
     cards.style.setProperty("--cols", 1); const sum = el("div");
     sum.append(el("p", "", `${areas.toLocaleString()} area${areas === 1 ? "" : "s"} and ${whole.toLocaleString()} whole photo${whole === 1 ? "" : "s"} to describe. Nothing to describe in ${no.toLocaleString()}.`),
       el("p", "muted", "To describe them: collator media analyze"), button("Look through them again", "", () => { at = 0; again = true; render(); }));

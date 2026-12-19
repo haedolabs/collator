@@ -15,7 +15,7 @@ Collator is a private evidence engine. It takes in a pile of records, keeps ever
 <a href="docs/shots/check.webp"><img src="docs/shots/check.webp" width="49%" alt="The page: a draft checked against the record, with what to fix before it leaves"></a>
 </p>
 
-Example data, in version 0.39.0.
+Example data, in version 0.39.1.
 
 **Status:** everything below is built and tested. Until version 1.0, commands can change between versions; [CHANGES.md](CHANGES.md) lists what did.
 
