@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "plots",
+  "version": "1.0.0",
+  "description": "The trees of invented plots, with the day each was planted.",
+  "capabilities": {"datasets": {"trees": {
+    "fields": {
+      "date": {"type": "date", "required": true, "aliases": ["date"]},
+      "plot": {"required": true},
+      "species": {"required": true},
+      "state": {}
+    }
+  }}}
+}

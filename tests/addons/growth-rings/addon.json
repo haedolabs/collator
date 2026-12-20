@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "growth-rings",
+  "name": "Growth Rings",
+  "version": "1.2.0",
+  "description": "Count the rings in photographs of invented tree cores.",
+  "collator": "0.42.0",
+  "module": "growth_rings",
+  "commands": {"rings": "say how many rings a year adds"},
+  "media_commands": {"rings": "count the rings in registered photos"},
+  "extensions": {"org.example.rings": [1]},
+  "measure": "media rings",
+  "modalities": {"plank": "photo", "scope": "microscope", "slice": "section"},
+  "relationships": {"regrown_from": {"inverse": "regrew as", "from": ["record"], "to": ["record"], "description": "A tree and the stump it grew again from, in one plot.", "tables": [["plots", "trees"]]}},
+  "leads": {"regrowth": {"relationship": "regrown_from", "question": "Did this tree grow again from that stump?"}},
+  "datasets": {"plots": ["trees"]}
+}

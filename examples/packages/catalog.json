@@ -1,0 +1,26 @@
+{
+  "$schema": "../../collator/assets/package.schema.json",
+  "schema_version": 2,
+  "id": "catalog",
+  "version": "1.0.0",
+  "description": "A collection of catalog entries and optional photographs of their contents.",
+  "capabilities": {
+    "datasets": {
+      "entries": {
+        "fields": {
+          "title": {"required": true},
+          "topic": {"aliases": ["subject"]},
+          "collection": {},
+          "received": {"type": "date"}
+        },
+        "date": "received",
+        "reports": {"topics": {"description": "Count entries by collection and topic.", "group_by": ["collection", "topic"]}}
+      }
+    },
+    "visual": {
+      "instructions": "Describe the visible parts of the cataloged object.",
+      "attributes": {"inscription": "Visible lettering, or null."}
+    }
+  },
+  "extensions": {"org.example.catalog": {"display_title": "Collection catalog"}}
+}

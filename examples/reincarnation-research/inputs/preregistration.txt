@@ -1,0 +1,5 @@
+PREREGISTRATION (a made-up plan for this demo), 1 May 2099
+Data: data/coded.csv, forty coded cases from the archive, unchanged.
+H1. A violent death goes with an earlier age at which the child first spoke of it: r below zero.
+H2. Statements recorded before the identification are verified as often as those recorded after.
+Analysis: analysis.py, reporting n, the number and share of violent deaths, the median interval, r, and Welch's t.

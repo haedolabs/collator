@@ -1,0 +1,29 @@
+{
+  "name": "basic",
+  "description": "Notes and events, for any pile of records.",
+  "record_types": {
+    "note": {
+      "description": "Something worth keeping, with the words it rests on.",
+      "fields": {
+        "text": {"type": "text", "required": true},
+        "evidence": {"type": "quote"}
+      }
+    },
+    "event": {
+      "description": "Something that happened on a date.",
+      "fields": {
+        "date": {"type": "date", "required": true},
+        "what": {"type": "text", "required": true},
+        "evidence": {"type": "quote"}
+      }
+    }
+  },
+  "fences": {
+    "private": {
+      "keeps_out": ["index", "local", "ai", "export"],
+      "description": "Kept out of search, AI, and exports."
+    }
+  },
+  "checks_before_export": ["quote", "privacy"],
+  "outputs": ["timeline"]
+}

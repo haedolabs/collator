@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Run the repository suites and the source-to-publication benchmark on both supported test Pythons."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN = "Collator's bin/test"
+
+
+def version(executable):
+    return subprocess.check_output([executable, "-I", "-c", "import platform; print(platform.python_version())"], text=True).strip()
+
+
+def hub_step(name, *args):
+    """A step of this run in the local-models hub's step timings, where the hub is installed: with --estimate, the line
+    saying how long the step took in earlier runs on this computer; with --took, its time is kept for the next run."""
+    hub = shutil.which("localmodels")
+    if not hub:
+        return ""
+    try:
+        result = subprocess.run([hub, "step", name, "--run", RUN, *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def check(executable):
+    full = version(executable)
+    label, short = "Python " + full, ".".join(full.split(".")[:2])
+    with tempfile.TemporaryDirectory(prefix="collator-tests-") as tmp:
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "COLLATOR_CACHE_DIR": str(Path(tmp) / "cache"),
+               "COLLATOR_CONFIG_DIR": str(Path(tmp) / "config"), "COLLATOR_HELPER_DIR": HELPER_DIR}
+        env.pop("PYTHONOPTIMIZE", None)  # The benchmark uses assertions against an independent integer sum.
+
+        def invoke(command, name, step):
+            estimate = hub_step(step, "--estimate")
+            if estimate:
+                print(estimate, flush=True)
+            began = time.monotonic()
+            # Do not deadlock a verbose suite on a full pipe (macOS pipes can be only 16 KB).
+            log = Path(tmp) / name
+            with log.open("w", encoding="utf-8") as output:
+                result = subprocess.run(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, text=True)
+            hub_step(step, "--took", f"{time.monotonic() - began:.2f}", "--exit", str(result.returncode))
+            return result, log.read_text(encoding="utf-8")
+
+        suite, suite_out = invoke([executable, "-B", "-m", "unittest", "discover", "-s", "tests"], "suite.log", f"suite on Python {short}")
+        match = re.search(r"^Ran ([1-9]\d*) tests? in ", suite_out, re.M)
+        if suite.returncode or not match:
+            return False, f"{label} suite failed:\n{suite_out}"
+        bench, bench_out = invoke([executable, "-B", "tests/bench_reconciliation.py"], "bench.log", f"publication check on Python {short}")
+        if bench.returncode:
+            return False, f"{label} benchmark failed:\n{bench_out}"
+        return True, f"{label}: {match[1]} tests passed.\n{bench_out.strip()}"
+
+
+def helper_dir():
+    """The built Mac helper's real folder, kept across runs. A fresh build in each run's cache is a new program to
+    macOS, which compiles the text recognizer for the Neural Engine again for it (extractors/mac.py)."""
+    if os.environ.get("COLLATOR_HELPER_DIR"):
+        return os.environ["COLLATOR_HELPER_DIR"]
+    sys.path.insert(0, str(ROOT))
+    from collator.workspace import cache_root
+    return str(cache_root() / "bin")
+
+
+HELPER_DIR = ""
+
+
+def main():
+    global HELPER_DIR
+    # One heavy run at a time on this computer, where the local-models hub is installed: its queue gives the turn.
+    if shutil.which("localmodels") and not os.environ.get("HEAVY_HELD") and os.environ.get("HEAVY") != "off":
+        os.execvp("localmodels", ["localmodels", "heavy", "run", "--name", RUN, "--", sys.executable, *sys.argv])
+    HELPER_DIR = helper_dir()
+    interpreters = [sys.executable]
+    if sys.version_info[:2] != (3, 9):
+        oldest = os.environ.get("COLLATOR_TEST_PY39") or shutil.which("python3.9") or "/usr/bin/python3"
+        if not Path(oldest).is_file() or not version(oldest).startswith("3.9."):
+            print("Set COLLATOR_TEST_PY39 to a Python 3.9 executable to test the oldest supported interpreter.", file=sys.stderr)
+            return 1
+        interpreters.append(oldest)
+    elif (current := shutil.which("python3")) and not version(current).startswith("3.9."):
+        interpreters.append(current)
+    # Both suites measure elapsed time against the same disk. Also serialize invocations from this checkout.
+    with Path(__file__).open("rb") as lock:
+        if os.name == "posix":
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        passed = True
+        for executable in interpreters:
+            print(f"Running the suite and the 10,000-entry publication check on Python {version(executable)}.", flush=True)
+            ok, message = check(executable)
+            print(message, flush=True)
+            passed = passed and ok
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

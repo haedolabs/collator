@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs Collator from anywhere: bin/collator <command> ...  (collator --help lists the commands)
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from collator.cli import main; raise SystemExit(main(sys.argv[2:]))' "$ROOT" "$@"

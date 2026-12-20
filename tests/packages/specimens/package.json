@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "specimens",
+  "version": "1.0.0",
+  "fence": "health",
+  "description": "Describe painted surfaces and the loose material found on them.",
+  "capabilities": {
+    "visual": {
+      "instructions": "First decide what the photo shows, and give every observation that view. Surface: the specimen itself. Material: something that came off it and is photographed on its own. Name the part of the specimen only when it is visible. Describe appearance only.",
+      "describe": {"background": "The surface itself, with its color and texture.", "text": "Any text or scale exactly as printed."},
+      "areas": "The subject is the specimen. Everything else is background. A point is a mark that stands out on it.",
+      "attributes": {
+        "view": {"description": "What the photo shows: the surface, or loose material photographed on its own.", "values": ["surface", "material"]},
+        "side": {"description": "The specimen's left or right, only when established by the view.", "values": ["left", "right"]},
+        "material": {"description": "For material: its broad type.", "values": ["powder", "flake", "fibrous", "mixed", "other"]},
+        "color": {"description": "The main visible color.", "values": ["clear", "white", "yellow", "green", "red", "pink", "brown", "black", "blue", "gray", "mixed"]},
+        "shape": "The visible shape of the spot or piece.",
+        "border": "The appearance of the visible edge.",
+        "surface": "Visible surface texture.",
+        "quality": "Focus, lighting, or obstruction that affects what can be seen."
+      },
+      "match": {"attribute": "view", "profiles": {"surface": "context", "material": "object"}, "default": "context"},
+      "text": "skip"
+    }
+  }
+}

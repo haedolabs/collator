@@ -1,0 +1,266 @@
+{
+  "schema_version": 2,
+  "id": "cash-book",
+  "version": "1.1.0",
+  "description": "An invented club's cash book and the balances of its accounts.",
+  "fence": "financial",
+  "capabilities": {
+    "fences": {
+      "financial": {
+        "description": "Financial records: searchable by the person, closed to models, assistants, and exports unless allowed.",
+        "keeps_out": [
+          "local",
+          "ai",
+          "export"
+        ]
+      }
+    },
+    "datasets": {
+      "transactions": {
+        "require_originals": true,
+        "description": "Posted entries. Use a signed amount or separate nonnegative credits and debits.",
+        "fields": {
+          "date": {
+            "type": "date",
+            "format": "mdy",
+            "required": true,
+            "aliases": [
+              "posting date",
+              "transaction date",
+              "posted_date"
+            ]
+          },
+          "account": {
+            "required": true,
+            "aliases": [
+              "account name",
+              "account_id"
+            ]
+          },
+          "currency": {
+            "required": true,
+            "aliases": [
+              "currency code"
+            ]
+          },
+          "amount": {
+            "type": "decimal",
+            "aliases": [
+              "signed amount",
+              "net_amount"
+            ]
+          },
+          "credit": {
+            "type": "decimal",
+            "aliases": [
+              "credits",
+              "deposit",
+              "deposits",
+              "inflow"
+            ]
+          },
+          "debit": {
+            "type": "decimal",
+            "aliases": [
+              "debits",
+              "withdrawal",
+              "withdrawals",
+              "outflow"
+            ]
+          },
+          "payee": {
+            "aliases": [
+              "merchant",
+              "counterparty"
+            ]
+          },
+          "description": {
+            "aliases": [
+              "memo",
+              "narration"
+            ]
+          },
+          "category": {
+            "aliases": [
+              "spending category"
+            ]
+          },
+          "kind": {
+            "aliases": [
+              "transaction type",
+              "classification"
+            ]
+          },
+          "owner": {
+            "aliases": [
+              "party",
+              "account owner"
+            ]
+          },
+          "section": {},
+          "transaction_id": {
+            "aliases": [
+              "transaction id",
+              "fitid"
+            ],
+            "description": "A bank's stable transaction identifier, when known."
+          }
+        },
+        "date": "date",
+        "unique_by": [
+          "account",
+          "currency",
+          "transaction_id"
+        ],
+        "reports": {
+          "monthly": {
+            "description": "Cash in, cash out, and net per month and account, including transfers.",
+            "month": true,
+            "group_by": [
+              "account"
+            ],
+            "unit": "currency",
+            "sum": {
+              "field": "amount",
+              "plus": "credit",
+              "minus": "debit"
+            }
+          },
+          "categories": {
+            "description": "Movement by category and month, excluding explicitly marked transfers.",
+            "month": true,
+            "group_by": [
+              "category"
+            ],
+            "unit": "currency",
+            "exclude": {
+              "kind": [
+                "transfer",
+                "internal transfer"
+              ]
+            },
+            "sum": {
+              "field": "amount",
+              "plus": "credit",
+              "minus": "debit"
+            }
+          },
+          "parties": {
+            "description": "Movement by recorded owner and account.",
+            "group_by": [
+              "owner",
+              "account"
+            ],
+            "unit": "currency",
+            "sum": {
+              "field": "amount",
+              "plus": "credit",
+              "minus": "debit"
+            }
+          },
+          "sections": {
+            "description": "Movement by section and month, excluding transfers.",
+            "month": true,
+            "group_by": [
+              "section",
+              "kind"
+            ],
+            "unit": "currency",
+            "exclude": {
+              "kind": [
+                "transfer",
+                "internal transfer"
+              ]
+            },
+            "sum": {
+              "field": "amount",
+              "plus": "credit",
+              "minus": "debit"
+            }
+          }
+        }
+      },
+      "balances": {
+        "require_originals": true,
+        "description": "Dated balances for accounts, assets, or debts, with each amount and owner as recorded.",
+        "fields": {
+          "date": {
+            "type": "date",
+            "format": "mdy",
+            "required": true,
+            "aliases": [
+              "as of",
+              "statement date",
+              "as_of"
+            ]
+          },
+          "account": {
+            "required": true,
+            "aliases": [
+              "asset",
+              "account name",
+              "item"
+            ]
+          },
+          "currency": {
+            "required": true,
+            "aliases": [
+              "currency code"
+            ]
+          },
+          "balance": {
+            "type": "decimal",
+            "required": true,
+            "aliases": [
+              "ending balance",
+              "value",
+              "amount"
+            ]
+          },
+          "kind": {
+            "required": true,
+            "aliases": [
+              "asset or liability",
+              "classification"
+            ]
+          },
+          "owner": {
+            "aliases": [
+              "party",
+              "holder"
+            ]
+          },
+          "institution": {
+            "aliases": [
+              "bank",
+              "lender"
+            ]
+          },
+          "description": {
+            "aliases": [
+              "memo",
+              "notes"
+            ]
+          }
+        },
+        "date": "date",
+        "reports": {
+          "as_of": {
+            "description": "Latest recorded balance of each account in the date range, kept separate by owner, class, and currency.",
+            "latest_by": [
+              "account"
+            ],
+            "group_by": [
+              "kind",
+              "owner"
+            ],
+            "unit": "currency",
+            "sum": {
+              "field": "balance"
+            }
+          }
+        }
+      }
+    }
+  }
+}
