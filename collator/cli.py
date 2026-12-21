@@ -964,10 +964,12 @@ def cmd_page(a) -> int:
     from .rules import assistant_mode
 
     if assistant_mode():
-        raise W.WorkspaceError("Only the person can open the Collator page: run it in your own terminal.")
+        how = "open the app yourself" if getattr(a, "until_input_closes", False) else "run it in your own terminal"
+        raise W.WorkspaceError(f"Only the person can open the Collator page: {how}.")
     from .page import serve
 
     root = a.workspace or W.find_workspace()
+    until = sys.stdin.buffer if getattr(a, "until_input_closes", False) else None
     if getattr(a, "hub_app", False):
         from . import hub as H
         from .fsutil import read_json
@@ -977,7 +979,7 @@ def cmd_page(a) -> int:
         key = H._token_at(H.config_dir() / "tokens" / "app.token")
         if not key:
             raise W.WorkspaceError("Install the Collator entry first: collator hub app install")
-        return serve(port=urlsplit(manifest["menu"]).port, token=key, open_browser=False, hub_app=True)
+        return serve(port=urlsplit(manifest["menu"]).port, token=key, open_browser=False, hub_app=True, until=until)
     if getattr(a, "service", False):
         from . import hub as H
 
@@ -992,8 +994,8 @@ def cmd_page(a) -> int:
         from . import store
 
         threading.Thread(target=store.sync, args=(ws,), daemon=True).start()  # bring the store up to date before the first ask
-        return serve(ws, port=port, open_browser=False, token=key, service=True)
-    return serve(W.open_workspace(root) if root else None, port=a.port, open_browser=not a.no_open)
+        return serve(ws, port=port, open_browser=False, token=key, service=True, until=until)
+    return serve(W.open_workspace(root) if root else None, port=a.port, open_browser=not a.no_open, until=until)
 
 
 def cmd_questions(a) -> int:
@@ -1233,6 +1235,7 @@ def build_parser(words=()) -> argparse.ArgumentParser:
     p.add_argument("--no-open", action="store_true", help="print the address without opening a browser")
     p.add_argument("--service", action="store_true", help=argparse.SUPPRESS)  # run by the hub's service, with its port and key
     p.add_argument("--hub-app", action="store_true", help=argparse.SUPPRESS)  # one UI for all the user's workspaces
+    p.add_argument("--until-input-closes", action="store_true", help=argparse.SUPPRESS)  # run by the Mac app: stops when its input closes, and opens again at a line "open"
     p.set_defaults(func=cmd_page)
 
     p = sub.add_parser("profiles", help="list the built-in profiles, or check one")

@@ -1,5 +1,13 @@
 # Changes
 
+## 0.43.0: a Mac app
+
+- **Collator can be built as an app.** `python3 mac/package.py` makes `Collator.app` and a disk image from the last commit. The app carries Collator, a Python to run it, and the Mac helpers already built, so a person installs nothing else. Double-clicking it opens Collator in the browser, and closing its window stops it. It needs macOS 14 or later on Apple silicon. [How it is built and signed](docs/APP.md).
+- **A helper built ahead of time is used as it is.** One kept in a `prebuilt` folder beside its source, under the name a build would have, is copied to the cache folder and run from there, with no compiler on the computer. An add-on can ship its helpers the same way.
+- The build signs for the computer it runs on. With a Developer ID certificate and stored credentials, it also has Apple check the app and the disk image, and attaches the answers.
+- `collator page` can be started by a program that holds its standard input: the page stops when that closes, and opens in the browser again when asked. The app never handles the page's key.
+- The build refuses a link among the files it would read, so nothing from outside the repository can be carried into an app.
+
 ## 0.42.1: where the published add-ons are
 
 - `docs/ADDONS.md` lists the add-ons that are published, with what each does, what it needs, and how to add one. The README points to the list.

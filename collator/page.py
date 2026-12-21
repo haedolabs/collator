@@ -777,7 +777,34 @@ def start(app: App, port: int = 0):
     return server, f"http://127.0.0.1:{port_box[0]}/?t={app.token}"
 
 
-def serve(ws=None, port: int = 0, open_browser: bool = True, token=None, service: bool = False, hub_app: bool = False) -> int:
+def _open(url):
+    try:
+        webbrowser.open(url)
+    except (OSError, webbrowser.Error):
+        pass  # the page still answers, and can be asked again
+
+
+def _asked(stream, stop, url):
+    """What the program that started the page asks of it, a line at a time, until the stream closes: `open` opens the
+    page in the browser, so that program never needs the page's key. The browser is opened apart, so that a slow
+    or failing one neither delays noticing that the stream closed nor stops the page."""
+    try:
+        while True:
+            line = stream.readline()
+            if not line:
+                break
+            if line.strip() in (b"open", "open"):
+                threading.Thread(target=_open, args=(url,), daemon=True).start()
+    except (OSError, ValueError):
+        pass
+    stop.set()
+
+
+def serve(ws=None, port: int = 0, open_browser: bool = True, token=None, service: bool = False, hub_app: bool = False,
+          until=None) -> int:
+    """`until` is a stream the page lives as long as: it stops when the stream closes. A program that starts the page
+    holds the other end, so the page never outlives it, however that program ends. A line `open` on it opens the
+    page in the browser again."""
     from .rules import assistant_mode
 
     if assistant_mode():
@@ -796,8 +823,11 @@ def serve(ws=None, port: int = 0, open_browser: bool = True, token=None, service
         print("It answers only on this computer. Close this window, or press Control-C, to stop it.", flush=True)
     if open_browser:
         webbrowser.open(url)
+    stop = threading.Event()
+    if until is not None:
+        threading.Thread(target=_asked, args=(until, stop, url), daemon=True).start()
     try:
-        threading.Event().wait()
+        stop.wait()
     except KeyboardInterrupt:
         pass
     finally:

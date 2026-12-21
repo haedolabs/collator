@@ -375,6 +375,20 @@ class HubTests(Base):
             else:
                 os.environ["COLLATOR_LLM_URL"] = saved
 
+    def test_a_page_started_for_the_hub_also_ends_with_its_starter(self):
+        ws = self.workspace("court-matter")
+        (self.base / "hub").mkdir()
+        H.join(ws)
+        H.install_app()
+        asked = []
+        with patch.object(P, "serve", side_effect=lambda *a, **given: asked.append(given) or 0), patch("collator.store.sync"):
+            for mode in (["--service", "-w", str(ws.root)], ["--hub-app"], ["--no-open"]):
+                code, out = run(["page", *mode, "--until-input-closes"])
+                self.assertEqual(code, 0, (mode, out))
+                code, out = run(["page", *mode])
+                self.assertEqual(code, 0, (mode, out))
+        self.assertEqual([given.get("until") is not None for given in asked], [True, False] * 3)
+
     def test_page_answers_authenticates_and_checks_identity(self):
         ws = self.workspace("court-matter")
         (self.base / "hub").mkdir()

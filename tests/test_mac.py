@@ -51,6 +51,69 @@ def object_stream_pdf(path, count) -> Path:
     return path
 
 
+@unittest.skipUnless(sys.platform == "darwin", "the helper runs on macOS")
+class PrebuiltTests(unittest.TestCase):
+    """A copy of Collator that ships its helpers built runs them with no compiler on the computer."""
+
+    def setUp(self):
+        import os
+        from unittest.mock import patch
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.source = self.base / "shipped" / "mac" / "made_up_helper.swift"
+        self.source.parent.mkdir(parents=True)
+        self.source.write_text("// a made-up helper\n", encoding="utf-8")
+        self.helpers = self.base / "helpers"
+        patches = [patch.dict(os.environ, {"COLLATOR_HELPER_DIR": str(self.helpers)}),
+                   patch("shutil.which", lambda name, *a, **k: None)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def ship(self, answer='{"read": "by the shipped helper"}'):
+        from extractors import mac
+
+        shipped = mac.prebuilt(self.source)
+        shipped.parent.mkdir(parents=True, exist_ok=True)
+        shipped.write_text(f"#!/bin/sh\necho '{answer}'\n", encoding="utf-8")
+        shipped.chmod(0o644)  # as a file is after a plain copy: the helper is made runnable where it runs
+        return shipped
+
+    def test_a_shipped_helper_runs_with_no_compiler(self):
+        from extractors import mac
+
+        shipped = self.ship()
+        sealed = sorted(p.name for p in shipped.parent.iterdir())
+        runner = mac.ensure(self.source)
+        self.assertEqual(runner.parent, self.helpers, "it runs from the cache folder, like a build made here")
+        self.assertEqual(runner.read_bytes(), shipped.read_bytes())
+        self.assertEqual(mac.run("anything", self.base / "file", source=self.source), {"read": "by the shipped helper"})
+        self.assertEqual(sorted(p.name for p in shipped.parent.iterdir()), sealed, "nothing is written where it ships")
+        self.assertEqual(sorted(p.name for p in self.helpers.iterdir()), sorted([mac.helper_path(self.source).name, runner.name]),
+                         "nothing is left of the copy")
+
+    def test_a_helper_shipped_for_another_version_of_the_source_is_not_used(self):
+        from extractors import mac
+
+        self.ship()
+        self.source.write_text("// the helper, changed since it was built\n", encoding="utf-8")
+        with self.assertRaises(mac.Unavailable) as stopped:
+            mac.ensure(self.source)
+        self.assertIn("Swift compiler", str(stopped.exception))
+        self.assertFalse(self.helpers.exists() and any(self.helpers.iterdir()))
+
+    def test_a_helper_already_in_the_cache_is_kept(self):
+        from extractors import mac
+
+        self.ship()
+        first = mac.ensure(self.source)
+        self.ship('{"read": "by a later copy under the same name"}')
+        self.assertEqual(mac.ensure(self.source), first)
+        self.assertEqual(mac.run("anything", self.base / "file", source=self.source), {"read": "by the shipped helper"})
+
+
 @unittest.skipUnless(ON_MAC, "needs macOS with the Swift compiler")
 class MacTests(unittest.TestCase):
     def setUp(self):

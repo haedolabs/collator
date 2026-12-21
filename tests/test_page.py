@@ -338,6 +338,67 @@ class PageTests(unittest.TestCase):
             with self.assertRaisesRegex(CollatorError, "AI assistant"):
                 P.serve(ws, open_browser=False)
 
+    def test_a_page_started_by_a_program_stops_when_that_program_lets_go(self):
+        import contextlib
+        import io
+        import threading
+
+        from collator import page as P
+
+        theirs, ours = os.pipe()
+        ended = []
+
+        def run():
+            with os.fdopen(theirs, "rb") as until, contextlib.redirect_stdout(io.StringIO()):
+                ended.append(P.serve(open_browser=False, until=until))
+
+        opened = []
+        with patch.object(P.webbrowser, "open", opened.append):
+            page = threading.Thread(target=run, daemon=True)
+            page.start()
+            page.join(0.5)
+            self.assertTrue(page.is_alive(), "it serves while the other end is held")
+            self.assertEqual(opened, [], "it was started with no browser")
+            os.write(ours, b"something else\nopen\n")
+            for _ in range(100):
+                if opened:
+                    break
+                page.join(0.05)
+            self.assertEqual(len(opened), 1, "asked to open, it opens once")
+            self.assertRegex(opened[0], r"^http://127\.0\.0\.1:\d+/\?t=\S+$")
+            self.assertTrue(page.is_alive())
+            os.close(ours)
+            page.join(10)
+        self.assertEqual(ended, [0])
+
+    def test_a_browser_that_is_slow_or_fails_neither_holds_nor_stops_the_page(self):
+        import threading
+
+        from collator import page as P
+
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(url):
+            entered.set()
+            release.wait(10)
+
+        for browser, what in ((slow, "slow"), (lambda url: (_ for _ in ()).throw(OSError("no browser")), "failing")):
+            with self.subTest(browser=what), patch.object(P.webbrowser, "open", browser):
+                theirs, ours = os.pipe()
+                stop = threading.Event()
+                with os.fdopen(theirs, "rb") as until:
+                    asked = threading.Thread(target=P._asked, args=(until, stop, "http://127.0.0.1:1/?t=made-up"), daemon=True)
+                    asked.start()
+                    os.write(ours, b"open\n")
+                    if what == "slow":
+                        self.assertTrue(entered.wait(5))
+                    asked.join(0.3)
+                    self.assertFalse(stop.is_set(), "the page goes on while its starter holds on")
+                    os.close(ours)
+                    asked.join(5)
+                    self.assertTrue(stop.is_set(), "and stops when its starter lets go, whatever the browser does")
+        release.set()
+
     def test_timeline_and_export_enforce_describes_fences(self):
         from collator import tables as TB
 

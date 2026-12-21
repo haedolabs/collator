@@ -1598,10 +1598,13 @@ class CliBoundaryRemediationTests(unittest.TestCase):
 
                 # cmd_page refuses in assistant mode without invoking page.serve.
                 with patch.object(page_mod, "serve", side_effect=AssertionError("page.serve ran in assistant mode")):
-                    for extra in ([], ["--no-open"], ["--service"], ["--hub-app"]):
+                    for extra in ([], ["--no-open"], ["--service"], ["--hub-app"], ["--no-open", "--until-input-closes"]):
                         code, out = run(["page", *extra, *w], assistant=True)
                         self.assertEqual(code, 2, (extra, out))
                         self.assertIn("Only the person can open the Collator page", out)
+                        # the Mac app shows this to someone who has no terminal open
+                        self.assertEqual("--until-input-closes" in extra, "open the app yourself" in out, (extra, out))
+                        self.assertEqual("--until-input-closes" in extra, "terminal" not in out, (extra, out))
 
     def test_sec26_sec27_sec35_log_validation_verify_before_read_and_check_seal_summary(self):
         for profile in PROFILES:

@@ -15,7 +15,7 @@ Collator is a private evidence engine. It takes in a pile of records, keeps ever
 <a href="docs/shots/check.webp"><img src="docs/shots/check.webp" width="49%" alt="The page: a draft checked against the record, with what to fix before it leaves"></a>
 </p>
 
-Example data, in version 0.42.0.
+Example data, in version 0.43.0.
 
 **Status:** everything below is built and tested. Until version 1.0, commands can change between versions; [CHANGES.md](CHANGES.md) lists what did.
 
@@ -69,7 +69,7 @@ Example data, in version 0.42.0.
   - Collator enforces its fences in code when an assistant runs it.
   - A read-only tool server (MCP) lets Claude Code, Claude Desktop, LM Studio, and others search and read without reaching fenced material.
   - A local model can suggest records, and each suggestion is checked word for word before it is offered.
-- **Opens in a browser** for people who do not use a terminal: double-click `Collator.command`. It runs on your computer only.
+- **Opens in a browser** for people who do not use a terminal: double-click `Collator.command`, or build [the Mac app](docs/APP.md), which needs nothing else installed. It runs on your computer only.
 
 ## Open or switch workspaces
 
@@ -96,6 +96,8 @@ An edition’s `manifest.json` has `format: 1`, a `collection` ID, an `edition` 
 ## Run it
 
 Needs macOS, Python 3.9 or later, and Apple's Command Line Tools (for PDFs and images; `xcode-select --install`). The first PDF or image builds a small helper, which takes a few seconds.
+
+[The Mac app](docs/APP.md) carries all of that inside it, and is built from this repository with one command.
 
 ```bash
 git clone https://github.com/haedolabs/collator.git

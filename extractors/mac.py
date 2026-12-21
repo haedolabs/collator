@@ -1,7 +1,8 @@
 """The bridge to the Mac helper (mac/collator_mac.swift): builds it on first use, then runs it.
 
 The program is kept in the cache folder under a name that carries a hash of its source, so a change
-to the source builds a new one.
+to the source builds a new one. A copy of Collator that ships its helpers already built keeps them in
+`prebuilt` beside their sources, under the same names, and needs no compiler.
 """
 from __future__ import annotations
 
@@ -42,11 +43,36 @@ def helper_path(source=SOURCE) -> Path:
     return helper_dir() / f"{source.stem.replace('_', '-')}-{digest}"
 
 
+def prebuilt(source=SOURCE) -> Path:
+    """Where a helper built ahead of time is shipped: beside its source, under the name a build here would have.
+    The name carries the source's hash, so one built from another version of the source is never taken for it."""
+    return source.parent / "prebuilt" / helper_path(source).name
+
+
+def _take(shipped: Path, path: Path):
+    """Copies a shipped helper into the cache folder, where it runs like one built here. Its marks, locks, and
+    the name it runs under are written beside it, and the folder it ships in may be read-only or sealed by a
+    signature."""
+    tmp = path.with_name(f".{path.name}.taking-{os.getpid()}-{threading.get_ident()}")
+    try:
+        shutil.copyfile(shipped, tmp)
+        tmp.chmod(0o755)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def ensure(source=SOURCE) -> Path:
     if sys.platform != "darwin":
         raise Unavailable("reading PDFs and images needs macOS (Apple's PDFKit and Vision) in this version")
     path = helper_path(source)
     if path.exists():
+        return _named_for_its_bytes(path)
+    shipped = prebuilt(source)
+    if shipped.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _take(shipped, path)
         return _named_for_its_bytes(path)
     swiftc = shutil.which("swiftc")
     if not swiftc:
