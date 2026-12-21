@@ -10,6 +10,29 @@ collator addon remove growth-rings        # its folder, and everything recorded,
 
 An add-on's code runs as you and can read everything Collator can, so add only one you trust. Collator never looks for add-ons or downloads them, and an AI assistant cannot add or remove one. Its code is loaded only when one of its commands is typed, photos are taken in with a package that asks for what it provides, or something it declares, such as a kind of relationship, is checked. One that cannot be used is reported and stops nothing else.
 
+## Published add-ons
+
+[Haedo Labs™](https://haedolabs.com/) publishes three, each in a repository of its own:
+
+| Add-on | What it does |
+|---|---|
+| [Collator Finance](https://github.com/haedolabs/collator-finance) | Reads statements and exports against their originals, keeps a ledger in statement order, matches transfers and checks, and reports balances and cash flow |
+| [Collator Dermatology](https://github.com/haedolabs/collator-dermatology) | Measures visible follicle patterns, follows spots across photographs, and compares them with published images |
+| [Collator Divorce](https://github.com/haedolabs/collator-divorce) | Compares an estate at two dates, with each item's history and the statements that cover it. It builds on Collator Finance |
+
+Each works with Collator 0.42.0 or later. Clone one, add its folder, and install the packages it brings in the workspaces that use them:
+
+```sh
+git clone https://github.com/haedolabs/collator-finance
+collator addon add collator-finance
+collator package available                                  # the packages it brings, each with the name to install it by
+collator package install accounting -w ~/Studies/finances
+```
+
+An add-on that builds on another is added after it.
+
+Before 0.42.0 this code and its packages were part of Collator. A workspace that used them then needs the add-on now: once it is added, what the workspace recorded is read as it was.
+
 ## Photos
 
 Collator tells three ways of taking a photo apart (`media add --modality`): `photo`, `microscope`, and `section`, a thin slice of a thing under a microscope. An add-on can give them its field's own names.

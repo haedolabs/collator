@@ -1,5 +1,10 @@
 # Changes
 
+## 0.42.1: where the published add-ons are
+
+- `docs/ADDONS.md` lists the add-ons that are published, with what each does, what it needs, and how to add one. The README points to the list.
+- A workspace that used their packages before 0.42.0 needs the add-on from 0.42.0 on. Once it is added, what the workspace recorded is read as it was.
+
 ## 0.42.0: code for one field of work in add-ons
 
 - **Add-ons.** `collator addon add FOLDER` adds code for one field of work that is kept apart from Collator: commands, measurements made when photos are taken in, names for how photos were taken, kinds of relationship that it checks and proposes, and packages. Only the person adds one, by naming its folder, and its code is loaded only when it is used. `collator addon list` says what each provides, and `remove` takes it out and leaves its folder and everything recorded. [How to write one](docs/ADDONS.md).
