@@ -12,15 +12,17 @@ An add-on's code runs as you and can read everything Collator can, so add only o
 
 ## Published add-ons
 
-[Haedo Labs™](https://haedolabs.com/) publishes three, each in a repository of its own:
+[Haedo Labs™](https://haedolabs.com/) publishes five, each in a repository of its own:
 
-| Add-on | What it does |
-|---|---|
-| [Collator Finance](https://github.com/haedolabs/collator-finance) | Reads statements and exports against their originals, keeps a ledger in statement order, matches transfers and checks, and reports balances and cash flow |
-| [Collator Dermatology](https://github.com/haedolabs/collator-dermatology) | Measures visible follicle patterns, follows spots across photographs, and compares them with published images |
-| [Collator Divorce](https://github.com/haedolabs/collator-divorce) | Compares an estate at two dates, with each item's history and the statements that cover it. It builds on Collator Finance |
+| Add-on | What it does | Needs Collator |
+|---|---|---|
+| [Collator Finance](https://github.com/haedolabs/collator-finance) | Reads statements and exports against their originals, keeps a ledger in statement order, matches transfers and checks, and reports balances and cash flow | 0.42.0 |
+| [Collator Divorce](https://github.com/haedolabs/collator-divorce) | Compares an estate at two dates, with each item's history and the statements that cover it. It builds on Collator Finance | 0.42.0 |
+| [Collator Dermatology](https://github.com/haedolabs/collator-dermatology) | Measures visible follicle patterns, follows spots across photographs, and compares them with published images | 0.53.0 |
+| [Collator Home Video](https://github.com/haedolabs/collator-home-video) | Copies home video discs into a workspace, keeps what is said and shown in each clip, and lists the moments that match a set of described behaviors. It does not screen, score, or diagnose | 0.53.0 |
+| [Collator for Google Photos](https://github.com/haedolabs/collator-google-photos) | Sends a workspace's photos and clips to your Google Photos, each checked against its fences first and sent once | 0.53.0 |
 
-Each works with Collator 0.42.0 or later. Clone one, add its folder, and install the packages it brings in the workspaces that use them:
+Clone one, add its folder, and install the packages it brings in the workspaces that use them:
 
 ```sh
 git clone https://github.com/haedolabs/collator-finance
@@ -31,7 +33,9 @@ collator package install accounting -w ~/Studies/finances
 
 An add-on that builds on another is added after it.
 
-Before 0.42.0 this code and its packages were part of Collator. A workspace that used them then needs the add-on now: once it is added, what the workspace recorded is read as it was.
+Before 0.42.0 the code and packages of Finance, Divorce, and Dermatology were part of Collator. A workspace that used them then needs the add-on now: once it is added, what the workspace recorded is read as it was.
+
+[Collator Host](https://github.com/haedolabs/collator-host) is a program of its own, not an add-on: it serves a workspace [read-only to the people you invite](HOSTED.md), from a cloud account you control.
 
 ## Photos
 

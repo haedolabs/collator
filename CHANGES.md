@@ -1,5 +1,9 @@
 # Changes
 
+## 0.58.2: every published add-on is listed
+
+- [The list of published add-ons](docs/ADDONS.md#published-add-ons) names all five, with the version of Collator each needs, and says where Collator Host is. Only the docs and the version changed.
+
 ## 0.58.1: a place that changed in another window is shown as it stands
 
 - Where a place had lost a day or a picture in another window, or by a command, and had too few left to show, *Time-lapse* and *First and latest* stayed empty or said that a picture could not be drawn. The list of sites is now read again at once, and the region goes on to its next place, or to its own first and latest photo.
