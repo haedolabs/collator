@@ -17,6 +17,7 @@ The groups, most pressing first:
 - **leads**: links a local model or Collator proposed that no one has confirmed, by kind;
 - **areas**: wide photos a local model looked over, waiting for a person to choose the parts to describe, by subject;
 - **pairs**: microscope images taken near a photo, waiting for a person to say whether they go with it, by subject;
+- **prepare**: photos and clips the photo tabs are not ready for, while no run in the background is at them;
 - **notes** a model left, **contested** records, **unread** files (by why they could not be read), and links whose
   ends are missing.
 
@@ -33,7 +34,7 @@ from typing import Dict, List, Optional
 from .workspace import Workspace
 
 PROG = "collator"
-ORDER = ("wrong", "owed", "disagree", "stale", "confirm", "missing", "tables", "leads", "areas", "pairs", "notes", "contested", "unread",
+ORDER = ("wrong", "owed", "disagree", "stale", "confirm", "missing", "tables", "leads", "areas", "pairs", "prepare", "notes", "contested", "unread",
          "dangling", "proposals")
 TITLES = {"wrong": "Quotes that are wrong where they are cited", "owed": "Corrections owed to an audience",
           "disagree": "Items that are one thing and disagree", "stale": "Resting on something that changed",
@@ -41,6 +42,7 @@ TITLES = {"wrong": "Quotes that are wrong where they are cited", "owed": "Correc
           "tables": "What the tables' rules find", "leads": "Links proposed and not yet confirmed",
           "areas": "Photos whose areas wait to be chosen",
           "pairs": "Microscope images that may go with a photo",
+          "prepare": "Photos the photo tabs are not ready for",
           "notes": "Notes a model left", "contested": "Contested records", "unread": "Files that could not be read",
           "dangling": "Links whose ends are missing", "proposals": "Research proposals awaiting the person"}
 
@@ -249,6 +251,11 @@ def build(ws: Workspace, exclude_ai: Optional[bool] = None) -> dict:
     for subject, n in sorted(sittings.items()):
         groups["pairs"].append(_entry(subject, f"{n} set(s) of microscope images taken near a photo: say whether they go with it",
                                       f"{PROG} page, then Matches"))
+    from . import media, photo_auto
+
+    prepared = photo_auto.line(ws, "assistant" if exclude_ai else None) if media.registrations(ws)[0] else None
+    if prepared and not prepared["running"]:
+        groups["prepare"].append(_entry("photos", prepared["say"], f"{PROG} media auto"))
     from .sources import fingerprint_needed
 
     reasons = Counter()
@@ -284,6 +291,7 @@ def build(ws: Workspace, exclude_ai: Optional[bool] = None) -> dict:
     out = [{"key": k, "title": TITLES[k], "count": len(groups[k]), "entries": groups[k]} for k in ORDER]
     return {"groups": out, "total": sum(g["count"] for g in out),
             "left_out": len(q.get("unlooked", [])) if not exclude_ai else None,
+            **({"working": prepared["say"]} if prepared and prepared["running"] else {}),
             **({"withheld": {k: n for k, n in withheld.items() if n}} if exclude_ai and +withheld else {})}
 
 
@@ -302,6 +310,8 @@ def render(n: dict, kind: Optional[str] = None, limit: int = 8) -> str:
             lines.append(f"  … {g['count'] - len(shown)} more: {PROG} needs --kind {g['key']}")
         if not g["count"]:
             lines.append("  none")
+    if n.get("working"):
+        lines.append("\n" + n["working"])
     if n.get("left_out"):
         lines.append(f"\n{n['left_out']} record(s) and row(s) fenced from search are not looked at here.")
     if n.get("withheld"):

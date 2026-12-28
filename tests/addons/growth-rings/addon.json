@@ -13,5 +13,6 @@
   "modalities": {"plank": "photo", "scope": "microscope", "slice": "section"},
   "relationships": {"regrown_from": {"inverse": "regrew as", "from": ["record"], "to": ["record"], "description": "A tree and the stump it grew again from, in one plot.", "tables": [["plots", "trees"]]}},
   "leads": {"regrowth": {"relationship": "regrown_from", "question": "Did this tree grow again from that stump?"}},
-  "datasets": {"plots": ["trees"]}
+  "datasets": {"plots": ["trees"]},
+  "prepares": {"doing": "charting the rings of photos", "lock": "ring-charts"}
 }

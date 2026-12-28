@@ -32,7 +32,7 @@ except ImportError:  # not on Windows: a rebuild is then kept to one at a time w
     fcntl = None
 
 from . import VERSION, textfmt
-from .workspace import Workspace
+from .workspace import Workspace, cache_unwritable
 
 SCHEMA = "17-row-fences-survive-a-new-import"  # raise it whenever a rebuild would hold something different
 CHUNK = {"doc": 40, "json": 40, "message": 200}
@@ -136,11 +136,19 @@ def _wal(con, tries: int = 400) -> None:
 
 
 def connect(ws: Workspace) -> sqlite3.Connection:
-    ws.cache_dir.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(ws.index_path), timeout=60)
-    _wal(con)
-    con.execute("pragma synchronous=normal")
-    con.execute("pragma secure_delete=on")
+    con = None
+    try:
+        ws.cache_dir.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(ws.index_path), timeout=60)
+        _wal(con)
+        con.execute("pragma synchronous=normal")
+        con.execute("pragma secure_delete=on")
+    except (OSError, sqlite3.OperationalError) as e:
+        if con is not None:
+            con.close()
+        if problem := cache_unwritable(ws):
+            raise problem from e
+        raise
     return con
 
 
@@ -499,7 +507,7 @@ def _apply_journal(con, ws, start: int, end: int, state) -> None:
 
 
 def _kept_out(ws: Workspace, labels, what: str) -> bool:
-    return ws.profile.keeps_out(labels, what)
+    return ws.profile.stored.keeps_out(labels, what)
 
 
 def _put_source(con, ws, meta: dict) -> int:
@@ -508,7 +516,7 @@ def _put_source(con, ws, meta: dict) -> int:
     for (unit,) in con.execute("select unit from unit_map where source_id = ?", (sid,)).fetchall():
         con.execute("delete from units where rowid = ?", (unit,))
     con.execute("delete from unit_map where source_id = ?", (sid,))
-    fenced = ws.profile.keeps_out(meta["fences"], "index")
+    fenced = ws.profile.stored.keeps_out(meta["fences"], "index")
     status = meta["coverage"].get("status")
     searchable = status in READABLE and not fenced and not meta.get("table") and not meta.get("superseded_by")
     # a table is searched by its rows; an earlier version of a file, by its newest
@@ -767,7 +775,7 @@ def _save_record(con, ws, rec: dict, state, metas=None) -> None:
     if metas is None:
         metas = _Fences(con)
     fences = R.fences_of(ws, rec, metas)
-    fenced = ws.profile.keeps_out(fences, "index")
+    fenced = ws.profile.stored.keeps_out(fences, "index")
     was = con.execute("select fenced from rows where id = ?", (rec["id"],)).fetchone()
     con.execute("insert into rows values (?, ?, ?, ?, ?, ?) on conflict(id) do update set "
                 "tbl=excluded.tbl, retired=excluded.retired, status=excluded.status, fenced=excluded.fenced, data=excluded.data", (
@@ -1238,7 +1246,7 @@ def _end_fenced(con, ws, item: str) -> bool:
     """Whether an end of a relationship is kept out of the index."""
     if item.startswith("src-"):
         row = con.execute("select fences from sources where id = ?", (item.split("#")[0],)).fetchone()
-        return bool(row) and ws.profile.keeps_out(json.loads(row[0]), "index")
+        return bool(row) and ws.profile.stored.keeps_out(json.loads(row[0]), "index")
     if item.startswith("rec-") or ("/" in item and not item.startswith(("label:", "drf-"))):
         row = con.execute("select fenced from rows where id = ?", (item,)).fetchone()
         return bool(row and row[0])
@@ -1356,7 +1364,7 @@ def _refresh_derived_fences(con, ws, state) -> None:
         if rec is None:
             continue
         fences = R.fences_of(ws, rec, metas)
-        now_fenced = 1 if ws.profile.keeps_out(fences, "index") else 0
+        now_fenced = 1 if ws.profile.stored.keeps_out(fences, "index") else 0
         if now_fenced != was_fenced:
             _save_record(con, ws, rec, state, metas=metas)
         elif not retired and not now_fenced:

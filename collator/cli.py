@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import sqlite3
 import sys
 from collections import Counter
 
@@ -28,6 +29,7 @@ from . import VERSION, CollatorError, product_name
 from . import index as I
 from . import locators as L
 from . import profile as P
+from . import program
 from . import sources as S
 from . import textfmt
 from . import workspace as W
@@ -458,11 +460,16 @@ def cmd_status(a) -> int:
     fallbacks = _ocr_fallbacks(metas)
     visual = types["image"] + types["video"]
     captures = taken_back = waiting = 0
+    prepared = None
     if visual:
         from . import media, photo_areas
 
         captures, taken_back = media.registrations(ws)
         waiting = sum(photo_areas.waiting(ws)[0].values())
+        if captures:
+            from . import photo_auto
+
+            prepared = photo_auto.line(ws)
     from .out import emit
 
     if emit(a, {"workspace": ws.name, "profile": ws.profile.name, "folder": str(ws.root), "sources": len(metas),
@@ -471,7 +478,8 @@ def cmd_status(a) -> int:
                 "unfenced": ws.profile.unfenced, **({"closed_fences": ws.profile.closed} if ws.profile.unfenced else {}),
                 "needs_fingerprint": len(needs), **fallbacks,
                 **({"visual": {"sources": visual, "registered": captures, "taken_back": taken_back,
-                               **({"areas_waiting": waiting} if waiting else {})}} if captures or taken_back else {}),
+                               **({"areas_waiting": waiting} if waiting else {}),
+                               **({"preparing": {key: prepared[key] for key in ("running", "waiting", "frames", "lapses", "clips", "addons", "unread") if key in prepared}} if prepared else {})}} if captures or taken_back else {}),
                 "not_fully_read": [{"id": m["id"], "status": m["coverage"]["status"], "name": m["original_name"],
                                     "notes": m["coverage"].get("notes", [])} for m in listed],
                 **({"not_fully_read_fenced": withheld} if withheld else {})}):
@@ -488,6 +496,8 @@ def cmd_status(a) -> int:
               + (f" Taken back: {taken_back}." if taken_back else ""))
     if waiting:
         print(f"Waiting for a person to choose their areas: {_plural(waiting, 'photo')}. {PROG} page, then Photos.")
+    if prepared:
+        print(prepared["say"] + (f". To prepare them: {PROG} media auto" if not prepared["running"] else ""))
     if needs:
         print(f"Needs a fingerprint: {len(needs)}. Run {PROG} reread --outdated.")
     ocr = [m for m in metas if m["coverage"].get("method") in ("ocr", "mixed")]
@@ -960,6 +970,7 @@ def cmd_meaning(a) -> int:
     return 0
 
 
+@program.running()  # a service's own command may name cli.main
 def cmd_page(a) -> int:
     from .rules import assistant_mode
 
@@ -1261,6 +1272,8 @@ def build_parser(words=()) -> argparse.ArgumentParser:
     from .cli_relations import add_parsers as add_relation_parsers
     from .cli_tables import add_parsers as add_table_parsers
     from .cli_time import add_parsers as add_time_parsers
+    from .cli_viewers import add_parsers as add_viewer_parsers
+    from .cli_results import add_parsers as add_results_parsers
 
     add_parsers(sub, common, _workspace)
     add_data_source_parsers(sub, common, _workspace)
@@ -1273,6 +1286,8 @@ def build_parser(words=()) -> argparse.ArgumentParser:
     add_format_parsers(sub, common, _workspace)
     add_originals_inventory_parsers(sub, common, _workspace)
     add_lead_parsers(sub, common, _workspace)
+    add_viewer_parsers(sub, common, _workspace)
+    add_results_parsers(sub, common, _workspace)
     add_hub_parsers(sub, common, _workspace)
     add_time_parsers(sub, common, _workspace)
     add_derived_parsers(sub, common, _workspace)
@@ -1289,6 +1304,15 @@ def build_parser(words=()) -> argparse.ArgumentParser:
 def _say_problems(addons):
     for problem in addons.problems():
         print(f"note: {problem}", file=sys.stderr)
+
+
+def _cache_unwritable(args):
+    """That the cache folder of the workspace a command works in cannot be written, or None."""
+    try:
+        root = getattr(args, "workspace", None) or W.find_workspace()
+        return W.cache_unwritable(W.open_workspace(root)) if root else None
+    except (CollatorError, OSError):
+        return None
 
 
 def main(argv=None) -> int:
@@ -1324,7 +1348,13 @@ def main(argv=None) -> int:
         return code
     except CollatorError as e:
         print(f"error: {e}", file=sys.stderr)
-        return 2
+        return 1 if isinstance(e, W.CacheUnwritable) else 2
+    except (OSError, sqlite3.OperationalError):
+        problem = _cache_unwritable(args)
+        if problem is None:
+            raise
+        print(f"error: {problem}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("stopped.", file=sys.stderr)
         return 130

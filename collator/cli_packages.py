@@ -138,11 +138,14 @@ def run(ws, a):
 
         print(json.dumps(schema(), ensure_ascii=False, indent=2))
     elif action in ("list", "available"):
-        active = [manifest for manifest, _ in packages.offered().values()] if action == "available" else packages.installed(ws)
-        if not emit(a, {"packages": active}):
+        unread = {}
+        active = [manifest for manifest, _ in packages.offered(unread=unread).values()] if action == "available" else packages.installed(ws)
+        if not emit(a, {"packages": active, **({"unread": unread} if unread else {})}):
             for manifest in active:
                 _describe(manifest)
-            if not active:
+            for name, reason in sorted(unread.items()):
+                print(f"{name} is left out: this Collator cannot read it. {reason}")
+            if not active and not unread:
                 print("No packages installed in this workspace.")
     elif action in ("check", "describe"):
         manifest = packages.check(a.path) if action == "check" else packages.get(ws, a.name)
@@ -150,7 +153,10 @@ def run(ws, a):
             _describe(manifest)
     elif action in ("install", "remove"):
         if action == "install":
-            named = packages.offered().get(a.path) if not Path(a.path).expanduser().exists() else None
+            unread = {}
+            named = packages.offered(unread=unread).get(a.path) if not Path(a.path).expanduser().exists() else None
+            if named is None and a.path in unread:
+                raise CollatorError(f"This Collator cannot read the package {a.path}. {unread[a.path]}")
             manifest = packages.install(ws, named[1] if named else a.path, a.why)
         else:
             manifest = packages.remove(ws, a.name, a.why)

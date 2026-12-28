@@ -8,7 +8,7 @@ collator addon list                       # what each provides, and what is wron
 collator addon remove growth-rings        # its folder, and everything recorded, stay as they are
 ```
 
-An add-on's code runs as you and can read everything Collator can, so add only one you trust. Collator never looks for add-ons or downloads them, and an AI assistant cannot add or remove one. Its code is loaded only when one of its commands is typed, photos are taken in with a package that asks for what it provides, or something it declares, such as a kind of relationship, is checked. One that cannot be used is reported and stops nothing else.
+An add-on's code runs as you and can read everything Collator can, so add only one you trust. Collator never looks for add-ons or downloads them, and an AI assistant cannot add or remove one. Its code is loaded only when one of its commands is typed, photos are taken in with a package that asks for what it provides, something it declares, such as a kind of relationship, is checked, or, where it declares work of its own (`prepares`), Collator prepares photos or says what is still to be prepared. One that cannot be used is reported and stops nothing else.
 
 ## Published add-ons
 
@@ -39,6 +39,37 @@ Collator tells three ways of taking a photo apart (`media add --modality`): `pho
 
 A package asks for a measurement by naming it under `extensions`. With an add-on that provides it, `media add` measures the photos as they are taken in, and `--no-measure` leaves that for later. Without one, the photos are registered all the same, and `media add` says what is missing. What an add-on recorded stays in the workspace's log after it is removed, and Collator keeps it with the photo. A photo taken in under one of its names is then of a kind no one here explains: `media analyze` leaves it out, and says so, where the package sorts every view and has no place for a thin section.
 
+## Work done by itself
+
+After photos come in, Collator prepares what its photo tabs show in the background ([Prepared by itself](MEDIA.md#prepared-by-itself)). An add-on that works something out from the same photos can have a step there. It declares `prepares` and gives two functions:
+
+- `unprepared(ws)` returns a list of names, one for each piece of work that waits, and an empty list where nothing does. Collator asks this whenever it says what is still to be prepared, so it should be quick. Name the work by what it is made from, so that it has a new name when that changes: a piece that was tried and still waits under the same name is left to the next run.
+- `prepare(ws, progress)` does that work and returns a dict of whole numbers, by names in lowercase letters and underscores, and `errors`, a list. The numbers and the count of errors are shown with the other steps. Call `progress(done, of)` now and then, at least at each piece: it shows how far the step is, and returns true once the step should stop and give way to photos that came in meanwhile. Keep each piece as it is made, since a run can be stopped at any moment.
+
+```python
+def unprepared(ws):
+    return [name for name in wanted(ws) if not chart(ws, name).exists()]
+
+def prepare(ws, progress):
+    out = {"charted": 0, "errors": []}
+    with ws.alone("ring-charts"):
+        names = unprepared(ws)
+        for n, name in enumerate(names):
+            if progress(n, len(names)):
+                break
+            draw(ws, name)
+            out["charted"] += 1
+    return out
+```
+
+**When it runs.** Once the sites, their pictures, and the time-lapses are made, before a local model is asked about any photo, and again after that where its answers moved something. `prepare` is called only while `unprepared` names something the run has not tried. A run lost to a restart is started again when the page is opened and something waits. `COLLATOR_AUTO=0` and `media add --no-auto` leave the step out with the rest.
+
+**What goes wrong in it** stops neither the run nor another add-on. An error, an answer of another kind, or code that does not load is shown with the step by `collator media auto --status`, and the next run tries again.
+
+**Its lock.** Collator holds none of the locks its page works under while `prepare` runs, so a long step keeps nobody waiting. `prepare` takes its own, `with ws.alone(NAME)`, as the add-on's commands for the same work do, and names it as `lock` in the manifest (its ID is taken where none is named). The run waits up to 5 minutes for whoever holds that lock, then goes on without the step, which waits for the next run. Take none of Collator's own.
+
+**What it may see.** A run is a person's or an AI assistant's, and so is each question of what waits. Every reading function of Collator already leaves out, for an assistant, what is fenced from AI. An add-on that opens a source itself asks `media._hidden(ws, meta)` first. What a registration sets apart shows no surface of the subject ([Media](MEDIA.md#what-shows-no-surface-of-the-subject)): Collator does not know what an add-on's names stand for, so `unprepared` leaves those captures out itself, by `media.is_apart(capture)`. What it keeps goes in `addons.cache_folder(ws, ID)`, which is a folder for each of the two views, so that nothing made for the person is found by an assistant. Collator asks again what waits when a file directly in that folder changes, and when one is added to, taken from, or replaced in a folder below it (three deep, and the first 200 folders). A file down there that is written over where it is goes unnoticed. So keep what `unprepared` goes by, a SQLite store above all, directly in the folder, and write each other piece whole beside its place and rename it into place. Keep nothing it makes elsewhere, unless its name is a digest of all it was made from and it is looked up only for a photo the reader may see. The step writes nothing in the workspace and nothing in the change log: what it makes can always be made again. An assistant is told no numbers of a person's run, and an error's own words only of its own.
+
 ## Relationships, leads, and dates
 
 A package says what a row holds. Where a field also has rules about how two rows go together, its add-on declares the kind of relationship (`relationships`), checks each one, and can propose some as leads (`leads`). Collator treats them as its own: each is logged with who and why, only the person makes one for good, and `collator leads` samples, judges, and measures them. An add-on can also know more of the dates in its package's dataset than the package can declare (`datasets`).
@@ -67,7 +98,8 @@ The folder holds `addon.json`, a Python package, and, if it has any, a `packages
     "description": "A tree and the stump it grew again from, in one plot."
   }},
   "leads": {"regrowth": {"relationship": "regrown_from", "question": "Did this tree grow again from that stump?"}},
-  "datasets": {"plots": ["trees"]}
+  "datasets": {"plots": ["trees"]},
+  "prepares": {"doing": "charting the rings of photos", "lock": "ring-charts"}
 }
 ```
 
@@ -82,9 +114,10 @@ The folder holds `addon.json`, a Python package, and, if it has any, a `packages
 | `relationships` | The kinds of relationship it checks: the name from the other end, what each end is, and the package datasets whose rows its ends are, so that a fence on one of those tables holds for the relationship |
 | `leads` | The kinds of lead it finds, each with the relationship it proposes and the question a person answers |
 | `datasets` | The package datasets whose dates it reads |
+| `prepares` | That it has work for the run after an intake: `doing`, what that is in a few words, and `lock`, the name it works under. Both can be left out |
 | `addons` | The add-ons it builds on, each with the earliest version. Add those first |
 
-`hooks.py` in the Python package holds the code Collator calls. Give a rule for everything the manifest declares under `relationships`, `leads`, and `datasets`: without it, Collator refuses that work rather than do it unchecked. Every other function is optional, and `collator/addons.py` says when each is called and with what, and holds the classes to start from (`LinkRule`, `LeadRule`, `DatasetRule`). `tests/addons/growth-rings` is a small one to start from.
+`hooks.py` in the Python package holds the code Collator calls. Give a rule for everything the manifest declares under `relationships`, `leads`, and `datasets`: without it, Collator refuses that work rather than do it unchecked. `prepares` needs both its functions. Every other function is optional, and `collator/addons.py` says when each is called and with what, and holds the classes to start from (`LinkRule`, `LeadRule`, `DatasetRule`). `tests/addons/growth-rings` is a small one to start from.
 
 Two add-ons that give the same command, measurement, relationship, or name are not used together, and a command Collator has of its own stays Collator's.
 

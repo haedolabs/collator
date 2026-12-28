@@ -1,10 +1,10 @@
-from collator import media, package_reports, packages, relations, sources, store
+from collator import addons, media, package_reports, packages, relations, sources, store
 from collator.addons import DatasetRule, LeadRule, LinkRule
 from collator.cli_media import finish
 from collator.leads import LeadError
 from collator.out import emit
 
-ASKED = []
+ASKED, CHARTED = [], []
 
 
 def report(ws, subject=None):
@@ -68,6 +68,34 @@ def after_intake(ws, out, subject, options, measuring):
 def show_intake(out):
     if "rings" in out:
         print(f"Rings counted in {out['rings']['counted']} photo(s).")
+
+
+def _chart(ws, sid):
+    return addons.cache_folder(ws, "growth-rings") / f"{sid}.txt"
+
+
+def unprepared(ws):
+    """The photos whose rings have no chart yet, one of dots."""
+    return [sid for sid, item in media._state(ws).items() if (item["capture"]["package"] or {}).get("id") == "cores"
+            and not media.is_apart(item["capture"]) and not media._hidden(ws, sources.load_meta(ws, sid)) and not _chart(ws, sid).exists()]
+
+
+def prepare(ws, progress):
+    out = {"charted": 0, "errors": []}
+    with ws.alone("ring-charts"):
+        names = unprepared(ws)
+        CHARTED.append(names)
+        for n, sid in enumerate(names):
+            if progress(n, len(names)):
+                break
+            rings = media._state(ws)[sid]["capture"]["width"] // 10
+            if rings < 2:
+                out["errors"].append({"source_id": sid, "reason": "Too small to hold a ring."})
+                continue
+            _chart(ws, sid).parent.mkdir(parents=True, exist_ok=True)
+            _chart(ws, sid).write_text("." * rings)
+            out["charted"] += 1
+    return out
 
 
 def _trees(ws):

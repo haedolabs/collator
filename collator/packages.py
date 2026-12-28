@@ -59,10 +59,10 @@ def attribute_values(spec):
 
 
 def _validate_visual(data):
-    if (not isinstance(data, dict) or set(data) - {"instructions", "attributes", "describe", "areas", "match", "text", "map"}
+    if (not isinstance(data, dict) or set(data) - {"instructions", "attributes", "describe", "areas", "match", "text", "set_apart", "map"}
             or not _text(data.get("instructions"), 8192)):
         raise CollatorError("A visual capability needs labeling instructions of 1 to 8192 characters, and optional attributes, "
-                            "describe, areas, match, text, and map.")
+                            "describe, areas, match, text, set_apart, and map.")
     describe = data.get("describe", {})
     if not isinstance(describe, dict) or len(describe) > 16 or not all(
             isinstance(key, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) and key != "observations" and _text(value, 300)
@@ -74,6 +74,9 @@ def _validate_visual(data):
                             "background, and what stands out.")
     if data.get("text", "read") not in sources.TEXT_CHOICES:
         raise CollatorError("A visual capability's text is read (OCR runs on its pictures at intake) or skip (they are kept to look at).")
+    if type(data.get("set_apart", False)) is not bool:
+        raise CollatorError("A visual capability's set_apart is true (its captures show no surface of the subject, so nothing places "
+                            "them or lines them up) or false.")
     attributes = data.get("attributes", {})
     if not isinstance(attributes, dict) or len(attributes) > 32:
         raise CollatorError("Package attributes must be an object of up to 32 names and descriptions.")
@@ -182,14 +185,21 @@ def bundled(root=ROOT):
     return [check(path) for path in sorted((root / "packages").glob("*/package.json"))]
 
 
-def offered(root=ROOT) -> dict:
-    """The plugins a workspace can install by ID, each with its manifest's path: that engine's, and its add-ons'."""
+def offered(root=ROOT, unread=None) -> dict:
+    """The plugins a workspace can install by ID, each with its manifest's path: that engine's, and its add-ons'. One this
+    Collator cannot read, as one made for a later version may be, is left out: `unread`, a dict, is given its reason by
+    the name of its folder."""
     from . import addons
 
     out = {}
     for folder in (root, *(addon.folder for addon in addons.usable_by(root))):
         for path in sorted((folder / "packages").glob("*/package.json")):
-            manifest = check(path)
+            try:
+                manifest = check(path)
+            except CollatorError as e:
+                if unread is not None:
+                    unread.setdefault(path.parent.name, str(e))
+                continue
             out.setdefault(manifest["id"], (manifest, path))
     return out
 

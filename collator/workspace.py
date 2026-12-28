@@ -37,6 +37,24 @@ class WorkspaceError(CollatorError):
     pass
 
 
+class WorkspaceBusy(WorkspaceError):
+    """Another command holds the lock, so waiting helps. A lock that cannot be opened at all is a plain WorkspaceError."""
+
+
+class CacheUnwritable(WorkspaceError):
+    """Nothing that is worked out can be kept, since the cache folder cannot be written."""
+
+
+def cache_unwritable(ws):
+    """The error to raise where the cache folder, or the store in it, cannot be written, or None."""
+    folder = ws.cache_dir
+    held = next(path for path in (folder, *folder.parents) if os.path.lexists(path))  # it may not be made yet, or be a link that leads nowhere
+    files = [folder, *folder.glob("index.sqlite*")] if held == folder else [held]
+    if held.is_dir() and all(os.access(path, os.W_OK | (os.X_OK if path.is_dir() else 0)) for path in files):
+        return None
+    return CacheUnwritable(f"Cannot write in the cache folder {folder}, where Collator keeps what it works out from the workspace.")
+
+
 def _validate_workspace_id(ws_id) -> str:
     if not isinstance(ws_id, str) or not WORKSPACE_ID_RE.match(ws_id):
         raise WorkspaceError("This workspace's id is invalid; expected a plain identifier with no path separators.")
@@ -138,10 +156,10 @@ class Workspace:
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise WorkspaceError("Another command is writing to this workspace. Try again when it finishes.")
+                raise WorkspaceBusy("Another command is writing to this workspace. Try again when it finishes.")
             yield
         finally:
-            os.close(fd)
+            _let_go(fd)
 
     @contextlib.contextmanager
     def writing(self, wait: float = 0.0):
@@ -152,7 +170,10 @@ class Workspace:
     @contextlib.contextmanager
     def alone(self, job: str):
         """One run of a long job at a time. It writes in short turns, so other commands can write while it works."""
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WorkspaceError(f"Cannot make the cache folder {self.cache_dir}: {exc}") from None
         with _held(self.cache_dir / f"{job}.lock", f"Another {job} run is working in this workspace. Let it finish, or stop it first."):
             yield
 
@@ -178,9 +199,20 @@ def _held(lock_path: Path, refusal: str, wait: float = 0.0):
                 break
             except BlockingIOError:
                 if time.monotonic() >= until:
-                    raise WorkspaceError(refusal) from None
+                    raise WorkspaceBusy(refusal) from None
                 time.sleep(0.05)
         yield
+    finally:
+        _let_go(fd)
+
+
+def _let_go(fd):
+    """Unlock, then close. A program that another thread is starting holds a copy of the open file for an instant, and
+    a close alone would leave the lock with it."""
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 

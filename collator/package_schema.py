@@ -59,6 +59,6 @@ def validate(value, rule=None, path="package"):
                 validate(name, rule["propertyNames"], f"{path} key {name!r}")
             spec = rule.get("properties", {}).get(name, rule.get("additionalProperties", True))
             if spec is False:
-                raise CollatorError(f"{path}: unknown field or capability {name!r}.")
+                raise CollatorError(f"{path}: unknown field or capability {name!r}. A later Collator may know it.")
             if spec is not True:
                 validate(child, spec, f"{path}.{name}")

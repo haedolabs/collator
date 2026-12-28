@@ -24,7 +24,8 @@ DATASET_VERSION = 2
 WHOLE = [0.0, 0.0, 1.0, 1.0]  # the area that is a whole view: [left, top, width, height] in fractions of it
 WAIT = 600  # seconds a long run waits to write what it read, while another command writes
 NAMES = "media:names:"  # the log's address for the names a person gave the labels of one field
-DETAIL_NAMES = {"subject_type": "subject type", "captured_at": "capture date", "of_detail": "detail ID", "modality": "acquisition modality"}
+DETAIL_NAMES = {"subject_type": "subject type", "captured_at": "capture date", "of_detail": "detail ID", "modality": "acquisition modality",
+                "set_apart": "place among what is set apart"}
 # The first media log format put these optional fields directly on every observation.
 V1_ATTRIBUTES = ("side", "color", "shape", "border", "surface", "quality")
 
@@ -332,7 +333,7 @@ def _camera_capture(ws, meta, subject, package):
 
 
 def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, fences=(), why=None, detail_id=None,
-        text=None, *, modality=None, measure=True, options=None):
+        text=None, *, modality=None, measure=True, options=None, set_apart=None):
     """Register captures of one subject. `detail_id` says the whole capture is of one detail of that subject
     (a photo of material from one spot, for instance): it is listed and exported with that detail.
 
@@ -340,8 +341,13 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
     Left unsaid, the package decides, and without a package they are read. Asking to read also reads the
     batch's pictures that were kept to look at before.
 
-    What is already registered keeps its subject type, capture date, detail, modality, and package unless `why` says
-    why they change; `changed` counts those that did. A file whose registration to this subject was taken back
+    `set_apart` says the captures show no surface of the subject, as footage of an event does not: they stay to be
+    looked at, and nothing compares them by their look, lines them up in sites, or asks a model where they were taken.
+    Left unsaid, what was said of the whole subject decides for what is registered now (`set_apart`), and then the
+    package. `clips` counts those that are not set apart.
+
+    What is already registered keeps its subject type, capture date, detail, modality, package, and whether it is set
+    apart, unless `why` says why they change; `changed` counts those that did. A file whose registration to this subject was taken back
     (`unregister`) is left out and counted (`taken_back`), so running an intake again does not undo that. A file or
     folder that cannot be read is among the `errors`, and the rest is registered. For an assistant, captures fenced
     from it are registered and counted, never listed; its package's measurements of them wait for the person
@@ -356,11 +362,14 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
     subject_type = _identifier(subject_type, "subject type") if subject_type else None
     of_detail = _identifier(detail_id, "detail ID") if detail_id else None
     override = _capture_time(captured_at) if captured_at is not None else None
+    if set_apart is not None and type(set_apart) is not bool:
+        raise CollatorError("Say whether the batch is set apart: true or false.")
     if text is not None and text not in sources.TEXT_CHOICES:
         raise CollatorError("Say whether the batch's pictures are read for text: --text read or --text skip.")
     ws = open_workspace(ws.root)
     manifest = packages.get(ws, package) if package is not None else None
     declared = packages.visual(manifest).get("text") if manifest else None
+    apart = bool(manifest and packages.visual(manifest).get("set_apart"))
     binding = packages.reference(manifest)
     fences = packages.intake_fences(ws, manifest, fences)
     chosen = "asked for this batch" if text else f"the {binding['id']} package, version {binding['version']}" if declared else None
@@ -371,7 +380,7 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
         if kept:
             sources.reread(ws, kept, read_text=True)
     unique = {m["id"]: m for m in result.added + result.already}
-    out = {"registered": 0, "changed": 0, "taken_back": 0, "captures": [], "skipped": len(result.skipped),
+    out = {"registered": 0, "clips": 0, "set_apart": 0, "changed": 0, "taken_back": 0, "captures": [], "skipped": len(result.skipped),
            "unreadable": len(result.unreadable), "multiple_pictures": 0, "fenced_from_assistant": 0,
            "errors": [{**({"path": path} if path else {}), "reason": f"could not be read ({reason})"} for path, reason in result.unreadable],
            "text_skipped": sum(1 for m in result.added + result.resumed if sources.skipped(sources.load_meta(ws, m["id"])))}
@@ -379,6 +388,7 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
         out["skipped_kinds"] = dict(Counter(
             (Path(path).suffix.lower() or "no extension") if why_not == sources.OTHER_TYPE else why_not
             for path, why_not in result.skipped).most_common())
+    whole = None  # whether the whole subject is set apart, once a capture new to it asks
     closed_photos = []  # the packages of the photos registered here and fenced from this assistant
     for sid in unique:
         meta = sources.load_meta(ws, sid)
@@ -410,6 +420,17 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
                              if previous and previous.get(field) not in (None, value)]
                 if repackaged and previous["package"]:
                     corrected.append("package")
+                if not previous and whole is None:
+                    whole = any(there["capture"].get("set_apart") == WHOLE_SUBJECT for there in _state(ws).values()
+                                if there["capture"]["subject"] == subject)
+                unsaid = (WHOLE_SUBJECT if whole and not previous else apart) if (repackaged or not previous) and "set_apart" not in capture else False
+                wanted = unsaid if set_apart is None else set_apart
+                if bool(wanted) != is_apart(capture) and (set_apart is not None or wanted) or \
+                        set_apart is False and "set_apart" not in capture and not (previous and _answered(item)):
+                    if previous and bool(wanted) != is_apart(capture):
+                        _may_set_apart(item)
+                        corrected.append(DETAIL_NAMES["set_apart"])
+                    capture["set_apart"] = wanted
                 if corrected and not why:
                     raise _Refused(f"Give a reason to correct the registered {' and '.join(corrected)}.")
                 capture.update(said)
@@ -418,6 +439,8 @@ def add(ws, paths, subject, subject_type=None, captured_at=None, package=None, f
                 if capture != previous:
                     _append(ws, sid, "capture", capture, why or "visual capture registered at intake")
                 out["registered"] += 1
+                out["clips"] += capture["media_type"] == "video" and not is_apart(capture)
+                out["set_apart"] += is_apart(capture)
                 out["changed"] += bool(corrected)
                 out["multiple_pictures"] += "pictures" in capture
                 if _hidden(ws, meta):
@@ -548,8 +571,78 @@ def unregister(ws, items, subject, why, *, undo=False):
         if not entries and not out["errors"]:
             raise CollatorError(f"No registration of these to {subject} was taken back." if undo else
                                 f"None of these is registered to {subject}.")
-        records._append_batch(ws, entries)
         out["restored" if undo else "taken_back"] = len(entries)
+        said = {item["capture"].get("set_apart") for item in state.values() if item.get("capture", {}).get("subject") == subject}
+        if undo and said and WHOLE_SUBJECT not in said:  # the word on the whole subject is over, and does not come back with one
+            entries += [_entry(ws, sid, "capture", {**back, "set_apart": True}, why) for sid in [e["record"][6:] for e in entries]
+                        if (back := state[sid]["taken_back"][subject]["capture"]).get("set_apart") == WHOLE_SUBJECT]
+        records._append_batch(ws, entries)
+    return out
+
+
+WHOLE_SUBJECT = "subject"  # what a capture's `set_apart` says where it was said of every capture of its subject
+
+
+def is_apart(capture) -> bool:
+    """Whether the registration says that a capture shows no surface of its subject."""
+    return bool(capture.get("set_apart"))
+
+
+def _answered(item) -> bool:
+    """Whether an assistant asks, and a person answered something of the capture."""
+    return assistant_mode() and bool("chosen" in item or any(item.get("elsewhere", {}).values()) or item.get("pairs") or "site" in item.get("kept", {})
+                                     or any(row["review"] for row in _rows(item)))
+
+
+def _may_set_apart(item):
+    """An assistant does not take what a person answered of a capture out of the places it is shown in, or put it back."""
+    if _answered(item):
+        raise _Refused("Only the person can set it apart or put it back: run it in your own terminal.")
+
+
+def set_apart(ws, items, subject, why, *, undo=False):
+    """Say that captures registered to a subject show no surface of it, as `add` can when they are registered; with
+    `undo`, that they do. `items` are files, folders, or source IDs as `unregister` takes them. With none it is said of the
+    whole subject: of every capture it has, and of those registered to it later for as long as one that it was said of
+    is still registered; `later` tells whether the next one will be set apart. All of it is one batch in the log. An
+    assistant changes none that a person answered of, and is told of fenced ones only how many."""
+    subject, why = _identifier(subject, "subject ID"), records._why(why)
+    ids, strangers, errors = _named(ws, items) if items else ([], 0, [])
+    out = {"changed": 0, "already": 0, "not_registered": strangers, "captures": [], "fenced_from_assistant": 0, "errors": errors}
+    with ws.writing():
+        ws = open_workspace(ws.root)
+        state, entries = _state(ws), []
+        for sid in ids or ([] if items else [sid for sid, item in state.items() if item["capture"]["subject"] == subject]):
+            item = state.get(sid)
+            if not item or item["capture"]["subject"] != subject:
+                out["not_registered"] += 1
+                continue
+            now, wanted = item["capture"].get("set_apart", False), not undo and (True if items else WHOLE_SUBJECT)
+            changes = bool(now) == undo
+            if not changes and (items or now == wanted or _answered(item)):
+                out["already"] += 1
+                continue
+            hidden = _hidden(ws, sources.load_meta(ws, sid))
+            try:
+                if changes:
+                    _may_set_apart(item)
+            except _Refused as e:
+                out["errors"].append({"reason": "A fenced capture was left as it was. " + e.plain} if hidden
+                                     else {"source_id": sid, "reason": str(e)})
+                continue
+            capture = {**item["capture"], "set_apart": wanted}
+            entries.append(_entry(ws, sid, "capture", capture, why))
+            if hidden:
+                out["fenced_from_assistant"] += 1
+            else:
+                out["captures"].append(capture)
+        if not entries and not out["already"] and not out["errors"]:
+            raise CollatorError(f"None of these is registered to {subject}." if items else f"Nothing is registered to {subject}.")
+        records._append_batch(ws, entries)
+        out["changed"] = len(entries)
+        if not items:
+            said = {**{sid: item["capture"] for sid, item in state.items()}, **{e["record"][6:]: e["data"] for e in entries}}
+            out["later"] = any(c["subject"] == subject and c.get("set_apart") == WHOLE_SUBJECT for c in said.values())
     return out
 
 
@@ -1194,9 +1287,10 @@ def place(ws, loc, as_of=None):
             "observations": [{**fields, **called(row, given)} for row in rows]}
 
 
-def history(ws, loc, as_of=None):
-    """Capture changes, analysis of this frame, and decisions about the indicated observation(s)."""
-    changes = []
+def history(ws, loc, as_of=None, keep=None):
+    """Capture changes, analysis of this frame, and decisions about the indicated observation(s). `keep` gives those of
+    the log's entries that the reader may be shown."""
+    entries = []
     for entry in store.history_entries(ws, "media:" + loc.source_id):
         if as_of and entry["at"] > as_of:
             continue
@@ -1207,9 +1301,9 @@ def history(ws, loc, as_of=None):
             target = parse(data["id"])
             if target.block() != loc.block() or (loc.observation and target != loc):
                 continue
-        changes.append({"at": entry["at"], "by": entry["by"], "op": data.get("status") or entry["action"],
-                        "why": entry["why"]})
-    return changes
+        entries.append(entry)
+    return [{"at": entry["at"], "by": entry["by"], "op": entry["data"].get("status") or entry["action"], "why": entry["why"]}
+            for entry in (keep(entries) if keep else entries)]
 
 
 def matches(ws, item_id, scope="same-subject", limit=10, include_drafts=False, for_export=False, **options):

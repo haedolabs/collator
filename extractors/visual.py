@@ -371,3 +371,107 @@ def distance(a, b) -> float:
 
 
 VECTOR = struct.Struct("<2048f")  # the size of a revision 1 feature print, as earlier versions kept it
+
+
+# ---------------------------------------------------------------- marks, fits, and fitted pictures
+
+MARKS = "marks-1"  # the kind of marks a file holds: two files are compared only when both are of this kind
+MARK_SIDE = 1400   # the longer side of the picture marks are looked for in
+MARK_LIMIT = 1200  # the most places described in one view
+FIT_RATIO = 0.88   # a pair of marks counts when its looks are this much closer than the next best place's
+FIT_REACH = 0.02   # how near its counterpart a mark must land, in heights of the closer view
+
+NEAR_AWAY = 0.2    # how far from where a guess puts it a mark's counterpart is looked for, in sides of the part
+NEAR_REACH = 0.03  # and how near the fit must put it, in the same
+NEAR_ROOM = 0.1    # marks this far outside the part count as well
+NEAR_RATIO = 0.92  # FIT_RATIO, where fewer places compete
+
+
+def _job(mode, job, timeout=None):
+    fd, name = tempfile.mkstemp(prefix=f"collator-{mode}-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(job, f)
+        return _run(mode, name, timeout=timeout)
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+
+
+def marks(items, side=MARK_SIDE, limit=MARK_LIMIT) -> list:
+    """Find the marks of each picture and write them to its file. `items` are (picture, file to write, whether to look
+    only where it shows a person, when it shows one); the reply holds, in the same order, {"marks", "width", "height",
+    "sharp", "subject"} or {"error"}. `subject` is how much of the picture was looked at for its person, or -1 for all."""
+    return _job("marks", {"side": side, "limit": limit, "images": [{"path": str(path), "out": str(out), "subject": bool(subject)}
+                                                                   for path, out, subject in items]},
+                timeout=60 + 20 * len(items))["images"]
+
+
+def fits(files, pairs, mirror=True, ratio=FIT_RATIO, reach=FIT_REACH, enough=-6.0, glass=None) -> list:
+    """How the first view of each pair lies over the second, from their files of marks. `pairs` are places in `files`.
+    `glass` says of each file whether its view was taken through an instrument: between two of those, marks that stay in
+    place while the rest of the picture changes are what lies on its glass, and are left out."""
+    return _job("fits", {"files": [str(f) for f in files], "pairs": [list(p) for p in pairs], "mirror": mirror, "ratio": ratio,
+                         "reach": reach, "enough": enough, "glass": glass}, timeout=120 + len(pairs) // 5)["fits"]
+
+
+def fits_near(files, asked, away=NEAR_AWAY, reach=NEAR_REACH, room=NEAR_ROOM, ratio=NEAR_RATIO, glass=None, pictures=False) -> list:
+    """How the first view of each pair lies over the second near one part of it, given about how it does. Each of `asked`
+    is {"of": two places in `files`, "a", "b": the guess, "centre", "side": the part, in heights of the second view}.
+    `glass` is as for `fits`. Each reply says how many marks of the view that has fewer there were "seen" and, with
+    `pictures`, how alike "half" of the parts are that the two share under the guess, where enough of them show anything."""
+    return _job("near", {"files": [str(f) for f in files], "pairs": asked, "away": away, "reach": reach, "room": room, "ratio": ratio, "glass": glass, "pictures": pictures},
+                timeout=120 + len(asked) // 5)["fits"]
+
+
+def line_pass(path, moments, stills, back, duration_ms=None, keep=None) -> dict:
+    """Frames of one clip fitted to each other in one run, with no picture written. `moments` are frames' own times in
+    milliseconds, in order; `stills` are places among them that every frame is fitted to, and each is fitted as well to
+    those `back` places before it. The marks of the frames are left in the folder `keep`, where one is given, each in a
+    file named by the frame's place, as in "12.marks".
+
+        {"pairs": [{"of": [place of the frame, place of the other], "still": True, "fit": numbers as `fits` gives them}],
+         "missing": [places that could not be read], "sharp": [how sharp each frame is, as `marks` says it, or -1],
+         "aspect": the frames' width over their height}
+
+    The fit carries the first of a pair onto the second."""
+    return _job("pass", {"path": str(path), "moments": [int(ms) for ms in moments], "stills": [int(n) for n in stills], "back": [int(n) for n in back],
+                         "side": MARK_SIDE, "limit": MARK_LIMIT, "ratio": FIT_RATIO, "reach": FIT_REACH,
+                         "keep": str(keep) if keep else None},
+                timeout=180 + 2 * len(moments) + (duration_ms or 0) // 1000)
+
+
+def warp(path, corner, across, down, side, empty=128) -> bytes:
+    """A square JPEG of a window over a picture: its corner and its two sides, in fractions of the upright view."""
+    return base64.b64decode(_job("warp", {"path": str(path), "side": int(side), "corner": list(corner), "across": list(across),
+                                          "down": list(down), "empty": int(empty)})["jpeg"], validate=True)
+
+
+def scan(path, duration_ms=None) -> dict:
+    """Every frame of a clip, read once: {"frames": [row, ...], "duration_ms", "width", "height", "upright"}.
+
+    A row is [milliseconds, focus of the frame, focus of each ninth of it by rows]. One where a movement was measured
+    goes on with how the picture moved since the last such row: [x, y, grow, turn, agree], a shift in fractions of the
+    longer side, a change of scale, a turn in radians, and how well the two frames agree once that is undone (1 for the
+    same picture). All of it is in the frame as stored, `width` by `height`, which stands upright once it is turned
+    `upright` degrees clockwise. A long clip is allowed twice its own length."""
+    allowed = min(180 + 2 * (duration_ms or 0) // 1000, 4 * 3600)
+    return _run("scan", path, timeout=allowed)
+
+
+def frames(path, wanted, duration_ms=None) -> dict:
+    """The upright pictures of a clip at several moments, written at the clip's own size in one run of the helper.
+    `wanted` is {milliseconds: file}. Returns what kept a moment from a picture, by moment."""
+    fd, name = tempfile.mkstemp(prefix="collator-frames-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"path": str(path), "frames": [{"ms": int(ms), "to": str(to)} for ms, to in wanted.items()]}, f)
+        reply = _run("frames", name, timeout=min(180 + 5 * len(wanted) + (duration_ms or 0) // 1000, 4 * 3600))
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+    return {row["ms"]: row["error"] for row in reply["frames"] if "error" in row}

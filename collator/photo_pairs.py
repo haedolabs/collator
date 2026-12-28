@@ -53,6 +53,7 @@ def _yes(state, sid) -> list:
             if said["answer"] == "yes" and photo in state and state[photo]["capture"]["subject"] == item["capture"]["subject"]]
 
 
+@addons.settled()
 def suggest(ws, within=WITHIN, state=None, shown=None) -> dict:
     """The microscope images nobody has placed yet, in sittings, each with the photos it may go with, likeliest first.
 
@@ -64,7 +65,7 @@ def suggest(ws, within=WITHIN, state=None, shown=None) -> dict:
     state = every if shown is None else {sid: item for sid, item in every.items() if sid in shown}
     counts, timeline = Counter(), {}
     for sid, item in state.items():
-        kind = _kind(item)
+        kind = None if media.is_apart(item["capture"]) else _kind(item)
         if kind not in (PHOTO, CLOSE):
             counts["clips" if item["capture"]["media_type"] == "video" else "other"] += 1
             continue

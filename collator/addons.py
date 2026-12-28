@@ -9,7 +9,8 @@ Adding one lets its code run with everything Collator can read, so only the pers
 of Collator can also carry its own in its `addons` folder, such as one kept at a known version with the add-ons it was
 tested with; these come first. No other is found on its own. The manifests are read whenever Collator runs; an
 add-on's code is loaded only when one of its commands is typed, photos are taken in with a package that asks for what
-it provides, or something it declares (a kind of relationship, a dataset) is checked.
+it provides, something it declares (a kind of relationship, a dataset) is checked, or, where it declares work of its own
+(`prepares`), the run that prepares photos by itself does that work or asks what waits of it.
 
 The code is the Python package the manifest names, whose `hooks` module may hold:
 
@@ -20,12 +21,17 @@ The code is the Python package the manifest names, whose `hooks` module may hold
 - `after_intake(ws, out, subject, options, measuring)`: add to the result once the photos are registered. `measuring`
   says whether a package of theirs asks this add-on to measure them now.
 - `show_intake(out)`: print what `after_intake` added.
+- `unprepared(ws)`: the names of what waits to be prepared of the photos this reader is shown, as a list of strings.
+- `prepare(ws, progress)`: prepare that, in the run after an intake, and return whole numbers and `errors`, a list. Asked
+  for only while something waits. `progress(done, of)` says how far it is, and returns whether to stop and give way.
 - `link_rule(type)`: what checks a kind of relationship in `relationships` (`LinkRule`).
 - `lead_rule(kind)`: what finds and settles a kind of lead in `leads` (`LeadRule`).
 - `dataset_rule(package, dataset)`: what reads the dates of a dataset in `datasets` (`DatasetRule`).
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import fcntl
 import importlib
 import importlib.util
@@ -42,12 +48,16 @@ MANIFEST = "addon.json"
 CARRIED = "addons"  # the folder of add-ons that a copy of Collator can carry beside its own code
 FIELDS = {"schema_version": int, "id": str, "name": str, "version": str, "description": str, "collator": str, "module": str,
           "commands": dict, "media_commands": dict, "extensions": dict, "measure": str, "modalities": dict,
-          "addons": dict, "relationships": dict, "leads": dict, "datasets": dict}
+          "addons": dict, "relationships": dict, "leads": dict, "datasets": dict, "prepares": dict}
 REQUIRED = ("schema_version", "id", "name", "version", "collator", "module")
 # How a photo was taken, as far as the core tells them apart: at arm's length, through a microscope, or a thin section
 # of a thing under one. An add-on can give these its field's own names.
 PHOTO, MICROSCOPE, SECTION = "photo", "microscope", "section"
 KINDS = (PHOTO, MICROSCOPE, SECTION)
+# The locks of Collator's own long jobs (`Workspace.alone`), which no add-on works under.
+JOBS = ("analyze", "areas", "auto", "auto-assistant", "auto-person", "clips", "looks", "seen", "sites", "time-lapse")
+# What the run after an intake says of a step itself, which no add-on's numbers stand for.
+SAID = ("step", "seconds", "errors", "done", "of", "waiting", "skipped", "stopped", "gave_way")
 
 
 class LinkRule:
@@ -170,6 +180,11 @@ def _problem(data) -> str:
         return "it builds on itself."
     if not all(isinstance(names, list) and all(isinstance(n, str) for n in names) for names in data.get("datasets", {}).values()):
         return "datasets does not list the datasets of each package."
+    prepares = data.get("prepares", {})
+    if set(prepares) - {"doing", "lock"} or not all(isinstance(text, str) and text.strip() for text in prepares.values()):
+        return "prepares gives something other than what it is doing, in words, and its lock."
+    if "prepares" in data and (not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", (lock := prepares.get("lock", data["id"]))) or lock in JOBS):
+        return f"it prepares under the lock {lock!r}, which is Collator's own or no name of lowercase letters, digits, and hyphens."
     return _relationship_problem(data.get("relationships", {}), data.get("leads", {}))
 
 
@@ -214,6 +229,8 @@ def _folders() -> list:
 def listed() -> list:
     """Every add-on the person added, in order. One that cannot be used now says why (`problem`) and provides nothing,
     and so does a list that cannot be read: neither stops Collator's own commands."""
+    if (held := _SETTLED.get()) is not None:
+        return held["listed"]
     path = _list_path()
     kept = path, _stamp(path), ROOT, _stamp(ROOT / CARRIED)
     if _LISTED.get("kept") != kept:
@@ -230,6 +247,21 @@ def listed() -> list:
 
 
 _LISTED: dict = {}  # the add-ons last read, and what the list and their manifests were then
+_SETTLED = contextvars.ContextVar("settled", default=None)  # the add-ons as they were when the work under way began
+
+
+@contextlib.contextmanager
+def settled():
+    """The add-ons are looked up once for all that is done within, in this thread, and nothing is kept after it: work that
+    asks of thousands of photos what kind each is would otherwise look at every manifest for each of them."""
+    if _SETTLED.get() is not None:
+        yield
+        return
+    token = _SETTLED.set({"listed": listed()})
+    try:
+        yield
+    finally:
+        _SETTLED.reset(token)
 
 
 def _carried(root) -> list:
@@ -473,9 +505,14 @@ def built_on(name, installed) -> list:
 
 def modalities() -> dict:
     """Every name a photo's acquisition can be registered under, and the kind each is: photo, microscope, or section."""
+    held = _SETTLED.get()
+    if held is not None and "modalities" in held:
+        return held["modalities"]
     out = {kind: kind for kind in KINDS}
     for addon in usable():
         out.update(addon.get("modalities"))
+    if held is not None:
+        held["modalities"] = out
     return out
 
 
@@ -537,6 +574,63 @@ def show_intake(out):
         except CollatorError:
             continue
         _call(hooks, "show_intake", out)
+
+
+# --- what is prepared by itself --------------------------------------------------------------------
+
+
+def preparing() -> list:
+    """The add-ons whose manifest says that they have work for the run after an intake. None of their code is loaded."""
+    return [addon for addon in usable() if "prepares" in addon.manifest]
+
+
+def lock_of(addon) -> str:
+    """The job an add-on's `prepare` runs as (`Workspace.alone`), which it takes itself, as its own commands do."""
+    return addon.get("prepares").get("lock", addon.id)
+
+
+def doing(addon) -> str:
+    return addon.get("prepares").get("doing", f"preparing what the {addon.manifest['name']} add-on shows")
+
+
+def cache_folder(ws, addon_id, who=None) -> Path:
+    """Where an add-on keeps what it works out: a folder in the workspace's cache for each view, the person's and an
+    assistant's, so that nothing made from a photo that is fenced from an assistant is found by one. It may not be there yet."""
+    from .rules import assistant_mode
+
+    return ws.cache_dir / "addons" / addon_id / (who or ("assistant" if assistant_mode() else "person"))
+
+
+def _worked(addon, hook, *args):
+    """What a hook of the add-on's work gives. Whatever goes wrong in it is said as the add-on's problem, and ends nothing else."""
+    from .workspace import WorkspaceBusy
+
+    try:
+        work = getattr(load(addon), hook, None)
+        if work is None:
+            raise CollatorError(f"The {addon.id} add-on declares prepares, and has no {hook}.")
+        return work(*args)
+    except (CollatorError, WorkspaceBusy):
+        raise
+    except (Exception, SystemExit) as e:
+        raise CollatorError(f"The {addon.id} add-on failed: {type(e).__name__}: {e}") from e
+
+
+def unprepared(addon, ws) -> list:
+    """The names of what waits for an add-on's `prepare`, among what this reader is shown."""
+    names = _worked(addon, "unprepared", ws)
+    if not isinstance(names, (list, tuple, set)) or not all(isinstance(name, str) for name in names):
+        raise CollatorError(f"The {addon.id} add-on did not say what waits as a list of names.")
+    return sorted(set(names))
+
+
+def prepare(addon, ws, progress) -> dict:
+    """What an add-on's `prepare` did: its whole numbers, by plain names, and its `errors`."""
+    out = _worked(addon, "prepare", ws, progress)
+    if not isinstance(out, dict) or not isinstance(out.get("errors", []), (list, tuple)):
+        raise CollatorError(f"The {addon.id} add-on did not say what it prepared as numbers and a list of errors.")
+    return {**{key: n for key, n in out.items() if type(n) is int and isinstance(key, str) and re.fullmatch(r"[a-z][a-z_]{0,31}", key)
+               and key not in SAID}, "errors": list(out.get("errors", []))}
 
 
 # --- the `addon` command -------------------------------------------------------------------------

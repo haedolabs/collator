@@ -19,6 +19,9 @@ THUMB = 360
 LARGEST = 4096
 VIEW = re.compile(r"/views/(thumb|large|clip)-(src-[0-9a-f]{12})")
 _decoding = threading.BoundedSemaphore(6)
+# A clip is shown by its first frame that can be decoded: one cut from a longer recording can begin with frames that
+# depend on pictures before the cut.
+OPENING = (0, 100, 500, 2000, 10000)
 TYPES = {".mov": "video/mp4", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm"}
 
 
@@ -111,8 +114,15 @@ def detail(ws, sid, fenced=False) -> dict:
 
 def _decode(ws, sid, meta, capture, side) -> bytes:
     original = sources.verified_original(ws, meta)
+    moments = OPENING if capture["media_type"] == "video" else (None,)
     with _decoding:
-        view = media.visual.view(original, 0 if capture["media_type"] == "video" else None, side)
+        for at in moments:
+            try:
+                view = media.visual.view(original, at, side)
+                break
+            except CollatorError:
+                if at == moments[-1]:
+                    raise
     return base64.b64decode(view["jpeg"], validate=True)
 
 

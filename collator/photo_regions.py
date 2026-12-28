@@ -1,18 +1,37 @@
 """Where on its subject each photo was taken, and the photos of one region over time.
 
-Nothing here finds a region in a picture. A photo is placed by words already in the record, read with the map its
-package gives (region_maps.py), or with none by the region names themselves. What places a photo, strongest first:
+A photo is placed by words already in the record, read with the map its package gives (region_maps.py), or with none by
+the region names themselves, and where the record says nothing, by a model's reading of the picture on file
+(photo_seen.py). What places a photo, strongest first:
 
     said    a person's reviewed observation names the region
     with    a person said it goes with a photo that is placed (photo_pairs.py)
     label   a model's draft names the region
-    near    it was taken within seconds of placed photos that agree, or in a sitting whose likeliest photo is placed
+    seen    a model shown the picture and the map's regions was sure of this one
+    site    it is lined up with other views of one spot (photo_sites.py), a label or a person places that spot, and
+            a second look says the photo is of the subject itself
+    alike   the placed photos it looks most like agree on the region (photo_looks.py), and a second look at the picture
+            names that region too
+    near    it was taken within seconds of placed photos that agree, or in a sitting whose likeliest photo is placed, and
+            no second look at the picture says otherwise. What is set apart takes no place from the time, and gives none: a
+            thing is photographed next to one place and came from another
 
-All of it is worked out again each time it is asked for, so it follows every new label and answer. Photos that look
-alike (photo_looks.py) place nothing: a photo nobody placed is offered the region of the placed photo it looks most
-like, and photos nobody placed are listed in the groups they were taken in, so one answer places a group. A person's
-yes is a reviewed observation of the whole view, as any reviewed label is. A no is one entry in the log, `elsewhere`,
-and outlasts every lead.
+A photo none of these places is set apart where a second look says it shows no surface of the subject, but a loose thing or
+something else altogether. So is one that a model's label places, where two looks agree that it shows a loose thing: the
+label names what the thing was held against. A person's word brings either back, and what a person confirmed of a photo,
+with a region or without, keeps it from being set apart by a look.
+
+A label that names only a region with parts is narrowed to the part a model shown the picture was sure of. The place keeps
+the label's rank and says what narrowed it. The part is that picture's alone: what takes its place from the photo, for the
+time or for a person's word, takes the region the label names.
+
+All of it is worked out again each time it is asked for, so it follows every new label and answer. A place by a site says
+how sure it is, and is not lent to another photo by its time or its look. Nor is a place by a look, which names no side
+and says which photos it rests on ("like"). One look-alike places nothing: a photo nobody placed is offered the region of
+the one placed photo it looks most like, then that of a site a reading alone places, and the one a model shown it was less
+sure of. Photos nobody placed are listed in the groups they were taken in, so one answer places a group.
+A person's yes is a reviewed observation of the whole view, as any reviewed label is. A no is one entry in the log,
+`elsewhere`, and outlasts every lead.
 """
 from __future__ import annotations
 
@@ -20,7 +39,7 @@ import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter
 
-from . import CollatorError, media, photo_looks, photo_pairs, records, region_maps, sources
+from . import CollatorError, addons, media, photo_looks, photo_pairs, photo_seen, records, region_maps, sources
 from .locators import SOURCE_ID_RE
 from .photo_areas import TOGETHER
 from .rules import assistant_mode
@@ -29,8 +48,18 @@ from .workspace import open_workspace
 FREE = ""          # the map of photos whose package gives none: a region is the name recorded for it
 OFFER_AMONG = photo_looks.NEAREST  # a placed photo offers its region to one that has it among this many nearest
 OFFER_WITHIN = 0.6  # and no farther from it than this
+ALIKE = 3            # a look places a photo where this many of the placed photos it looks most like,
+ALIKE_WITHIN = 0.6   # each no farther from it than this, agree on the region
+ALIKE_AMONG = 32     # and are among this many nearest, placed or not
+LENDERS = 6          # how many of its nearest placed photos a model is shown, to find those that count
+SITE_LENDS = ("said", "with", "label")  # what a site's own place rests on when it places a view
+SITE_OFFERS = ("seen", "heard", "matched")  # and when it only offers a view its place
+SEEN_SURE = photo_seen.SURE  # how sure a model is of a region it places a photo in
+SEEN_OFFER = 0.6             # and of one it only offers
+SEEN_TWICE = 0.5             # and of one it offers where its second look agrees, as sure as SEEN_SURE
 OWN = ("said", "with", "label")  # what places a photo without leaning on when it was taken
 LABELED = ("said", "label")  # what a photo's own observations say of it
+REGISTERED = "as registered"  # what is set apart by its registration; no kind of a map can have this name
 WHY = {"yes": "placed in this region by a person", "no": "said by a person not to show this region",
        None: "a person's word on this region taken back"}
 
@@ -54,6 +83,12 @@ class _Free:
 
     def above(self, region) -> list:
         return []
+
+    def whole(self, region) -> bool:
+        return False
+
+    def sided(self, region) -> bool:
+        return False
 
     def name(self, region, side=None) -> str:
         seen = self.spelled.get(region)
@@ -106,6 +141,11 @@ def _read(item, given, chart):
     return apart, [(*place, "said") for place in said] or [(*place, "label") for place in named(found["draft"])]
 
 
+def _set_apart(item, apart):
+    """The kind a capture is set apart as: what its registration says stands before its labels."""
+    return REGISTERED if media.is_apart(item["capture"]) else apart
+
+
 def _stands(item, chart, region, side):
     """The sides a place may not be, as a person said, or None when a person said the photo is elsewhere."""
     said, out = item.get("elsewhere", {}), []
@@ -116,6 +156,31 @@ def _stands(item, chart, region, side):
             if side is None:
                 out.append(refused)
     return None if chart.sides and set(out) >= set(chart.sides) else sorted(set(out))
+
+
+def _narrowest(chart, places) -> list:
+    """The places less each one that another is part of, unless its side is said of it alone."""
+    return [p for p in places if not any(p["region"] in chart.above(q["region"]) and p["side"] in (None, q["side"]) for q in places)]
+
+
+def _shared(chart, some, others) -> list:
+    """Where two photos' places agree: on those both have, else on the nearest region that holds a place of each. The one
+    region that holds every other says nothing, and a side is kept where both have it."""
+    also = {(p["region"], p["side"]) for p in others}
+    exact = [p for p in some if (p["region"], p["side"]) in also]
+    if exact:
+        return exact
+    out = []
+    for p in some:
+        for q in others:
+            lines = [(place["region"], *chart.above(place["region"])) for place in (p, q)]
+            region = next((r for r in lines[0] if r in lines[1]), None)
+            if region is None or chart.whole(region):
+                continue
+            found = {"region": region, "side": p["side"] if p["side"] == q["side"] and chart.sided(region) else None}
+            if found not in out:
+                out.append(found)
+    return _narrowest(chart, out)
 
 
 def _place(item, chart, region, side, basis, source=None):
@@ -133,10 +198,164 @@ def _lend(state, charts, card, sid, donor, places, basis):
         card["places"] = lent
 
 
+def borne_out(chart, regions, read) -> list:
+    """Those of `regions` a second look agrees with: it is of the subject itself, and names the region, one that holds it,
+    or one within it."""
+    named = read["region"]
+    if read["of"] != photo_seen.SURFACE or named is None or chart.whole(named):
+        return []
+    return [region for region in regions if named in chart.under(region) or named in chart.above(region)]
+
+
+def _seen(ws, state, charts, cards, metas, again):
+    """Place a photo or clip the record does not place where a model shown it was sure it was taken. What it was less sure of
+    is returned as offers, by source, with "twice" where its second look agrees (`again`, by source): two looks of one model
+    agree on a wrong region too often to place a photo. What a second look says is of a loose thing is offered nothing. A
+    model takes the side of the image for the subject's own, so no side is read."""
+    asked = {sid: metas[sid] for sid, card in cards.items()
+             if sid in metas and card["map"] != FREE and card["kind"] != "close" and not card["apart"] and not card["places"]}
+    offers = {}
+    for view, read in sorted(photo_seen.on_file(ws, asked, state).items()):
+        sid = view.partition("#")[0]
+        card, region = cards[sid], read["region"]
+        chart = charts[card["map"]]
+        if region is None or chart.whole(region):
+            continue
+        sure, second, both = read["sure"], again.get(sid), []
+        if sure < SEEN_SURE and second is not None:
+            if second["of"] != photo_seen.SURFACE:
+                continue
+            both = borne_out(chart, [region], second) if second["sure"] >= SEEN_SURE else []
+            region = both[0] if both else region
+        if sure < (SEEN_TWICE if both else SEEN_OFFER) or (place := _place(state[sid], chart, region, None, "seen")) is None:
+            continue
+        if sure >= SEEN_SURE:
+            if region not in {p["region"] for p in card["places"]}:
+                card["places"] = _narrowest(chart, [*card["places"], place])
+        elif region not in {o["region"] for o in offers.get(sid, ())}:
+            offers.setdefault(sid, []).append({**{k: v for k, v in place.items() if k != "basis"}, "sure": sure, **({"twice": True} if both else {})})
+    return offers
+
+
+def has_parts(card, chart):
+    """The region a capture's labels place it in when they name one alone and it has parts, but is not the whole subject:
+    what a picture shows of it can say which."""
+    if card["map"] == FREE or card["kind"] == "close" or card["apart"] or [p["basis"] for p in card["places"]] != ["label"]:
+        return None
+    region = card["places"][0]["region"]
+    return region if not chart.whole(region) and chart.narrows(region) else None
+
+
+def _narrow(ws, state, charts, cards, metas):
+    """Narrow a labeled region to the part a model shown the picture was sure of, where that was borne out. Else it is offered. A
+    clip's stills must agree: on one part, or on parts each within the last."""
+    within = {sid: region for sid, card in cards.items() if sid in metas and (region := has_parts(card, charts[card["map"]]))}
+    read, offers = {}, {}
+    for view, found in sorted(photo_seen.on_file(ws, {sid: metas[sid] for sid in within}, state, within).items()):
+        if found["region"] and found["sure"] >= SEEN_OFFER:
+            read.setdefault(view.partition("#")[0], []).append(found)
+    for sid, some in read.items():
+        chart, label = charts[cards[sid]["map"]], cards[sid]["places"][0]
+        sure = [found for found in some if found["sure"] >= SEEN_SURE and found["borne_out"]]
+        widest = min(sure or some, key=lambda found: (len(chart.above(found["region"])), found["sure"]))
+        if any(widest["region"] not in (found["region"], *chart.above(found["region"])) for found in sure or some):
+            continue
+        part = _place(state[sid], chart, widest["region"], label["side"] if chart.sided(widest["region"]) else None, "label")
+        if part is None:
+            continue
+        if sure:
+            cards[sid]["places"] = [{**part, "narrowed": {"basis": "seen", "from": label["region"], "sure": widest["sure"]}}]
+        else:
+            offers[sid] = [{**{k: v for k, v in part.items() if k != "basis"}, "sure": widest["sure"]}]
+    return offers
+
+
+def _not_borne_out(ws, state, charts, cards, metas, again) -> list:
+    """The photos labels alone place that no second look has checked, less those whose region has parts nobody has been
+    asked about yet: a part that is borne out bears the label out too."""
+    out = {sid: has_parts(card, charts[card["map"]]) for sid, card in cards.items()
+           if sid in metas and sid not in again and card["map"] != FREE and card["kind"] == "photo" and not card["apart"] and [p["basis"] for p in card["places"]] == ["label"]
+           and "narrowed" not in card["places"][0] and photo_looks.open_to(ws, metas[sid])}
+    parts = {sid: region for sid, region in out.items() if region}
+    asked = {view.partition("#")[0] for view in photo_seen.on_file(ws, {sid: metas[sid] for sid in parts}, state, parts)}
+    return [sid for sid in out if sid not in parts or sid in asked]
+
+
+def _things(ws, state, cards, metas, again) -> list:
+    """Set apart what two looks agree is of a loose thing, whatever a model's labels say of it: they may name what the thing was
+    held against. What a person placed stays. Returns the labeled photos whose first look is not on file yet."""
+    doubted = {sid: metas[sid] for sid, read in again.items() if read["of"] == photo_seen.THING and not any(p["basis"] in ("said", "with") for p in cards[sid]["places"])}
+    first = {view.partition("#")[0]: read for view, read in photo_seen.on_file(ws, doubted, state).items()} if doubted else {}
+    for sid in doubted:
+        if photo_seen.twice_a_thing(first.get(sid), again[sid]):
+            cards[sid].update(of=photo_seen.THING, apart=photo_seen.THING, places=[])
+    return [sid for sid in doubted if cards[sid]["places"] and "of" not in first.get(sid, {})]
+
+
+def _confirmed(item, given, chart) -> bool:
+    """Whether a person confirmed anything a capture shows, other than that it is of a kind set apart."""
+    return any(row["status"] == "reviewed" and chart.locate((said := media.called(row, given))["region"], said["attributes"])["apart"] is None
+               for row in media._rows(item))
+
+
+def _of_it(again, sid) -> bool:
+    """Whether a photo is of the subject itself, by a second look or by what a person confirmed of it (`index`)."""
+    return again.get(sid, {}).get("of") == photo_seen.SURFACE
+
+
+def _by_site(state, charts, cards, sites, again):
+    """Place a photo nothing but the time places where the site it is lined up in is. The site's place then rests on its
+    other views alone, and how sure the photo's is, is how sure the fit is.
+
+    What is lent is the region the labels of those views name, as it is by the time; a part they were narrowed to is only
+    offered. A side is taken only from a person's word on the site: nothing measured says how often another one is right.
+    A photo of a loose thing lines up by what lies under it, so one takes a place, or an offer, only once a second look says
+    it is of the subject itself, and one that look calls a thing gives none. A clip, which shows more than one spot, takes
+    none from the site of a still.
+
+    A site placed by a reading alone places none of its views: one wrong reading would place them all. Its region is
+    returned as an offer, by source."""
+    offers = {}
+    for site in sites:
+        place, chart = site["place"], charts.get(site["map"])
+        if place["region"] is None or place["basis"] not in (*SITE_LENDS, *SITE_OFFERS) or chart is None:
+            continue
+        region, stands = place["region"], []
+        for row in site["views"]:
+            for own in cards[row["source"]]["places"] if row["source"] in cards else ():
+                if own["basis"] != place["basis"] or own["region"] not in (place["region"], *chart.above(place["region"])):
+                    continue
+                stands.append(own["basis"] in ("said", "with") or row["source"] not in again or _of_it(again, row["source"]))
+                if own["region"] in chart.above(region):
+                    region = own["region"]
+        if chart.whole(region) or stands and not any(stands):
+            continue
+        side = place["side"] if place["basis"] in ("said", "with") and chart.sided(region) else None
+        for row in site["views"]:
+            sid, fit = row["source"], row["fit"]
+            card = cards.get(sid)
+            if card is None or row["kind"] != "photo" or not fit or fit["basis"] == "window" or card["apart"] or card["map"] != site["map"]:
+                continue
+            if any(p["basis"] not in ("near", "site") for p in card["places"]) or not _of_it(again, sid):
+                continue
+            here, sure = [p for p in card["places"] if p["basis"] == "site"], round(fit["sure"], 2)
+            if place["basis"] in SITE_OFFERS:
+                if found := _place(state[sid], chart, region, None, "site"):
+                    offers.setdefault(sid, []).append({**{k: v for k, v in found.items() if k != "basis"}, "site": site["id"], "sure": sure})
+                continue
+            if any(p["region"] == region and p["sure"] >= sure for p in here) or not (found := _place(state[sid], chart, region, side, "site")):
+                continue
+            card["places"] = _narrowest(chart, [*(p for p in here if p["region"] != region), {**found, "site": site["id"], "sure": sure}])
+            if region != place["region"] and (part := _place(state[sid], chart, place["region"], None, "site")):
+                card["offers"] = [{**{k: v for k, v in part.items() if k != "basis"}, "site": site["id"], "sure": sure}]
+    return offers
+
+
 def _together(state, charts, cards):
     """Photos and clips taken within seconds of each other were most likely taken of one place: one with no place of its
     own takes that of the placed one taken last before it and of the one taken first after it, as far as each is within
-    those seconds of it, and where the two agree. A place taken this way is not passed on to the next."""
+    those seconds of it, and where the two agree (`_shared`). A place taken this way is not passed on to the next. What is
+    set apart takes none and gives none: its region says where the thing came from, not what is beside it."""
     lines = {}
     for sid, item in state.items():
         wall = photo_pairs._wall(item["capture"]["captured_at"])
@@ -144,10 +363,10 @@ def _together(state, charts, cards):
             lines.setdefault((cards[sid]["map"], item["capture"]["subject"]), []).append((wall, sid))
     for rows in lines.values():
         rows.sort()
-        placed = [n for n, (_, sid) in enumerate(rows) if cards[sid]["places"]]
+        placed = [n for n, (_, sid) in enumerate(rows) if cards[sid]["places"] and not cards[sid]["apart"]]
         for n, (wall, sid) in enumerate(rows):
             at = bisect_left(placed, n)
-            if at < len(placed) and placed[at] == n:
+            if at < len(placed) and placed[at] == n or cards[sid]["apart"]:
                 continue
             near = [rows[p][1] for p in (*placed[max(0, at - 1):at], *placed[at:at + 1])
                     if abs((rows[p][0] - wall).total_seconds()) <= TOGETHER]
@@ -155,14 +374,29 @@ def _together(state, charts, cards):
                 continue
             places = cards[near[0]]["places"]
             if len(near) == 2:
-                also = {(p["region"], p["side"]) for p in cards[near[1]]["places"]}
-                places = [p for p in places if (p["region"], p["side"]) in also]
+                places = _shared(charts[cards[sid]["map"]], places, cards[near[1]]["places"])
             _lend(state, charts, cards[sid], sid, near[0], places, "near")
 
 
+def _doubted(state, charts, cards, again) -> dict:
+    """Take back a place that rests on the time alone where a second look at the picture does not bear it out, and return
+    it as an offer, by source. Photos taken seconds apart are now and then of two places, or of a thing taken from one."""
+    offers = {}
+    for sid, read in again.items():
+        card = cards[sid]
+        if card["kind"] != "photo" or not card["places"] or any(p["basis"] != "near" for p in card["places"]):
+            continue
+        stands = borne_out(charts[card["map"]], [p["region"] for p in card["places"]], read)
+        gone = [p for p in card["places"] if p["region"] not in stands]
+        card["places"] = [p for p in card["places"] if p["region"] in stands]
+        if not card["places"] and read["of"] == photo_seen.SURFACE:
+            offers[sid] = [{key: value for key, value in p.items() if key not in ("basis", "from")} for p in gone]
+    return offers
+
+
 def _paired(ws, state, charts, cards, within):
-    """A microscope image a person placed with a photo is of that photo's place. One nobody placed takes the place of the
-    likeliest photo of its sitting, as a lead."""
+    """A microscope image a person placed with a photo is of that photo's place. One nobody placed, and that is not set
+    apart, takes the place of the likeliest photo of its sitting, as a lead."""
     for sid, card in cards.items():
         if card["kind"] != "close" or any(p["basis"] == "said" for p in card["places"]):
             continue
@@ -174,7 +408,7 @@ def _paired(ws, state, charts, cards, within):
         # The likeliest photo of the subject itself: one of what was taken from it says where only if it is placed.
         photo = next((row["id"] for row in group["photos"] if cards[row["id"]]["places"] or not cards[row["id"]]["apart"]), None)
         for sid in group["images"] if photo else ():
-            if not cards[sid]["places"] and cards[photo]["map"] == cards[sid]["map"]:
+            if not cards[sid]["places"] and not cards[sid]["apart"] and cards[photo]["map"] == cards[sid]["map"]:
                 _lend(state, charts, cards[sid], sid, photo, cards[photo]["places"], "near")
 
 
@@ -184,15 +418,43 @@ def looked_at(cards, metas, ws) -> dict:
             if card["kind"] != "clip" and not card["apart"] and sid in metas and photo_looks.open_to(ws, metas[sid])}
 
 
-def _alike(ws, state, charts, cards, metas):
-    """Offer a photo nobody placed the region of the placed photo it looks most like, and say which pairs of such photos
-    look most like each other."""
-    kept = photo_looks.on_file(ws, looked_at(cards, metas, ws))
-    keys = {sid: (cards[sid]["map"], cards[sid]["subject"], cards[sid]["kind"]) for sid in kept}
-    near, pairs = photo_looks.table(ws, kept, keys), []
+def _agreed(chart, rows, placed):
+    """(the places the nearest `ALIKE` placed photos agree on, the farthest of them), or none. `rows` is a photo's
+    nearest, `placed` gives the places of a photo that lends one. No side is named: a look does not tell one of a pair from the other."""
+    lent = [(distance, some) for other, distance in rows if (some := placed(other))][:ALIKE]
+    if len(lent) < ALIKE or lent[-1][0] > ALIKE_WITHIN:
+        return [], None
+    places = [{"region": region, "side": None} for region in dict.fromkeys(p["region"] for p in lent[0][1])]
+    for _, some in lent[1:]:
+        places = _shared(chart, places, [{"region": p["region"], "side": None} for p in some])
+    return [p for p in places if not chart.whole(p["region"])], lent[-1][0]
+
+
+def _lenders(cards, near, again) -> list:
+    """The placed photos a second look has yet to say of whether they are of the subject itself, among those whose
+    agreement would count for another that looks like them."""
+    out = {}
     for sid, rows in near.items():
         card = cards.get(sid)
-        if card is None or card["places"] or not rows:
+        if card is None or card["kind"] != "photo" or card["map"] == FREE or card["apart"] or "of" in card or card["places"]:
+            continue
+        owners = [other for other, distance in rows if distance <= ALIKE_WITHIN and other in cards and any(p["basis"] in OWN for p in cards[other]["places"])]
+        out.update(dict.fromkeys(other for other in owners[:LENDERS] if other not in again))
+    return sorted(out)
+
+
+def _alike(ws, state, charts, cards, metas, again):
+    """Offer a photo nobody placed the region of the placed photo it looks most like, and say which pairs of such photos
+    look most like each other. Where the nearest placed ones agree, and the second look at the picture (`again`, by
+    source) names that region too, the photo is placed there, with how alike they look ("sure") and the photos that
+    agreed ("like"), nearest first. A photo labeled with a region may show a loose thing held there, so only those a second
+    look says are of the subject itself count. Returns how many were compared, the pairs, and `_lenders`."""
+    kept = photo_looks.on_file(ws, looked_at(cards, metas, ws))
+    keys = {sid: (cards[sid]["map"], cards[sid]["subject"], cards[sid]["kind"]) for sid in kept}
+    near, pairs = photo_looks.table(ws, kept, keys, ALIKE_AMONG), []
+    for sid, rows in near.items():
+        card = cards.get(sid)
+        if card is None or card["places"] or not rows or "of" in card:
             continue
         other = rows[0][0]
         if other in near and near[other] and near[other][0][0] == sid and other in cards and not cards[other]["places"] and sid < other:
@@ -209,7 +471,30 @@ def _alike(ws, state, charts, cards, metas):
             if offers:
                 card["offers"] = offers
                 break
-    return len(kept), pairs
+    for sid, rows in near.items():
+        card, read = cards.get(sid), again.get(sid)
+        if card is None or card["places"] or card["kind"] != "photo" or card["map"] == FREE or read is None:
+            continue
+        chart = charts[card["map"]]
+        lent = {other: places for other, _ in rows if other in cards and _of_it(again, other) and (places := [p for p in cards[other]["places"] if p["basis"] in OWN])}
+        agreed, distance = _agreed(chart, rows, lambda other: lent.get(other, []))
+        like = [other for other, _ in rows if other in lent][:ALIKE]
+        # A look does not tell one of a pair from the other, so the place names no side.
+        places = [{**place, "like": like, "sure": round(1 - distance ** 2 / 2, 2)}
+                  for region in dict.fromkeys(borne_out(chart, [p["region"] for p in agreed], read))
+                  if (place := _place(state[sid], chart, region, None, "alike", like[0]))]
+        if places:
+            card["places"] = _narrowest(chart, places)
+            card.pop("offers", None)
+    return len(kept), pairs, _lenders(cards, near, again)
+
+
+def _offered(*some) -> list:
+    """These offers in order, each region once."""
+    out = {}
+    for offer in (offer for offers in some for offer in offers):
+        out.setdefault(offer["region"], offer)
+    return list(out.values())
 
 
 def _loose(state, cards, pairs) -> list:
@@ -277,9 +562,18 @@ def visible(ws, state=None) -> tuple:
     return metas, hidden
 
 
-def index(ws, metas=None, state=None, within=photo_pairs.WITHIN) -> dict:
+@addons.settled()
+def index(ws, metas=None, state=None, within=photo_pairs.WITHIN, seen=True, sites=None) -> dict:
     """Every capture this reader is shown with the regions it is placed in, the maps they are read with, and the groups
-    of captures nobody placed. `metas` gives the sources to show; left out, it is all an assistant may see, or all."""
+    of captures nobody placed. `metas` gives the sources to show; left out, it is all an assistant may see, or all.
+    `seen` false leaves out what a model read from the pictures. `sites`, the "sites" of photo_sites.index over the same
+    sources, places the photos lined up in them; left out, no photo is placed by its site.
+
+    A capture is {"map", "subject", "kind", "apart", "places", "offers"}. One set apart by its registration is `REGISTERED`,
+    and nothing reads its pixels here: only what is said or labeled of it says where it came from. A photo nothing places, and a second look says is
+    of no surface of the subject, is set apart: its "apart" and its "of" are "thing" or "other". So is a photo that no
+    person placed, where two looks agree that it is of a loose thing. One a person confirmed anything of is not. "unchecked" are the labeled photos still to be looked at
+    for that, or before their look may count for another (photo_reading.py)."""
     every = media._state(ws) if state is None else state
     if metas is None:
         metas, _ = visible(ws, every)
@@ -290,11 +584,32 @@ def index(ws, metas=None, state=None, within=photo_pairs.WITHIN) -> dict:
     for sid, item in state.items():
         name, chart = _chart(item, charts, free)
         apart, places = _read(item, given, chart)
-        cards[sid] = {"map": name, "subject": item["capture"]["subject"], "kind": _kind(item), "apart": apart,
-                      "places": [p for region, side, basis in places if (p := _place(item, chart, region, side, basis))]}
+        places = [p for region, side, basis in places if (p := _place(item, chart, region, side, basis))]
+        cards[sid] = {"map": name, "subject": item["capture"]["subject"], "kind": _kind(item), "apart": _set_apart(item, apart),
+                      "places": _narrowest(chart, places)}
+    asked = {sid: metas[sid] for sid, card in cards.items() if card["map"] != FREE and card["kind"] == "photo" and not card["apart"]}
+    again = photo_seen.seconds(ws, asked, state) if seen else {}
+    for sid, read in list(again.items()):
+        if read["of"] != photo_seen.SURFACE and _confirmed(state[sid], given, charts[cards[sid]["map"]]):
+            again[sid] = {**read, "of": photo_seen.SURFACE, "region": None, "sure": 0.0}  # a person's word stands before this look, which stays on file as it was given
+    things = _things(ws, state, cards, metas, again)
+    unsure = _seen(ws, state, charts, cards, metas, again) if seen else {}
     _together(state, charts, cards)
+    for sid, offers in _doubted(state, charts, cards, again).items():
+        unsure.setdefault(sid, []).extend(offers)
+    by_site = _by_site(state, charts, cards, sites or [], again)
+    for sid, read in again.items():
+        if read["of"] != photo_seen.SURFACE and not cards[sid]["places"]:
+            cards[sid].update(of=read["of"], apart=read["of"])
     _paired(ws, state, charts, cards, within)
-    compared, pairs = _alike(ws, state, charts, cards, metas)
+    compared, pairs, unchecked = _alike(ws, state, charts, cards, metas, again)
+    for sid in dict.fromkeys((*by_site, *unsure)):
+        if not cards[sid]["places"] and not cards[sid]["apart"]:
+            cards[sid]["offers"] = _offered(cards[sid].get("offers", []), by_site.get(sid, []), unsure.get(sid, []))
+    for sid, offers in (_narrow(ws, state, charts, cards, metas) if seen else {}).items():
+        cards[sid]["offers"] = offers
+    if seen:
+        unchecked = sorted({*unchecked, *things, *_not_borne_out(ws, state, charts, cards, metas, again)})
     used = {card["map"] for card in cards.values()}
     counts, by_subject = {name: Counter() for name in used}, {name: {} for name in used}
     for card in cards.values():
@@ -302,15 +617,21 @@ def index(ws, metas=None, state=None, within=photo_pairs.WITHIN) -> dict:
             tally["photos"] += 1
             tally["placed"] += bool(card["places"])
             tally["said"] += any(p["basis"] == "said" for p in card["places"])
+            tally["seen"] += any(p["basis"] == "seen" for p in card["places"])
+            tally["site"] += any(p["basis"] == "site" for p in card["places"])
+            tally["not_of_it"] += "of" in card
+            tally["registered_apart"] += card["apart"] == REGISTERED
+            tally["narrowed"] += any("narrowed" in p for p in card["places"])
             tally["apart"] += bool(card["apart"])
             tally["loose"] += not card["places"] and not card["apart"]
-            tally["offered"] += bool(card.get("offers"))
+            tally["alike"] += any(p["basis"] == "alike" for p in card["places"])
+            tally["offered"] += bool(card.get("offers")) and not card["places"]
     wanted = len(looked_at(cards, metas, ws))
     closed = sum(card["kind"] != "clip" and not card["apart"] for card in cards.values()) - wanted
     return {"maps": [{"id": name, **charts[name].shown(), "counts": dict(counts[name]),
                       "by_subject": {subject: dict(tally) for subject, tally in sorted(by_subject[name].items())}}
                      for name in sorted(used, key=lambda n: (n == FREE, n))],
-            "photos": cards, "groups": _loose(state, cards, pairs), "looks": {"compared": compared, "of": wanted, "closed": closed}}
+            "photos": cards, "groups": _loose(state, cards, pairs), "unchecked": unchecked, "looks": {"compared": compared, "of": wanted, "closed": closed}}
 
 
 def _asked(chart, region, side):
@@ -436,7 +757,7 @@ def catch_up(ws, only=None, progress=None) -> dict:
     metas, _ = visible(ws, state)
     given, free = media.names(ws), _Free()
     charts = {**region_maps.installed(ws), FREE: free}
-    cards = {sid: {"kind": _kind(state[sid]), "apart": _read(state[sid], given, _chart(state[sid], charts, free)[1])[0]}
+    cards = {sid: {"kind": _kind(state[sid]), "apart": _set_apart(state[sid], _read(state[sid], given, _chart(state[sid], charts, free)[1])[0])}
              for sid in metas if only is None or sid in only}
     wanted = looked_at(cards, metas, ws)
     try:
@@ -491,7 +812,9 @@ def evaluate(ws, within=photo_pairs.WITHIN, subject=None) -> dict:
     """How far a look says where a photo was taken, asked of every photo its own labels place, or of those of one
     `subject`: is the photo it looks most like, among those their own labels place, of the same region? Counted for a
     look-alike taken the same day and for one taken another day, since photos taken together look alike for more reasons
-    than their place; apart from both where either has no date; and by how far apart the two look."""
+    than their place; apart from both where either has no date; and by how far apart the two look. `agreed` asks the same
+    of the region the nearest `ALIKE` agree on that a second look says are of the subject itself, those taken within
+    seconds of it left out, for the photos a second look bears it out for."""
     state = media._state(ws)
     metas, hidden = visible(ws, state)
     if subject is not None:
@@ -500,15 +823,28 @@ def evaluate(ws, within=photo_pairs.WITHIN, subject=None) -> dict:
     cards, charts = found["photos"], {**region_maps.installed(ws)}
     own = {sid: {(p["region"], p["side"]) for p in card["places"] if p["basis"] in LABELED} for sid, card in cards.items()}
     kept = photo_looks.on_file(ws, looked_at(cards, metas, ws))
-    near = photo_looks.table(ws, kept, {sid: (cards[sid]["map"], cards[sid]["subject"], cards[sid]["kind"]) for sid in kept})
+    near = photo_looks.table(ws, kept, {sid: (cards[sid]["map"], cards[sid]["subject"], cards[sid]["kind"]) for sid in kept}, ALIKE_AMONG)
+    again = photo_seen.seconds(ws, {sid: metas[sid] for sid in kept}, state)
     day = lambda sid: (state[sid]["capture"]["captured_at"] or "")[:10]  # noqa: E731
     tally = lambda: {"same": 0, "within": 0, "other": 0}  # noqa: E731
-    out = {"asked": 0, "none_near": 0, "same_day": tally(), "another_day": tally(), "undated": tally(), "side_same": 0, "side_other": 0, "fenced": hidden,
+    out = {"asked": 0, "none_near": 0, "same_day": tally(), "another_day": tally(), "undated": tally(), "side_same": 0, "side_other": 0, "fenced": hidden, "agreed": tally(),
            "by_distance": [{"up_to": step, **tally()} for step in (0.2, 0.3, 0.4, 0.5, 0.6, None)]}
     for sid, rows in near.items():
         if not own.get(sid):
             continue
         out["asked"] += 1
+        if (chart := charts.get(cards[sid]["map"])) is not None:
+            wall = photo_pairs._wall(state[sid]["capture"]["captured_at"])
+
+            def lent(other, wall=wall):
+                at = photo_pairs._wall(state[other]["capture"]["captured_at"])
+                beside = wall is not None and at is not None and abs((at - wall).total_seconds()) <= TOGETHER
+                return [] if beside or not own.get(other) or not _of_it(again, other) else cards[other]["places"]
+
+            both = set(borne_out(chart, [p["region"] for p in _agreed(chart, rows, lent)[0]], again[sid])) if sid in again else set()
+            if both:
+                mine = {r for r, _ in own[sid]}
+                out["agreed"]["same" if both & mine else "within" if any(a in chart.above(b) or b in chart.above(a) for a in both for b in mine) else "other"] += 1
         like = next(((other, distance) for other, distance in rows[:OFFER_AMONG] if own.get(other)), None)
         if like is None:
             out["none_near"] += 1
@@ -561,7 +897,13 @@ def outline(found, state) -> list:
             out.append({"map": chart["id"], "title": chart["title"], "subject": subject, "captures": len(cards),
                         "placed": sum(bool(card["places"]) for card in cards.values()),
                         "said": sum(any(p["basis"] == "said" for p in card["places"]) for card in cards.values()),
-                        "offered": sum(bool(card.get("offers")) for card in cards.values()),
+                        "seen": sum(any(p["basis"] == "seen" for p in card["places"]) for card in cards.values()),
+                        "site": sum(any(p["basis"] == "site" for p in card["places"]) for card in cards.values()),
+                        "alike": sum(any(p["basis"] == "alike" for p in card["places"]) for card in cards.values()),
+                        "not_of_it": sum("of" in card for card in cards.values()),
+                        "registered_apart": sum(card["apart"] == REGISTERED for card in cards.values()),
+                        "narrowed": sum(any("narrowed" in p for p in card["places"]) for card in cards.values()),
+                        "offered": sum(bool(card.get("offers")) and not card["places"] for card in cards.values()),
                         "set_apart": sum(bool(card["apart"]) for card in cards.values()), "regions": rows,
                         "not_placed": {"photos": sum(len(g["ids"]) for g in loose), "groups": len(loose)},
                         "apart_not_placed": {"photos": sum(len(g["ids"]) for g in apart), "groups": len(apart)}})

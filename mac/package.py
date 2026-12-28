@@ -53,7 +53,7 @@ while [ -L "$SELF" ]; do
     case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
 done
 ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
-exec "$ROOT/../python/bin/python3" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from collator.cli import main; raise SystemExit(main(sys.argv[2:]))' "$ROOT" "$@"
+exec "$ROOT/../python/bin/python3" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from collator.program import main; raise SystemExit(main(sys.argv[2:]))' "$ROOT" "$@"
 """
 
 MACH_O = {bytes.fromhex(magic) for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca")}

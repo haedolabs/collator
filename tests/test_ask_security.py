@@ -97,12 +97,13 @@ class AskSecurityTests(unittest.TestCase):
         for kept in ("Read(./text/fenced/**)", "Read(./private-terms.txt)", "Read(./notes-left.jsonl)", "Edit(./records/**)",
                      "Edit(./sources/**)", "Edit(./drafts/**)", "Edit(./receipts/**)", "Edit(./workspace.json)",
                      "Edit(./private-terms.txt)", "Edit(./public-terms.txt)", "Read(./records/log.jsonl)",
-                     "Read(./drafts/*/check-*)", "Read(./drafts/*/map-*)", "Read(./receipts/**)",
+                     "Read(./drafts/*/check-*)", "Read(./drafts/*/map-*)", "Read(./receipts/**)", "Read(./exports/time-lapse-*)", "Read(./exports/side-by-side-*)", "Read(./exports/.time-lapse-*/**)",
                      f"Read(./sources/{self.secret}/**)"):
             self.assertIn(kept, deny)
         self.assertIn("`asks/`", rules.agents_md(self.ws))
         plain = W.init(self.base / "plain", "court-matter")
-        self.assertNotIn("Read(./asks/**)", rules.claude_settings(plain)["permissions"]["deny"])
+        for shut in ("Read(./asks/**)", "Read(./exports/time-lapse-*)", "Read(./exports/side-by-side-*)", "Read(./exports/.time-lapse-*/**)"):
+            self.assertNotIn(shut, rules.claude_settings(plain)["permissions"]["deny"])
 
     # 3. fenced hits do not use up the search's limits
 

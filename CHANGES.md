@@ -1,5 +1,193 @@
 # Changes
 
+## 0.58.1: a place that changed in another window is shown as it stands
+
+- Where a place had lost a day or a picture in another window, or by a command, and had too few left to show, *Time-lapse* and *First and latest* stayed empty or said that a picture could not be drawn. The list of sites is now read again at once, and the region goes on to its next place, or to its own first and latest photo.
+- Where that reading fails as well, a press on the empty stage, on *Play*, on the other view, or on a place's button tries again. Until now that took loading the page again.
+
+## 0.58.0: one place over time, played or as its first and latest picture
+
+- **Only pictures of one spot are played.** *Every day* played whole photos and pictures of other spots between the lined-up ones, so a change of place looked like a change of the subject. It is gone. A region plays the time-lapse of one of its sites: every picture cut to one window, its light evened, and each fading into the next. Each site that has a time-lapse has a button there, however few its pictures. Until now that took five.
+- **First and latest, side by side.** Beside *Time-lapse*, *First and latest* shows the first and the latest picture of a place next to each other, cut to the same window and drawn the same way, with the time between them. It begins with the place seen over the longest time. Where no site of a region has a time-lapse, the first and the latest photo of the region stand there as they were taken.
+- **A picture for each day** stays below as small pictures, and the count above them opens every day that is not lined up or not shown, each with its reason.
+
+[A time-lapse of a site](docs/MEDIA.md#a-time-lapse-of-a-site), [A picture for each day](docs/MEDIA.md#a-picture-for-each-day).
+
+## 0.57.0: every day of a region
+
+- **Photos and clip stills placed in one region are compared with each other.** Until now a picture was tried against those that look like it as a whole, those taken within minutes of it, and those that fit what it fits, so two pictures of one spot taken months apart were often never compared. Now every two of different days in one region, or in a region and a part of it, are compared once, whatever they look like. A site shows more of the days it was photographed, its clips pass over it on more days, and its time-lapse has more pictures.
+- **What a region finds only adds.** The sites are worked out first without these fits, and each keeps its first view, its window, its place, and every picture where it lay. Then a picture joins a site where one such fit, or two by way of one more picture, leads to a picture that is lined up there. Pictures in no site that such fits tie to each other make sites of their own, and two sites they run between are offered to each other as one place. `collator media sites` and `collator media site` say which views and sites were found so (`by_place` in `--json`), the tab says it beside each picture, and *Not this site* takes one out for good.
+- **A region plays every day it has a picture of.** Above a region's sites, *Every day* plays one picture for each day in the order of their dates: the one a site's time-lapse shows, else a lined-up picture cut to its site, else the photo placed there, whole. Only two pictures in a row from the time-lapse of one site fade into each other. Every other step goes through the background, and the stage says of each picture whether it is lined up or shown as it was taken. The count under the stage opens every day that is not lined up or not shown, each with its reason. *Lined up* plays the time-lapse of one site, as before.
+- **A day a site's time-lapse shows by itself is not lost to pictures its region adds**, and its picture changes only where that shows more days.
+- A new or changed place is compared by itself in the background, which `--no-auto` leaves out. `collator status`, `collator needs`, and `collator media auto --status` count the photos and stills still to be compared with others of their region. The first run over a workspace with many placed photos can compare a million pairs and take several minutes; it keeps its work a few hundred pairs at a time and compares none twice. The passes of clips and the time-lapses of the sites that gained pictures are then made again.
+
+[Sites: one place over time](docs/MEDIA.md#sites-one-place-over-time), [A picture for each day](docs/MEDIA.md#a-picture-for-each-day).
+
+## 0.56.0: the photos it looks most like place a photo
+
+- **A photo that nothing else places is placed where its look-alikes agree.** Where the three placed photos it looks most like show one region, and a second look at the picture names that region too, the photo is placed there, with no side. Until now that was only offered, and each one waited for a click. Only photos placed by a person, a match, or a label count among the three, and only those a second look says show the subject itself, so a loose thing held against a place lends nothing.
+- The place says what it rests on: the tab's badge reads "looks like 3 placed here", `collator media regions --json` gives the three photos as `like`, and the counts say how many photos are placed this way (`alike`, in place of `agreed`). *Not here* takes it back like any other place, and a person's word, a label, a sure reading, and a site all stand before it. It is passed on to no other photo.
+- `collator media regions --evaluate` measures the rule on a workspace's own labeled photos, each held out in turn: "Where the 3 nearest agree".
+
+[Regions over time](docs/MEDIA.md#regions-over-time).
+
+## 0.55.2: a clip that begins with frames that cannot be decoded has its picture
+
+- **The Browse tab shows a clip by its first frame that can be decoded.** A clip cut from a longer recording, as from a DVD, can begin with frames that depend on pictures before the cut. Its first frame could not be made into a picture, so the grid showed an empty cell and the viewer no poster. Now the first frame within ten seconds that decodes is shown.
+
+## 0.55.1: the passes of a clip keep up with their site
+
+- **A pass of a clip is lined up anew when what it was held against has changed.** A pass is held against its site's other pictures, and until now it stayed as it was first lined up as long as at least half of the pictures its site had were ones it was held against, wherever they had moved. So two sites with the same pictures could show slightly different passes, by the order in which the pictures came in. Now the run after an intake lines up again each pass whose site gained a picture, lost one, or lays one elsewhere, and what is kept is what the site as it stands gives. How the passes of near days go side by side follows the same rule: the fits that speak are those of every site as it stands, not of the order in which they were made.
+- A pass is shown as it was until its new version is there, also where its site has grown to twice its size. `collator status` and `collator media auto --status` count the passes that wait.
+- Every pass that 0.55.0 lined up is lined up once more by the next run, some seconds each, and the time-lapses are looked at again after it.
+
+[Frames of a clip](docs/MEDIA.md#frames-of-a-clip).
+
+## 0.55.0: two days' clips over one place, side by side
+
+- **Two days' clips over one place play side by side.** In an open site, *Side by side* shows a pass of the camera from each of two days in one video, real frames at their real pace. Where the two travel over the place alike, the second is timed to the first, backward where it ran the other way, so both show the same spot at the same moment. *Steadied* holds the place still, so that light and relief move over it, and *As filmed* leaves the camera its way. It plays down to a quarter of its pace, steps by single frames, and can be saved as a video with a list of what it shows.
+- **A day's best stills.** An open site shows the best frames of each day's clips beside that day's pictures, and the time-lapse shows by the best of them a day that it could not show otherwise. Every other day keeps its picture. Every time-lapse is made again once, by itself.
+- **A clip that passes over a site is lined up frame by frame.** Some ten frames a second are fitted to the still the site has of the clip and to each other, so any moment of the pass has its place. From them come a day's best frames, and how the passes of two days over one place go side by side: which moments show the same spot, and whether the second has to be played backward. A frame that only its neighbors place is held against the site's other pictures, and a pass is shown only where it holds a still of its own, from the first frame that a picture bears out to the last. `collator media frames` lists it, and the run after an intake prepares it before the time-lapses.
+- What is kept of a clip's scan now holds each frame's focus. Clips looked through by an earlier version are read once more for it, and their stills stay as they are.
+- **Views that only a chain of others leads to no longer lie wrong together.** Where nothing near a site's window ties a group of views to the rest of it, or only one or two fits on few marks do, they are fitted there. If that does not bear them out, and nearly every pair of pictures looked at differs where they lie, they become a site of their own, offered as the same place. A view that more of its own fits speak against than for stays in its site and is not lined up. Sites are settled once more for it.
+- A fit made by hand no longer drops what was worked out for a microscope image that was also taken in as an ordinary photo, and such a photo is not counted as read before it is. A few marks in place between two microscope images are borne out only by marks that lie the same way. Microscope images are fitted again by the next run, once.
+- **A press on a button is no longer lost in Safari while the page takes an answer.** The buttons of the time-lapse and of the side by side player are written only where what they say changes.
+
+[Sweeps side by side](docs/MEDIA.md#sweeps-side-by-side), [frames of a clip](docs/MEDIA.md#frames-of-a-clip), [a time-lapse of a site](docs/MEDIA.md#a-time-lapse-of-a-site), and [sites](docs/MEDIA.md#sites-one-place-over-time).
+
+## 0.54.1: what lies on an instrument's glass lines up no two places
+
+- **A scale on a microscope's glass no longer lines up two places.** What lies on the glass is in every picture taken through it, and two images of different places could be one site by it, or an image that did show the place be missed. It is left out before two images are compared, and an image of the same place that had not moved is no longer refused for that where more marks bear it out than chance would give. This holds on fine, even surfaces too, where most marks look like one near them. Photos and stills of clips are compared as before, so there a scale can still line up two places.
+- **A second look at a fit on few marks doubts it only on evidence against it.** Two soft pictures give a right fit few marks to find as well. Such a fit is now doubted only where many marks were there to look among and the two pictures do not agree, so one place is no longer parted into two sites for want of marks. A look that could not be made counts for neither, and is tried again by a later run.
+- Microscope images already lined up are fitted again by the next run, once, and fits on few marks are looked at again.
+
+[Sites: one place over time](docs/MEDIA.md#sites-one-place-over-time).
+
+## 0.54.0: sites that several pictures show to be one place
+
+- **Two sites that are one place are offered first.** Where many pairs of pictures, none sure enough alone, lay one site over another in one and the same way, the two are offered to each other before any other, with how many pairs show it and on how many days they were taken. *Same place* then lines up both by those pairs, and *Undo* gives both back. Collator never joins two sites by itself.
+- **A photo in no site is brought to the site it shows** where several pairs of pictures together line it up. The site says how many came so, and *Not this site* takes one out again.
+- **A fit that rests on six marks or fewer is looked at again,** and one that is not borne out no longer joins two places. What a person said of a site, or of a day of its time-lapse, keeps the pictures it is about.
+- The run after an intake does this in its step for the sites, and a time-lapse is made again when its site is joined, parted, or given a picture. A run with nothing new works none of it out again.
+- **Smaller things in the run after an intake.** An assistant's intake says nothing of a capture that a person already answered of. A note of a run that ended early, where it is damaged, no longer stops the status, and a cache folder behind a link that leads nowhere is said to be unwritable. What an earlier version kept of a run is worked out again where it does not hold all that is counted now. The docs say which changes in an add-on's own folder are noticed.
+
+[Several pairs together](docs/MEDIA.md#several-pairs-together).
+
+## 0.53.2: two days that lie on each other stay, whatever was chosen between them
+
+- **A time-lapse keeps two days that lie on each other also where six or more days between them were chosen by hand and lie on nothing.** Pictures far apart in a long time-lapse are not all matched with each other, and pictures that show nothing give nothing to match by. In 0.53.1 either could count as no two days lying together, and one of the two that do was left out as too unlike the other days. Now every pair is matched before that is said.
+- Every time-lapse is made again once, by itself.
+
+[A time-lapse of a site](docs/MEDIA.md#a-time-lapse-of-a-site).
+
+## 0.53.1: pictures that do not lie on each other no longer play as a change
+
+- **Where no two days of a time-lapse lie on each other, one picture is shown.** Two places lined up by mistake, as by the scale printed on an instrument's glass, or a picture laid wrong, played as a change of the place where a site had two days only. Now the best picture is shown, the other days say *too unlike the other days*, and *Show this day* brings each back.
+- A day that changed all over is still shown, since enough of what lies between the changes is found where the other day has it. Where two days or more do lie on each other, nothing is left out that was shown before.
+- **Undo stands on the day it puts back** also while the pictures of the time-lapse are still on their way, and *Show this day* goes to its day also where the page read the site in between. Before, the picture shown could stay on the day beside it.
+- Every time-lapse is made again once, by itself.
+
+[A time-lapse of a site](docs/MEDIA.md#a-time-lapse-of-a-site).
+
+## 0.53.0: an add-on's own step after intake
+
+- **An add-on can prepare its own work by itself.** One that declares `prepares` has a step in the run that starts when photos are taken in, after the time-lapses and before a local model is asked. What waits for it is said by `collator status`, `collator needs`, and `collator media auto --status`, and a lost run is taken up for it too. What goes wrong in it is shown and stops nothing else, and no add-on's code is loaded unless its manifest declares such work.
+- **What still waits for a look is counted.** A labeled photo whose second look had not come was left out, and the status said that everything was prepared.
+- **So is a time-lapse still to be made.** One that cannot be made is counted among the errors of the last run, and waits until its site changes.
+- **Captures that show no surface of their subject can be set apart** when they are registered (`media add --set-apart`, or a package's `"set_apart": true`) or later (`media set-apart`). They stay to be browsed, played, marked, and labeled, and nothing looks through them for places, lines them up, or counts them as waiting. [What shows no surface of the subject](docs/MEDIA.md#what-shows-no-surface-of-the-subject).
+- **Clips not looked through yet are said in more places:** by `media sites`, beside what stopped a run on the Regions tab, and with the time a reading takes, which does not count looking through them.
+- **A run starts at any priority.** One started from a program that already ran at the lowest failed at once. A run that ends before its time is now said, with the kind of error and its place in the code, until one ends well.
+- **A cache folder that cannot be written** is said in a sentence that names the folder.
+
+[Work done by itself](docs/ADDONS.md#work-done-by-itself).
+
+## 0.52.0: a photo dragged to its place
+
+- **Drag to place.** On the Regions tab, a photo dragged onto the figure or the list of regions is placed there. Picked photos go together, a photo dragged out of a group is placed alone, and a site goes by its card. It records what *Place…* and *Elsewhere…* record, with the same *Undo*.
+- While something is dragged, the pointer names the region under it, the regions with sides show them, and the list scrolls near its edges. Letting go anywhere else, or Esc, changes nothing.
+
+[Regions over time](docs/MEDIA.md#regions-over-time).
+
+## 0.51.1: opening a page looks through no new clip
+
+- **A clip is looked through for the first time only when that is asked for,** by taking clips in, with `collator media auto`, `media sites --prepare`, or `media regions --read`, or with the Regions tab's button that asks the local model. Opening a page or a photo tab could start it for clips that were registered another way: with hours of footage, a long run that nobody asked for. Everything else that waits is still prepared when a page is opened, and an intake's run that was lost is still taken up whole. One that an earlier version left unfinished is taken up without its clips' first look, since that version did not keep who had asked.
+- **An intake of photos alone** looks through no clip that was registered before.
+- `collator status`, `collator needs`, `collator media auto --status`, and the Regions tab say how many clips have not been looked through.
+
+[Prepared by itself](docs/MEDIA.md#prepared-by-itself).
+
+## 0.51.0: a place shown changing
+
+- **Time-lapses.** A site seen on two days or more plays as one picture a day, each fading into the next, on the Regions tab and in an open site. The pictures are chosen by how they were taken, never by what they show, and every day left out says why. It plays, pauses, steps, and can be dragged along a line true to the calendar.
+- **Original or Normalized.** One switch shows each photo as it was taken, only cut, turned, and scaled, or bent slightly and lit evenly so that what the days share stays put. Both changes are smooth over the whole window, so no part is reshaped or recolored by itself, and a part that turned redder stays so. A large part that only grew darker can be evened with the light, so *Original* is one key away.
+- **A person's word on a day.** Show another picture for a day, leave a day out, or let Collator choose again, each in the change log with *Undo*, on the tab or with `collator media timelapse`. A word belongs to its own site, and follows its pictures when sites are joined or parted.
+- **A video.** The time-lapse is saved in the workspace's `exports` with its dates, and beside it a list of the pictures it was made from and the days left out.
+- They are made on this computer, in the background once the pictures are lined up, and kept in the workspace's cache.
+
+[A time-lapse of a site](docs/MEDIA.md#a-time-lapse-of-a-site).
+
+## 0.50.0: clips in results pages
+
+- **A results page can show clips.** A `.mp4` in its folder plays in the Results tab, sent in the ranges a player asks for, so a long clip starts at once and can be moved through. It is sealed as the page's pictures are: only the page's own key opens it, and nothing outside its folder is sent.
+- **A file of a results page is opened without following a link** at any step from the top of the disk down, so one put in its place, or in place of a folder above it, after it was found is not sent. A folder that may only be passed through is passed through. A file is found by its name however the address spells it (`a%2Emp4`), and one that cannot be read is not found.
+- **A range is read whatever its case and however long its numbers:** `Bytes=10-19` gets its ten bytes, and a position of thousands of digits is past the end, where it stopped the reply before. This holds for the clips of the Browse tab as well.
+
+[Results pages](docs/MEDIA.md#results-pages).
+
+## 0.49.0: photos prepare themselves
+
+- **Nothing to press after intake.** Taking photos in starts a run in the background that makes everything the photo tabs work out: looks, marks, fits, clip stills, sites, the pictures of each site, and a local model's readings. `collator media auto` starts one by hand, `--wait` sees it through, and `--status` says how far it is; `collator status` and `collator needs` say when photos wait. A run lost to a restart goes on when the page is opened. `media add --no-auto` or `COLLATOR_AUTO=0` leaves it out.
+- **More photos find their region without a person.** A photo takes the place of the site it is lined up in, where a label or a person places that site and a second look at the photo bears it out. The region its nearest look-alikes agree on is offered first, where that look names it too. A place taken from the time falls where the look names another, and a photo set apart lends its place to none beside it. The Regions tab says what each offer rests on.
+- **What is not a picture of the subject is set apart.** A photo of a loose thing, a screen, or a scene is offered no region and says why it is set apart, also where a model labeled it with the region the thing was held against. What a person confirmed keeps a photo from it, and one answer brings a photo back.
+- **Pictures read for their region stay on this computer.** They are sent only in batches that no linked computer can answer. Where the hub cannot promise that, nothing is read, and the command says so.
+- **How long a reading run takes** is learned from the last one, and the run says what is left.
+- **Packages.** A map's region can say that a picture does not tell its parts apart (`"narrow": false`). A package made for a later Collator no longer stops `package available`, the install of the others, the Plugins page, or the regions.
+- The description of how a whole photo looks is kept in the cache instead of in the workspace's folder, and the Regions tab and the sites share it.
+- A command right after another is no longer refused now and then while a program is being started: a lock is let go before its file is closed.
+
+[Regions over time](docs/MEDIA.md#regions-over-time) and [Prepared by itself](docs/MEDIA.md#prepared-by-itself).
+
+## 0.48.0: results pages in Collator's page
+
+- **A Results tab** shows finished results pages, such as `media specimens --page` writes, beside the rest of a workspace. `collator results add FOLDER` puts one there, and `list` and `remove` keep the list. Nothing is written to the workspace or to the page's folder.
+- **Each is sealed from Collator's page:** its scripts reach no record, no key but the one for its own folder, and no other site. The marks a person makes on it are kept with Collator's settings.
+
+[Results pages](docs/MEDIA.md#results-pages).
+
+## 0.47.0: one place over time
+
+- **Sites.** The Regions tab gathers the photos, microscope images, and moments of clips that show one spot, cuts and turns them alike, and steps through them in place from the oldest day to the newest, close or wide, or two days side by side. `collator media sites` and `media site` list them. Views are lined up on this computer by the marks they share, and only where chance would seldom give as many; one that is not lined up says so, and sites that may be one are offered, never joined. Once a site's views are known they are settled together in the background, so that the spot holds still from day to day.
+- **A picture for each day.** A region with no parts is also shown over time as it is, one picture for each day, above its sites. Those pictures are not lined up with each other.
+- **A person's join, where no marks match.** *Same place* between sites that no fit leads between lays one on the other by their windows. The tab and `collator media site` say which pictures are placed so, and not lined up by the pictures.
+- **Clips are read for their places.** Each clip is scanned once, and the sharpest, steadiest moments of each stay on one place stand beside the photos of that place, each opening the clip at its time.
+- **A place read from the picture.** `collator media regions --read`, or a button on the tab, asks a local vision model about the photos and clips nothing places. Only an answer the model itself calls all but certain places one; a less sure one is offered; and it never names a side.
+- **A wide label narrowed to a part.** Where a photo's or clip's labels name only a region with parts, the same run asks which part the picture shows. A part places it only when a second question bears it out; else it is offered, and a person's *Not here* gives back the label's own region.
+- **A person's word on a site.** *Same place*, *Not this site*, turning or lining up a picture by matching points, and choosing the part to show, each in the change log with *Undo*. `media same` and `media apart` give the first two from the terminal. Nothing Collator works out by itself is recorded.
+- **Placed by time more often.** Photos on either side that name parts of one region now lend the region that holds them.
+
+[Sites: one place over time](docs/MEDIA.md#sites-one-place-over-time).
+
+## 0.46.0: a workspace made again from a copy already held
+
+- **`collator host restore --reuse FOLDER` takes each unchanged file from an earlier copy** made by `restore`, and reads only the rest from the store. A reused file is fingerprinted where it lands, like any other, so a copy that was changed gives nothing.
+
+## 0.45.0: a workspace sent to a host, and made again from it
+
+- **`collator host push` copies what a hosted workspace needs into a store,** each file under its fingerprint, so a later push sends only what is new. Drafts, exports, receipts, asks, and private terms stay on the person's computer. A push that stops partway leaves the snapshot before it current.
+- **`collator host restore` makes the workspace again in a new folder,** checking the manifest and every file against its fingerprint, and refusing any path that would leave the folder. The restored files are read-only.
+- `collator host remove` takes a workspace's snapshots out of a store, with every file no other snapshot there names.
+- Only the person pushes or removes. A link inside the workspace stops a push.
+- [Sending a workspace to a host](docs/HOSTED.md#sending-a-workspace-to-a-host).
+
+## 0.44.0: a workspace served read-only to invited viewers
+
+- **`collator viewers` keeps the list of people who may read a hosted copy of a workspace,** each by an email address, with the fences opened to them. A new viewer is given nothing fenced, and every change carries who, when, and why. Only the person changes the list.
+- **`collator host serve` serves a workspace read-only to those viewers,** behind a proxy that signs them in. A viewer searches, reads a place, opens a record, follows a trace, and checks a quote, through the research kernel alone. There is no route that writes, runs a model, or exports.
+- Material under a label that is closed to a viewer is counted and never named, through the same code that keeps fenced material from an assistant. A file that is closed and one that does not exist get the same answer.
+- Every request is written to an audit file before it is answered: who, when, the operation, and the addresses read. Never a search's words or the record's text.
+- Only the person starts the server. It answers only requests addressed to it by a name the person gave, or by this computer's own address.
+- [A workspace hosted read-only](docs/HOSTED.md).
+
 ## 0.43.0: a Mac app
 
 - **Collator can be built as an app.** `python3 mac/package.py` makes `Collator.app` and a disk image from the last commit. The app carries Collator, a Python to run it, and the Mac helpers already built, so a person installs nothing else. Double-clicking it opens Collator in the browser, and closing its window stops it. It needs macOS 14 or later on Apple silicon. [How it is built and signed](docs/APP.md).

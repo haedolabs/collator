@@ -6,6 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from collator import CollatorError, media, page, page_browse, sources, workspace
 from _helpers import TempCache
@@ -42,6 +43,24 @@ class BrowseTests(unittest.TestCase):
         for sid in self.ids.values():
             self.assertEqual(page_browse.picture(self.ws, "thumb", sid)[:2], b"\xff\xd8")
         self.assertEqual(page_browse.picture(self.ws, "large", self.ids[".png"])[:2], b"\xff\xd8")
+
+    def test_a_clip_whose_first_frames_cannot_be_decoded_is_shown_by_the_first_that_can(self):
+        self.ws.profile.fences["health"]["keeps_out"] = []
+        real, asked = media.visual.view, []
+
+        def view(path, requested_ms, side=None):
+            asked.append(requested_ms)
+            if requested_ms is not None and requested_ms < 500:
+                raise CollatorError("AVFoundation could not decode a frame at that time.")
+            return real(path, requested_ms, side)
+
+        with mock.patch.object(media.visual, "view", view):
+            self.assertEqual(page_browse.picture(self.ws, "thumb", self.ids[".mp4"])[:2], b"\xff\xd8")
+            self.assertEqual(asked, [0, 100, 500])
+            with mock.patch.object(page_browse, "OPENING", (0, 100)), self.assertRaises(CollatorError):
+                page_browse.picture(self.ws, "large", self.ids[".mp4"])
+        self.assertEqual(page_browse.picture(self.ws, "thumb", self.ids[".mp4"])[:2], b"\xff\xd8")  # kept
+        self.assertEqual(len(asked), 5)
 
     def test_a_models_description_and_traits_read_as_words(self):
         self.assertEqual(page_browse._said({"text": "None", "grain": "", "quality": "sharp"}), "None. sharp")

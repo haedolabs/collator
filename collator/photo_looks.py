@@ -1,9 +1,9 @@
 """How alike two whole photos look.
 
 A photo's print is Vision's feature print of its whole upright view at four quarter turns, each scaled to unit length
-and averaged, so a photo held another way up lands near itself. It is made once and kept beside its source, under that
-source's fences. Two prints are compared by their distance, from 0 for one picture to 2. Photos that look alike may
-show the same place: that is a lead for a person to accept, and nothing here records it.
+and averaged, so a photo held another way up lands near itself. It is made once and kept in the workspace's cache. Two
+prints are compared by their distance, from 0 for one picture to 2. Photos that look alike may show the same place: that
+is a lead for a person to accept, and nothing here records it.
 
 Prints of different kinds of photo are never compared: `nearest` takes a key for each photo and looks only among those
 that share it.
@@ -33,7 +33,11 @@ BOUNDARIES = ("index", "local")  # a photo closed at either is not read for its 
 
 
 def path(ws, sid, sha256):
-    return ws.sources_dir / sid / "views" / ("look-" + hashlib.sha256(f"{METHOD}:{sha256}".encode()).hexdigest()[:20] + ".f32")
+    """Where a photo's print is, or will be kept: with those of the sites' views in the cache, or beside the source,
+    where versions before this one made it."""
+    name = hashlib.sha256(f"{METHOD}:{sha256}".encode()).hexdigest()
+    beside = ws.sources_dir / sid / "views" / f"look-{name[:20]}.f32"
+    return beside if beside.is_file() else ws.cache_dir / "sites" / "looks" / f"{name[:40]}.f32"
 
 
 def open_to(ws, meta) -> bool:

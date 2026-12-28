@@ -13,7 +13,8 @@ person recorded for a view (its `region`, and the attributes the map names) and 
                  "shapes": [{"region": "door", "side": "left", "d": "M 20 150 h 30 v 90 h -30 Z"}]}]}
 
 A region `within` another is part of it: the handle's photos are the door's too. A `sided` region is one of a pair, told
-apart by a side. `apart` names the kinds of photo that show something taken from the subject, not a region of it: such a
+apart by a side. A region with `"narrow": false` has parts that a picture seldom tells apart, so no reading narrows it to one.
+`apart` names the kinds of photo that show something taken from the subject, not a region of it: such a
 photo belongs to a region only through the photo it goes with, or by a person's word. A figure's shapes are the data of
 SVG paths, drawn as they are given and never run.
 """
@@ -29,6 +30,11 @@ PATH = re.compile(r"[MmLlHhVvCcSsQqTtAaZz0-9eE+\-., \n]{1,4000}")
 QUALIFIERS = ("the", "a", "an", "his", "her", "their", "my", "your", "its", "upper", "lower", "inner", "outer", "middle", "front", "rear")
 MOST_REGIONS, MOST_WORDS, MOST_SHAPES, MOST_VIEWS, MOST_NAMED = 200, 60, 200, 4, 4
 KEYS = {"title", "sides", "regions", "apart", "figure"}
+SIDES_KEYS = {"values", "attribute"}
+REGION_KEYS = {"id", "name", "within", "sided", "words", "narrow"}
+APART_KEYS = {"id", "name", "attribute", "values", "words"}
+VIEW_KEYS = {"name", "width", "height", "shapes"}
+SHAPE_KEYS = {"region", "side", "d"}
 TITLE = "Regions"
 
 
@@ -71,6 +77,8 @@ class Map:
         self._side_words = _pattern(self.sides)
         self._of = re.compile(" of (?:(?:" + "|".join(map(re.escape, (*QUALIFIERS, *self.sides))) + ") ){0,4}")
         self.apart = self._read_apart(data.get("apart", []), attributes)
+        self._attributes = sorted({name for name in (self.side_attribute, *(kind["attribute"] for kind in self.apart)) if name})
+        self._told = {}  # what recorded words were found to say: the same few are said of many photos
         self.figure = self._read_figure(data.get("figure", []))
 
     @staticmethod
@@ -87,7 +95,7 @@ class Map:
     def _read_sides(self, data, attributes):
         if data is None:
             return [], None
-        if (not isinstance(data, dict) or set(data) - {"values", "attribute"} or not isinstance(data.get("values"), list)
+        if (not isinstance(data, dict) or set(data) - SIDES_KEYS or not isinstance(data.get("values"), list)
                 or not 2 <= len(data["values"]) <= 8 or not all(_short(v, 24) and len(plain(v).split()) == 1 for v in data["values"])
                 or len({plain(v) for v in data["values"]}) != len(data["values"])):
             raise CollatorError("A map's sides give 2 to 8 distinct one-word values, such as [\"left\", \"right\"], and optionally "
@@ -102,15 +110,18 @@ class Map:
         if not isinstance(rows, list) or not 1 <= len(rows) <= MOST_REGIONS:
             raise CollatorError(f"A map has 1 to {MOST_REGIONS} regions.")
         regions, by_word = {}, {}
+        self._whole_only = set()  # regions whose parts a picture seldom tells apart, so no reading narrows them
         for row in rows:
-            if (not isinstance(row, dict) or set(row) - {"id", "name", "within", "sided", "words"} or not isinstance(row.get("id"), str)
+            if (not isinstance(row, dict) or set(row) - REGION_KEYS or not isinstance(row.get("id"), str)
                     or not ID.fullmatch(row["id"]) or row["id"] in regions or not _short(row.get("name"))
-                    or type(row.get("sided", False)) is not bool or not (row.get("within") is None or isinstance(row["within"], str))):
-                raise CollatorError("A map's region has a distinct lowercase id and a short name, and optionally within, sided, and words.")
+                    or type(row.get("sided", False)) is not bool or type(row.get("narrow", True)) is not bool or not (row.get("within") is None or isinstance(row["within"], str))):
+                raise CollatorError("A map's region has a distinct lowercase id and a short name, and optionally within, sided, narrow, and words.")
             if row.get("sided") and not self.sides:
                 raise CollatorError(f"Region {row['id']!r} is sided, so the map says which sides there are.")
             key = row["id"]
             regions[key] = {"id": key, "name": row["name"], "within": row.get("within"), "sided": row.get("sided", False)}
+            if not row.get("narrow", True):
+                self._whole_only.add(key)
             for said in dict.fromkeys([plain(row["name"]).strip(), key.replace("_", " "), *_words(row.get("words", []), f"Region {key!r}")]):
                 if by_word.setdefault(said, key) != key:
                     raise CollatorError(f"The map names both {by_word[said]!r} and {key!r} by the word {said!r}.")
@@ -137,7 +148,7 @@ class Map:
             raise CollatorError("A map sets apart up to 8 kinds of photo.")
         out, seen = [], set()
         for row in rows:
-            if (not isinstance(row, dict) or set(row) - {"id", "name", "attribute", "values", "words"} or not isinstance(row.get("id"), str)
+            if (not isinstance(row, dict) or set(row) - APART_KEYS or not isinstance(row.get("id"), str)
                     or not ID.fullmatch(row["id"]) or row["id"] in seen or row["id"] in self.regions or not _short(row.get("name"))
                     or ("attribute" in row) != ("values" in row) or not ("attribute" in row or row.get("words"))):
                 raise CollatorError("A kind set apart has a distinct lowercase id and a short name, and says how it is told: by an "
@@ -159,13 +170,13 @@ class Map:
         out = []
         for view in views:
             size = [view.get(key) for key in ("width", "height")] if isinstance(view, dict) else []
-            if (not isinstance(view, dict) or set(view) - {"name", "width", "height", "shapes"} or not _short(view.get("name"), 40)
+            if (not isinstance(view, dict) or set(view) - VIEW_KEYS or not _short(view.get("name"), 40)
                     or any(type(v) is not int or not 10 <= v <= 4000 for v in size)
                     or not isinstance(view.get("shapes"), list) or not 1 <= len(view["shapes"]) <= MOST_SHAPES):
                 raise CollatorError(f"A figure's view has a name, a width and a height from 10 to 4000, and 1 to {MOST_SHAPES} shapes.")
             shapes = []
             for shape in view["shapes"]:
-                if (not isinstance(shape, dict) or set(shape) - {"region", "side", "d"} or not isinstance(shape.get("region"), str)
+                if (not isinstance(shape, dict) or set(shape) - SHAPE_KEYS or not isinstance(shape.get("region"), str)
                         or shape["region"] not in self.regions or not isinstance(shape.get("d"), str) or not PATH.fullmatch(shape["d"])):
                     raise CollatorError("A figure's shape names a region of the map and gives the data of one SVG path: its commands "
                                         "and numbers, up to 4000 characters.")
@@ -180,9 +191,20 @@ class Map:
         """A region with every region within it."""
         return {key for key, above in self._above.items() if key == region or region in above}
 
+    def narrows(self, region) -> bool:
+        """Whether a picture placed in a region may be read for the part of it that it shows."""
+        return region not in self._whole_only and len(self.under(region)) > 1
+
     def above(self, region) -> list:
         """The regions a region is within, the nearest first."""
         return list(self._above[region])
+
+    def whole(self, region) -> bool:
+        """Whether this is the one region that holds every other."""
+        return len(self.regions) > 1 and len(self.under(region)) == len(self.regions)
+
+    def sided(self, region) -> bool:
+        return self.regions[region]["sided"]
 
     def side(self, text, attributes=None):
         """The side said: by the attribute that holds it, else by the one side named in the words."""
@@ -200,8 +222,22 @@ class Map:
 
         The longest name counts ("lower leg" before "leg"). A name followed by "of" and another describes that other, unless
         it is a part of it: the back of the hand is the hand, and the wrist of the arm is the wrist. A wider region named
-        beside one within it is left to the closer one."""
-        attributes, said = attributes or {}, plain(text)
+        beside one within it is left to the closer one. What is returned is kept for the next view with the same words, so it
+        is read and never changed."""
+        attributes = attributes or {}
+        asked = text, *(attributes.get(name) for name in self._attributes)
+        try:
+            if (found := self._told.get(asked)) is not None:
+                return found
+        except TypeError:  # a value that is no plain word, and is not kept
+            return self._located(text, attributes)
+        found = self._located(text, attributes)
+        if all(value is None or type(value) is str for value in asked):
+            self._told[asked] = found
+        return found
+
+    def _located(self, text, attributes) -> dict:
+        said = plain(text)
         apart = next((kind["id"] for kind in self.apart
                       if (kind["attribute"] and plain(attributes.get(kind["attribute"])).strip() in kind["values"])
                       or (kind["pattern"] and kind["pattern"].search(said))), None)
@@ -232,12 +268,40 @@ def validate(data, attributes=None) -> None:
     Map(data, attributes)
 
 
+def _known(data):
+    """A map with only the fields this Collator reads: a package made for a later one may say more."""
+    def only(value, keys):
+        return {key: some for key, some in value.items() if key in keys} if isinstance(value, dict) else value
+
+    def each(value, keys):
+        return [only(row, keys) for row in value] if isinstance(value, list) else value
+
+    if not isinstance(data, dict):
+        return data
+    data = only(data, KEYS)
+    for name, keys in (("regions", REGION_KEYS), ("apart", APART_KEYS), ("figure", VIEW_KEYS)):
+        if name in data:
+            data[name] = each(data[name], keys)
+    if "sides" in data:
+        data["sides"] = only(data["sides"], SIDES_KEYS)
+    if isinstance(data.get("figure"), list):
+        data["figure"] = [{**view, "shapes": each(view["shapes"], SHAPE_KEYS)} if isinstance(view, dict) and "shapes" in view else view for view in data["figure"]]
+    return data
+
+
 def of(manifest):
-    """The map a package gives, or None."""
+    """The map an installed package gives, or None. A field this Collator does not know is passed over, since the package may
+    be made for a later one; what it does know has to be sound."""
     from .packages import capabilities
 
     spec = capabilities(manifest).get("visual") if manifest else None
-    return Map(spec["map"], spec.get("attributes", {})) if spec and "map" in spec else None
+    if not spec or "map" not in spec:
+        return None
+    try:
+        return Map(_known(spec["map"]), spec.get("attributes", {}))
+    except CollatorError as e:
+        raise CollatorError(f"This Collator cannot read the map of the installed package {manifest.get('id')} {manifest.get('version')}, which may be "
+                            f"made for a later one: {e}") from None
 
 
 def installed(ws, from_log=False) -> dict:

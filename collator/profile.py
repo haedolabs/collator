@@ -150,6 +150,17 @@ class Profile:
     def unfenced(self) -> bool:
         return self.closed is not None
 
+    @property
+    def stored(self) -> "Profile":
+        """The profile the store and every cache are made for: the workspace's own, whoever is reading."""
+        return self
+
+    @property
+    def view_key(self) -> str:
+        """Empty for the workspace's own profile; for one viewer's view, a name for what is open to them, so that
+        nothing kept for one view is ever served to another."""
+        return ""
+
     def opened(self, closed) -> "Profile":
         """This profile in an unfenced workspace: every fence keeps out only what is closed for it there."""
         data = copy.deepcopy(self.data)
@@ -246,6 +257,50 @@ class Profile:
     def twin_fenced(self, labels) -> bool:
         """Fenced text twins sit apart, in text/fenced/, where search and assistants do not look."""
         return self.keeps_out(labels, "index") or self.keeps_out(labels, "ai")
+
+
+    def for_viewer(self, open_labels=()) -> "ViewerProfile":
+        """This profile as one invited viewer meets it: every fence is closed to them except those opened to them by
+        name. What the workspace holds, where its text copies sit, and what search covers stay as they are."""
+        unknown = sorted(set(open_labels) - set(self.fences))
+        if unknown:
+            raise ProfileError([f"No fence named {', '.join(unknown)} in this profile."])
+        return ViewerProfile(self.data, closed=None, as_defined=self.as_defined, open_to=frozenset(open_labels), base=self)
+
+
+@dataclass
+class ViewerProfile(Profile):
+    """A profile read for one invited viewer. A label keeps its material from them unless it was opened to them, whatever
+    the fence itself keeps out: a viewer is asked about at the assistant's boundary, so everything that keeps fenced
+    material from an assistant keeps a closed label's material from this viewer. Search and evidence are unchanged."""
+    open_to: frozenset = frozenset()
+    base: Optional[Profile] = None
+
+    @property
+    def stored(self) -> Profile:
+        return self.base if self.base is not None else Profile(self.data, self.closed, self.as_defined)
+
+    @property
+    def view_key(self) -> str:
+        return "viewer:" + ",".join(sorted(self.open_to))
+
+    def _closed(self, labels) -> list:
+        return [label for label in labels if label not in self.fences or label not in self.open_to]
+
+    def keeps_out(self, labels, boundary: str) -> bool:
+        labels = list(labels)
+        if boundary in ("ai", "local", "export"):
+            return bool(self._closed(labels))
+        return Profile.keeps_out(self, labels, boundary)
+
+    def held_from_reading(self, labels) -> list:
+        return self._closed(list(labels))
+
+    def twin_fenced(self, labels) -> bool:
+        return self.stored.twin_fenced(labels)
+
+    def for_viewer(self, open_labels=()) -> "ViewerProfile":
+        raise ProfileError(["A viewer's view is made from the workspace's own profile."])
 
 
 def builtin_names():

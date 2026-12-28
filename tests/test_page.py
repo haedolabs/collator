@@ -3,14 +3,16 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from collator import addons, page, registry, sources as S
+from collator import CollatorError, addons, page, page_photos, page_regions, page_sites, photo_auto, registry, sources as S
 from collator import workspace as W
 from collator.page import App, start
 
@@ -50,6 +52,45 @@ class PageTests(unittest.TestCase):
             body += f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
         body += f"--{b}--\r\n".encode()
         return self.request(path, body, {"Content-Type": f"multipart/form-data; boundary={b}"})
+
+    def test_a_photo_tab_takes_up_the_run_that_waits_and_asks_once_a_minute(self):
+        ws = W.open_workspace(W.init(self.base / "ws", "research-archive").root)
+        registry.register(ws)
+        self.app, view = App(ws), "?w=" + registry.view_id(ws.root)
+        server, url = start(self.app)
+        self.base_url = url.split("/?")[0]
+        clock, asked = [1000.0], []
+        waits, held = {"looks": 0, "sites": 0}, {"photos": 3, "why": "it did not answer", "again": time.time() + 1800, "set_up": True}
+
+        def listing(tab, after=0):
+            """Ask for a tab's list `after` seconds, and wait for what that sets off to end."""
+            clock[0] += after
+            code, body = self.request("/api/" + tab + view)
+            self.assertEqual(code, 200, body)
+            for one in [t for t in threading.enumerate() if t.name == "collator-prepare"]:
+                one.join(30)
+            return begun.call_count
+
+        try:
+            with patch.object(photo_auto.program, "RUNS", True), patch.dict(os.environ, COLLATOR_AUTO="1"), patch.dict(page._PREPARED, clear=True), \
+                    patch.object(page, "time", Mock(monotonic=lambda: clock[0])), patch.object(photo_auto, "start", return_value=True) as begun, \
+                    patch.object(photo_auto, "waiting", side_effect=lambda ws: asked.append(ws) or dict(waits)), patch.object(photo_auto, "unanswered", side_effect=lambda ws: held), \
+                    patch.object(page_regions, "listing", return_value={}), patch.object(page_sites, "listing", return_value={}), patch.object(page_photos, "queue", return_value={}):
+                self.assertEqual([listing(tab) for tab in ("regions", "sites", "photos")], [0, 0, 0], "nothing waits but what is held back for an hour")
+                self.assertEqual(len(asked), 1, "each request has a page of its own, and the workspace is asked about once")
+                self.assertEqual([listing(tab, 61) for tab in ("regions", "sites", "photos")], [0, 0, 0])
+                self.assertEqual(len(asked), 4)
+                held["again"] = time.time() - 1
+                self.assertEqual((listing("sites", 10), listing("sites", 51)), (0, 1), "the hour is over, and the readings are asked for again")
+                held = None
+                self.assertEqual(listing("regions", 61), 1)
+                waits["sites"] = 2
+                self.assertEqual(listing("photos", 61), 2)
+                with patch.object(photo_auto, "resume", side_effect=CollatorError("the log cannot be read")) as tried:
+                    self.assertEqual((listing("regions", 61), tried.call_count), (2, 1), "the tab opens all the same")
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_the_tab_icon(self):
         """The logo is the page's tab icon: the same for everyone, so it is served without the key, on this computer only."""

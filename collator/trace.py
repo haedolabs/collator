@@ -167,7 +167,14 @@ def trace(ws: Workspace, item: str, as_of: Optional[str] = None, for_assistant: 
                 t["state"] = media.place(ws, loc, as_of=end)
                 if t["state"] is not None:
                     t["made_from"].append(loc.source_id)
-                    t["history"].extend(media.history(ws, loc, as_of=end))
+
+                    def keep(entries):
+                        shown, withheld = _filter_history(ws, entries, asks)
+                        if withheld:
+                            t["history_withheld"] = withheld
+                        return shown
+
+                    t["history"].extend(media.history(ws, loc, as_of=end, keep=keep))
                 else:
                     t["came_from"].append("This visual place did not exist yet.")
                 t["history"] = sorted((h for h in t["history"] if not end or h["at"] <= end), key=lambda h: h["at"])

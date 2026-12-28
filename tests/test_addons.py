@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -80,6 +81,25 @@ class AddOnTests(unittest.TestCase):
         self.assertTrue((GROWTH_RINGS / "addon.json").is_file())
         self.assertEqual(run("addon", "remove", "growth-rings")[0], 2)
 
+    def test_what_is_settled_for_one_piece_of_work_is_looked_up_again_for_the_next(self):
+        kinds = set(addons.modalities())
+        with addons.settled():
+            self.assertEqual(addons.modalities().keys(), kinds)
+            addons.add(GROWTH_RINGS)
+            with addons.settled():
+                self.assertEqual((addons.listed(), addons.modalities().keys()), ([], kinds), "work within that work sees what it saw")
+            other = []
+            thread = threading.Thread(target=lambda: other.extend(addons.listed()))
+            thread.start()
+            thread.join()
+            self.assertEqual(len(other), 1, "another thread's work is its own")
+        self.assertEqual(len(addons.listed()), 1)
+        self.assertGreater(set(addons.modalities()), kinds)
+        with self.assertRaises(ValueError), addons.settled():
+            raise ValueError
+        addons.remove("growth-rings")
+        self.assertEqual((addons.listed(), set(addons.modalities())), ([], kinds))
+
     def test_only_the_person_adds_or_removes_one(self):
         self.assertEqual(run("addon", "add", GROWTH_RINGS, assistant=True)[0], 2)
         self.assertEqual(addons.listed(), [])
@@ -97,7 +117,9 @@ class AddOnTests(unittest.TestCase):
                                     {"addons": {"soil": 1}}, {"datasets": {"plots": "trees"}}, {"relationships": {}},
                                     {"relationships": {"regrown_from": {"inverse": "x"}}}, {"leads": {"about": self.LEAD}},
                                     {"leads": {"regrowth": {**self.LEAD, "relationship": "same_as"}}},
-                                    {"leads": {"regrowth": {**self.LEAD, "relationship": []}}}, {"addons": {"growth-rings": "1.0.0"}})):
+                                    {"leads": {"regrowth": {**self.LEAD, "relationship": []}}}, {"addons": {"growth-rings": "1.0.0"}},
+                                    {"prepares": []}, {"prepares": {"doing": ""}}, {"prepares": {"work": "charting"}}, {"prepares": {"lock": 1}},
+                                    {"prepares": {"lock": "../x"}}, {"prepares": {"lock": "sites"}}, {"prepares": {"lock": "time-lapse"}})):
             with self.subTest(fields=fields), self.assertRaises(CollatorError):
                 addons.add(self.changed(f"bad-{n}", **fields))
         (self.root / "empty").mkdir()
@@ -105,6 +127,20 @@ class AddOnTests(unittest.TestCase):
             with self.assertRaisesRegex(CollatorError, "No add-on could be read"):
                 addons.add(folder)
         self.assertEqual(addons.listed(), [])
+
+    def test_the_name_of_one_of_collators_jobs_is_refused_only_as_a_lock(self):
+        for name in ("sites", "looks"):
+            folder = self.changed(name, id=name, module="own_" + name, commands={}, media_commands={}, extensions={}, modalities={}, relationships={},
+                                  leads={}, datasets={}, prepares=None)
+            data = json.loads((folder / "addon.json").read_text())
+            (folder / "growth_rings").rename(folder / ("own_" + name))
+            with self.assertRaises(CollatorError):
+                (folder / "addon.json").write_text(json.dumps({**data, "prepares": {}}))
+                addons.add(folder)
+            data.pop("prepares", None)
+            (folder / "addon.json").write_text(json.dumps(data))
+            addons.add(folder)
+            self.assertIn(name, [a.id for a in addons.usable()])
 
     def test_two_that_give_the_same_thing_are_not_used_together(self):
         addons.add(GROWTH_RINGS)

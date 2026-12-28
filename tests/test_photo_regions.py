@@ -4,6 +4,7 @@ import contextlib
 import copy
 import io
 import json
+import math
 import os
 import random
 import shutil
@@ -14,7 +15,7 @@ from array import array
 from pathlib import Path
 from unittest import mock
 
-from collator import CollatorError, cli, media, packages, photo_looks, photo_pairs, photo_regions, records, region_maps, sources, workspace
+from collator import CollatorError, addons, cli, media, packages, photo_looks, photo_pairs, photo_regions, photo_seen, records, region_maps, sources, workspace
 from _helpers import TempCache
 from test_media import Model, clip, picture
 
@@ -32,6 +33,13 @@ MAP = {"title": "Vehicle", "sides": {"values": ["left", "right"], "attribute": "
            {"region": "door", "side": "left", "d": "M 140 150 H 160 V 260 H 140 Z"},
            {"region": "door", "side": "right", "d": "M 40 150 H 60 V 260 H 40 Z"}]}]}
 
+# One region holds every other, and the front and the doors have parts of their own.
+PARTS = {"title": "Vehicle", "sides": {"values": ["left", "right"], "attribute": "side"},
+         "regions": [{"id": "car", "name": "Car"}, {"id": "front", "name": "Front", "within": "car"},
+                     {"id": "hood", "name": "Hood", "within": "front"}, {"id": "lamp", "name": "Lamp", "within": "front", "sided": True},
+                     {"id": "door", "name": "Door", "within": "car", "sided": True}, {"id": "handle", "name": "Handle", "within": "door", "sided": True},
+                     {"id": "sill", "name": "Sill", "within": "door", "sided": True}, {"id": "roof", "name": "Roof", "within": "car"}]}
+
 
 def manifest(chart=MAP, version="1.0.0", name="garage", **more):
     visual = {"instructions": "Describe.", "attributes": {"view": VIEWS, "side": SIDES}, **more}
@@ -48,6 +56,159 @@ def view(region, label=None, **attributes):
 def spot(region, label="scratch", **attributes):
     row = {"level": "detail", "region": region, "label": label, "box": [.25, .25, .5, .5]}
     return {**row, "attributes": attributes} if attributes else row
+
+
+class SetApartTests(unittest.TestCase):
+    def setUp(self):
+        for held in (TempCache(), tempfile.TemporaryDirectory()):
+            folder = held.__enter__()
+            self.addCleanup(held.__exit__, None, None, None)
+        self.root = Path(folder)
+        self.ws = workspace.init(self.root / "ws", "research-archive")
+
+    def package(self, **more):
+        (self.root / "package.json").write_text(json.dumps(manifest(name=more.pop("name", "garage"), **more)))
+        packages.install(self.ws, self.root / "package.json")
+
+    def add(self, n, **more):
+        self.ws = workspace.open_workspace(self.ws.root)
+        return media.add(self.ws, [picture(self.root / f"{n}.png", (174, 80, 20 + n))], "car", text="skip", captured_at="2026-03-01T10:00:00", **more)
+
+    def one(self, out):
+        return out["captures"][0]["source_id"]
+
+    def apart(self, sid):
+        return media.is_apart(media._state(self.ws, sid)[sid]["capture"])
+
+    def test_the_registration_says_it_or_else_the_package(self):
+        self.package(name="films", set_apart=True)
+        self.package()
+        for n, (given, apart) in enumerate((({}, False), ({"set_apart": True}, True), ({"set_apart": False}, False), ({"package": "garage"}, False), ({"package": "films"}, True),
+                                            ({"package": "films", "set_apart": False}, False), ({"package": "garage", "set_apart": True}, True))):
+            with self.subTest(given=given):
+                out = self.add(n, **given)
+                self.assertEqual((self.apart(self.one(out)), out["set_apart"], out["clips"]), (apart, int(apart), 0))
+                again = self.add(n, **({"package": given["package"]} if "package" in given else {}))
+                self.assertEqual((self.apart(self.one(out)), again["changed"]), (apart, 0), "it stays as it was registered")
+        self.assertNotIn("set_apart", media._state(self.ws)[self.one(self.add(0))]["capture"], "nothing is written where nothing was said")
+
+    def test_what_an_intake_said_stands_before_a_package_bound_later(self):
+        self.package(name="films", set_apart=True)
+        said = self.one(self.add(1, set_apart=False))
+        self.assertEqual(self.add(1, package="films", why="Bind it")["errors"], [])
+        self.assertFalse(self.apart(said))
+        self.assertIs(media._state(self.ws, said)[said]["capture"]["set_apart"], False)
+        unsaid = self.one(self.add(2))
+        self.assertEqual(self.add(2, set_apart=False)["errors"], [], "it fills in what was unknown, so it takes no reason")
+        self.add(2, package="films", why="Bind it")
+        self.assertFalse(self.apart(unsaid))
+        plain = self.one(self.add(3))
+        self.add(3, package="films", why="Bind it")
+        self.assertTrue(self.apart(plain), "where nothing was said the package decides")
+
+    def test_a_change_takes_a_reason(self):
+        sid = self.one(self.add(1))
+        out = self.add(1, set_apart=True)
+        self.assertEqual((out["registered"], self.apart(sid)), (0, False))
+        self.assertIn("Give a reason", out["errors"][0]["reason"])
+        self.assertEqual(self.add(1, set_apart=True, why="Another thing")["changed"], 1)
+        self.assertTrue(self.apart(sid))
+        self.assertEqual(self.add(1, set_apart=False, why="No, the car")["changed"], 1)
+        self.assertFalse(self.apart(sid))
+        self.package(name="films", set_apart=True)
+        self.assertIn("Give a reason", self.add(1, package="films", set_apart=True)["errors"][0]["reason"])
+        self.assertEqual(self.add(1, package="films")["errors"], [], "what was said of it stands before a package's word")
+        self.assertFalse(self.apart(sid))
+        with self.assertRaisesRegex(CollatorError, "set_apart"):
+            self.package(name="other", set_apart="yes")
+        for odd in ("yes", 1, 0, "subject"):
+            with self.subTest(odd=odd), self.assertRaisesRegex(CollatorError, "true or false"):
+                self.add(2, set_apart=odd)
+
+    def test_what_is_registered_is_set_apart_and_put_back_in_one_change(self):
+        ids = [self.one(self.add(n)) for n in range(3)]
+        out = media.set_apart(self.ws, ids[:1], "car", "A screen")
+        self.assertEqual((out["changed"], [self.apart(sid) for sid in ids]), (1, [True, False, False]))
+        out = media.set_apart(self.ws, [], "car", "All of an event")
+        self.assertEqual((out["changed"], out["already"], [self.apart(sid) for sid in ids]), (3, 0, [True] * 3), "the one set apart already is now so with its subject")
+        self.assertEqual(media._state(self.ws)[ids[1]]["capture"]["captured_at"], "2026-03-01T10:00:00")
+        self.assertEqual(media.set_apart(self.ws, ids, "car", "They show it", undo=True)["changed"], 3)
+        self.assertFalse(any(map(self.apart, ids)))
+        for subject, some, said in (("bus", [], "Nothing is registered to bus"), ("bus", ids, "None of these is registered to bus")):
+            with self.assertRaisesRegex(CollatorError, said):
+                media.set_apart(self.ws, some, subject, "x")
+        with self.assertRaises(CollatorError):
+            media.set_apart(self.ws, ids, "car", " ")
+        media.set_apart(self.ws, ids[:1], "car", "A screen")
+        media.unregister(self.ws, ids[:1], "car", "a slip")
+        media.unregister(self.ws, ids[:1], "car", "no slip", undo=True)
+        self.assertTrue(self.apart(ids[0]), "it comes back as it was")
+
+    def test_a_whole_subject_is_set_apart_with_what_comes_later(self):
+        ids = [self.one(self.add(n)) for n in range(3)]
+        media.set_apart(self.ws, ids[:1], "car", "A screen")
+        self.assertFalse(self.apart(self.one(self.add(3))), "said of one alone it says nothing of the next")
+        before = len(self.ws.records_log.read_text().splitlines())
+        out = media.set_apart(self.ws, [], "car", "All of an event")
+        self.assertEqual((out["changed"], out["already"]), (4, 0))
+        added = [json.loads(line) for line in self.ws.records_log.read_text().splitlines()[before:]]
+        self.assertEqual(({row["why"] for row in added}, {row["batch"]["count"] for row in added}), ({"All of an event"}, {4}))
+        self.assertEqual(media.set_apart(self.ws, [], "car", "Again")["already"], 4)
+        later = self.one(self.add(4))
+        self.assertTrue(self.apart(later))
+        shown = self.one(self.add(5, set_apart=False))
+        self.assertFalse(self.apart(shown), "its intake said otherwise")
+        self.package(set_apart=False)
+        self.assertTrue(self.apart(self.one(self.add(6, package="garage"))), "the subject's word comes before a package's")
+        self.assertEqual(self.add(4, set_apart=True)["changed"], 0)
+        media.set_apart(self.ws, [later], "car", "This one shows it", undo=True)
+        self.assertTrue(self.apart(self.one(self.add(7))), "one put back alone leaves the subject as it was")
+        self.assertFalse(self.apart(later))
+        media.set_apart(self.ws, [], "car", "They show it", undo=True)
+        self.assertFalse(any(media.is_apart(item["capture"]) for item in media._state(self.ws).values()))
+        self.assertFalse(self.apart(self.one(self.add(8))))
+
+    def test_the_word_on_a_subject_goes_with_the_last_capture_it_was_said_of(self):
+        with self.assertRaisesRegex(CollatorError, "Nothing is registered to car"):
+            media.set_apart(self.ws, [], "car", "Nothing of it yet")
+        self.assertFalse(self.apart(first := self.one(self.add(0))), "what was refused is not kept")
+        self.assertTrue(media.set_apart(self.ws, [], "car", "All of an event")["later"])
+        second = self.one(self.add(1))
+        media.unregister(self.ws, [first], "car", "a slip")
+        self.assertTrue(self.apart(third := self.one(self.add(2))), "one it was said of is left")
+        media.unregister(self.ws, [second, third], "car", "slips")
+        self.assertFalse(self.apart(self.one(self.add(3))))
+        media.unregister(self.ws, [first], "car", "no slip", undo=True)
+        self.assertTrue(self.apart(first), "it comes back as it was")
+        self.assertFalse(self.apart(self.one(self.add(4))), "and says nothing of the next")
+        media.set_apart(self.ws, [], "car", "All of an event")
+        everyone = [sid for sid, item in media._state(self.ws).items()]
+        media.unregister(self.ws, everyone, "car", "a slip")
+        media.unregister(self.ws, everyone, "car", "no slip", undo=True)
+        self.assertTrue(self.apart(self.one(self.add(5))), "all of them taken back by mistake come back with it")
+        media.unregister(self.ws, [first], "car", "a slip")
+        self.assertFalse(media.set_apart(self.ws, [], "car", "They show it", undo=True)["later"])
+        media.unregister(self.ws, [first], "car", "no slip", undo=True)
+        self.assertEqual((self.apart(first), self.apart(self.one(self.add(6)))), (True, False))
+
+    def test_nothing_reads_or_places_it_and_a_person_says_where_it_came_from(self):
+        self.package()
+        with mock.patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+            near, sid = self.one(self.add(1, package="garage", modality="photo")), self.one(self.add(2, package="garage", modality="photo", set_apart=True))
+            photo_regions.answer(self.ws, [near], "roof")
+            found = photo_regions.index(self.ws)
+            self.assertEqual(found["photos"][sid]["places"], [], "one taken with it places it nowhere")
+            self.assertEqual((found["photos"][sid]["apart"], found["looks"]["of"], found["maps"][0]["counts"]["registered_apart"]), (photo_regions.REGISTERED, 1, 1))
+            photo_regions.answer(self.ws, [sid], "door", "left")
+            card = photo_regions.index(self.ws)["photos"][sid]
+            self.assertEqual((card["apart"], card["places"][0]["region"]), (photo_regions.REGISTERED, "door"))
+            self.assertEqual(photo_regions.catch_up(self.ws)["of"], 1)
+            row, = photo_regions.outline(photo_regions.index(self.ws), media._state(self.ws))
+            self.assertEqual((row["set_apart"], row["registered_apart"]), (1, 1))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.main(["media", "regions", "-w", str(self.ws.root)])
+            self.assertIn("Of those set apart: 1 as they were registered.", out.getvalue())
 
 
 class MapTests(unittest.TestCase):
@@ -68,6 +229,13 @@ class MapTests(unittest.TestCase):
         self.assertEqual(self.where("tires"), ([("wheel", None)], None))
         for nowhere in ("unknown", "", "paint", "indoors", "roofing"):
             self.assertEqual(self.where(nowhere), ([], None), nowhere)
+
+    def test_words_met_again_are_read_the_same_with_the_same_attributes_alone(self):
+        chart = self.chart()
+        asked = [("door", {}), ("door", {"side": "left"}), ("door", {"side": "right"}), ("door", {"view": "part"}), ("door", {"other": "left"}), ("door", None),
+                 ("left door", {}), (None, {}), (1, {}), (True, {}), (["door"], {}), ("door", {"side": ["left"]}), ("door", {"side": 1}), ("door", {"side": True})]
+        for said in asked * 2:
+            self.assertEqual(chart.locate(*said), self.chart().locate(*said), said)
 
     def test_the_closest_name_stands_and_a_name_before_of_describes_what_follows(self):
         self.assertEqual(self.where("left door, handle"), ([("handle", "left")], None))
@@ -96,6 +264,13 @@ class MapTests(unittest.TestCase):
         self.assertEqual(shown["regions"][1], {"id": "hood", "name": "Hood", "within": "front", "sided": False})
         self.assertNotIn("bonnet", json.dumps(shown))
 
+    def test_a_region_may_say_that_a_picture_does_not_tell_its_parts_apart(self):
+        regions = [{"id": "door", "name": "Door", "narrow": False}, {"id": "sill", "name": "Sill", "within": "door"},
+                   {"id": "front", "name": "Front"}, {"id": "hood", "name": "Hood", "within": "front"}]
+        chart = self.chart(regions=regions, figure=[])
+        self.assertEqual([key for key in chart.regions if chart.narrows(key)], ["front"])
+        self.assertNotIn("narrow", json.dumps(chart.shown()))
+
     def test_a_malformed_map_is_refused(self):
         region = {"id": "roof", "name": "Roof"}
         for bad in (
@@ -104,7 +279,7 @@ class MapTests(unittest.TestCase):
                 {"regions": [{"id": "a", "name": "A", "within": "b"}, {"id": "b", "name": "B", "within": "a"}]},
                 {"regions": [region, {"id": "top", "name": "roof"}]}, {"regions": [region, {"id": "top", "name": "Top", "words": ["Roof"]}]},
                 {"regions": [{**region, "words": "roof"}]}, {"regions": [{**region, "words": ["  "]}]}, {"regions": [{**region, "color": "red"}]},
-                {"regions": [{**region, "sided": True}], "sides": None}, {"regions": [{**region, "sided": "yes"}]},
+                {"regions": [{**region, "sided": True}], "sides": None}, {"regions": [{**region, "sided": "yes"}]}, {"regions": [{**region, "narrow": "no"}]},
                 {"regions": [{"id": "left", "name": "Left"}]}, {"sides": {"values": ["left"]}}, {"sides": {"values": ["left", "Left"]}},
                 {"sides": {"values": ["port side", "starboard"]}}, {"sides": {"values": ["left", "right"], "attribute": "hand"}},
                 {"sides": {"values": ["port", "starboard"], "attribute": "side"}}, {"title": ""}, {"title": "x" * 41}, {"extra": 1},
@@ -123,6 +298,38 @@ class MapTests(unittest.TestCase):
                 {"figure": [{"name": "Above", "width": 200, "height": 400, "shapes": [{"region": "roof", "d": "M" * 4001}]}]}):
             with self.subTest(bad=str(bad)[:70]), self.assertRaises(CollatorError):
                 self.chart(**bad)
+
+    def newer(self):
+        """The invented map as a later Collator's package might give it, with a field more at every level."""
+        more = lambda rows: [{**row, "tint": "red"} for row in rows]  # noqa: E731
+        return {**MAP, "layers": 2, "sides": {**MAP["sides"], "order": 1}, "regions": more(MAP["regions"]), "apart": more(MAP["apart"]),
+                "figure": [{**one, "tint": "red", "shapes": more(one["shapes"])} for one in MAP["figure"]]}
+
+    def test_an_installed_map_from_a_later_package_is_read_without_what_is_not_known(self):
+        self.assertEqual(region_maps.of(manifest(self.newer())).shown(), region_maps.of(manifest()).shown())
+        with self.assertRaisesRegex(CollatorError, "cannot read the map of the installed package garage 9.0.0, which may be made for a later one: "):
+            region_maps.of(manifest({**MAP, "regions": [{"id": "roof", "title": "Roof"}]}, "9.0.0"))
+
+    def test_a_later_package_is_refused_by_name_and_hides_no_other(self):
+        with TempCache(), tempfile.TemporaryDirectory() as tmp:
+            for name, chart in (("garage", self.newer()), ("shed", MAP)):
+                folder = Path(tmp) / "packages" / name
+                folder.mkdir(parents=True)
+                (folder / "package.json").write_text(json.dumps(manifest(chart, name=name)))
+            unread = {}
+            self.assertEqual(list(packages.offered(Path(tmp), unread)), ["shed"])
+            self.assertRegex(unread["garage"], "unknown field or capability .* A later Collator may know it")
+            offered = packages.offered
+            with mock.patch.object(packages, "offered", lambda unread=None: offered(Path(tmp), unread)):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    codes = cli.main(["package", "available"]), cli.main(["package", "available", "--json"])
+                self.assertEqual(codes, (0, 0), err.getvalue())
+                self.assertIn("garage is left out: this Collator cannot read it.", out.getvalue())
+                ws = workspace.init(Path(tmp) / "study", "research-archive")
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(cli.main(["package", "install", "garage", "--why", "x", "-w", str(ws.root)]), 2)
+                self.assertIn("This Collator cannot read the package garage.", err.getvalue())
 
     def test_a_value_of_the_wrong_kind_anywhere_in_a_map_is_refused_or_read(self):
         odd = (None, True, 0, 1.5, "", "x", [], [[]], {}, {"a": 1}, ["left"], "x" * 5000)
@@ -244,6 +451,21 @@ class RegionTests(unittest.TestCase):
         photo_labels.rename(self.ws, "region", ["lid"], "hood", "what it is called", "Robin")
         self.assertEqual(self.places(sid), [("hood", None, "label")])
 
+    def test_the_add_ons_are_looked_up_once_for_a_listing_and_again_for_the_next(self):
+        for n in range(4):
+            self.take(f"10:00:0{n}", view("roof"))
+        state = media._state(self.ws)
+        for work in (lambda: self.found(state=state), lambda: photo_pairs.suggest(self.ws, state=state)):
+            with mock.patch.object(addons, "_stamp", side_effect=addons._stamp) as stamped:
+                work()
+                once = stamped.call_count
+                self.take("12:00:00")
+                state = media._state(self.ws)
+                stamped.reset_mock()
+                work()
+            self.assertEqual(stamped.call_count, once, "no more for more photos, and no fewer the second time")
+            self.assertGreater(once, 0)
+
     def test_photos_taken_seconds_apart_share_a_place_where_their_neighbors_agree(self):
         a = self.take("10:00:00", view("left door"))
         b = self.take("10:00:20")
@@ -273,6 +495,310 @@ class RegionTests(unittest.TestCase):
         run = [self.take("11:00:00", view("hood"))] + [self.take(f"11:0{n // 60}:{n % 60:02d}") for n in range(20, 200, 20)]
         self.assertEqual([bool(self.places(sid)) for sid in run], [True, True] + [False] * 8)
 
+    def site(self, place, basis, *views, side=None, map="garage"):
+        """A site as photo_sites.index gives it, as far as a place by it goes: each view a source and how it lies."""
+        fits = {"fit": {"basis": "marks", "sure": .834}, "window": {"basis": "window", "sure": 0}, None: None}
+        return {"id": "site-1", "map": map, "place": {"region": place, "side": side, "basis": basis},
+                "views": [{"source": sid, "kind": kind, "fit": fits[fit]} for sid, kind, fit in views]}
+
+    def test_a_photo_lined_up_in_a_site_takes_the_sites_place(self):
+        self.install(PARTS, "2.0.0")
+        labeled, loose = self.take("10:00:00", view("left handle")), self.take("12:00:00")
+        beside, near = self.take("14:00:00", view("roof")), self.take("14:00:10")
+        lined = [(sid, "photo", "fit") for sid in (labeled, loose, near)]
+
+        def places(site, sid=loose, **more):
+            return self.places(sid, sites=[site], **more)
+
+        self.assertEqual(self.places(loose), [])
+        for basis in ("label", "said", "seen"):
+            card = self.found(sites=[self.site("handle", basis, *lined)])["photos"][loose]
+            self.assertEqual((card["places"], card.get("offers")), ([], None), "no second look says yet what it is of")
+        for sid in (loose, near):
+            self.looked(sid, None)
+        self.assertEqual(places(self.site("handle", "label", *lined, side="left")), [("handle", None, "site")], "a label's side is not taken")
+        self.assertEqual(places(self.site("handle", "said", *lined, side="left")), [("handle", "left", "site")], "a person's is")
+        found = self.found(sites=[self.site("handle", "label", *lined)])
+        self.assertEqual(found["photos"][loose]["places"], [{"region": "handle", "side": None, "basis": "site", "site": "site-1", "sure": .83}])
+        self.assertEqual(found["photos"][labeled]["places"][0]["basis"], "label")
+        self.assertEqual(found["photos"][near]["places"][0]["basis"], "site", "what is lined up goes before the time")
+        self.assertEqual((found["maps"][0]["counts"]["site"], photo_regions.outline(found, media._state(self.ws))[0]["site"]), (2, 2))
+        self.assertEqual(places(self.site("handle", "label", *lined), beside), [("roof", None, "label")])
+        for basis in ("near", None):
+            self.assertEqual(places(self.site("handle", basis, *lined)), [], "a site placed by a lead lends nothing")
+        self.assertEqual(places(self.site("car", "label", *lined)), [], "nor does the whole subject")
+        self.assertEqual(places(self.site(None, None, *lined)), [])
+        for kind, fit in (("photo", None), ("photo", "window"), ("still", "fit")):
+            self.assertEqual(places(self.site("handle", "label", (loose, kind, fit))), [], (kind, fit))
+        self.assertEqual(places(self.site("handle", "label", *lined, map="other")), [])
+        self.say(loose, "door", "no")
+        self.assertEqual(places(self.site("handle", "label", *lined)), [], "a person's no stands before it")
+
+    def test_a_site_placed_by_a_reading_alone_only_offers(self):
+        self.install(PARTS, "2.0.0")
+        read, loose, beside = self.take("10:00:00"), self.take("12:00:00"), self.take("14:00:10")
+        self.take("14:00:00", view("roof"))
+        lined = [(sid, "photo", "fit") for sid in (read, loose, beside)]
+        self.looked(loose, None)
+        for basis in ("seen", "heard", "matched"):
+            card = self.found(sites=[self.site("handle", basis, *lined, side="left")])["photos"]
+            self.assertEqual((card[loose]["places"], card[loose]["offers"]), ([], [{"region": "handle", "side": None, "site": "site-1", "sure": .83}]), basis)
+            self.assertEqual(([p["region"] for p in card[beside]["places"]], card[beside].get("offers")), (["roof"], None), "a place it has stays")
+        self.looked(loose, None, "thing")
+        self.assertNotIn("offers", self.found(sites=[self.site("handle", "seen", *lined)])["photos"][loose])
+        self.looked(loose, None)
+        self.say(loose, "door", "no")
+        self.assertNotIn("offers", self.found(sites=[self.site("handle", "seen", *lined)])["photos"][loose])
+
+    def test_a_site_lends_the_region_its_labels_name_and_offers_the_part(self):
+        self.install(PARTS, "2.0.0")
+        labeled, loose = self.take("10:00:00", view("left door")), self.take("12:00:00")
+        self.looked(loose, None)
+        site = self.site("handle", "label", *((sid, "photo", "fit") for sid in (labeled, loose)))
+        card = self.found(sites=[site])["photos"][loose]
+        self.assertEqual([p["region"] for p in card["places"]], ["door"], "the part is what a model read, not what the label says")
+        self.assertEqual(card["offers"], [{"region": "handle", "side": None, "site": "site-1", "sure": .83}])
+
+    def test_a_photo_of_a_loose_thing_takes_no_place_from_the_site_under_it(self):
+        self.install(PARTS, "2.0.0")
+        labeled, loose = self.take("10:00:00", view("hood")), self.take("12:00:00")
+        site = self.site("hood", "label", *((sid, "photo", "fit") for sid in (labeled, loose)))
+        self.looked(loose, None, "thing")
+        self.assertEqual((self.places(loose, sites=[site]), self.found(sites=[site])["photos"][loose]["of"]), ([], "thing"))
+        self.looked(loose, None)
+        self.assertEqual(self.places(loose, sites=[site]), [("hood", None, "site")])
+        self.looked(labeled, None, "thing")
+        self.assertEqual(self.places(loose, sites=[site]), [], "nor does such a photo give one")
+
+    def test_a_place_by_a_site_is_not_lent_by_time_or_look(self):
+        self.install(PARTS, "2.0.0")
+        lined, beside = self.take("10:00:00"), self.take("10:00:10")
+        self.looked(lined, None)
+        for sid in (lined, beside):
+            self.look(sid, 1.0, 0.0)
+        found = self.found(sites=[self.site("hood", "label", (lined, "photo", "fit"))])["photos"]
+        self.assertEqual((len(found[lined]["places"]), found[beside]["places"], found[beside].get("offers")), (1, [], None))
+
+    def looked(self, sid, region, of="surface", first=None):
+        """Both looks at a photo, as a model gave them."""
+        state = media._state(self.ws)
+        digest = photo_seen._charts(self.ws, state)[sid][1]
+        for again, got in ((None, {"region": first, "sure": .3 if first else 0.0}), (photo_seen.second, {"region": region, "sure": .97, "of": of})):
+            path = photo_seen._place(self.ws, sources.load_meta(self.ws, sid), None, digest, again=again)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**got, "side": None, "model": "reader"}))
+
+    def borne(self, sid, **more):
+        """The regions a photo is placed in by the look-alikes that agree, where nothing else places it."""
+        places = self.found(**more)["photos"][sid]["places"]
+        self.assertEqual({p["basis"] for p in places} - {"alike"}, set())
+        return [p["region"] for p in places]
+
+    def test_look_alikes_that_agree_place_a_photo_where_the_picture_bears_them_out(self):
+        self.install(PARTS, "2.0.0")
+        labeled = [self.take(f"{hour:02d}:00:00", view(name)) for hour, name in ((8, "left lamp"), (9, "hood"), (10, "front"))]
+        loose, two = self.take("12:00:00"), self.take("14:00:00")
+        for n, sid in enumerate([*labeled, loose, two]):
+            self.look(sid, 1.0, n / 50)
+        self.assertEqual((self.places(loose), len(self.found()["photos"][loose]["offers"])), ([], 1), "a look alone only offers")
+        self.assertEqual(self.found()["unchecked"], sorted(labeled))
+        self.looked(loose, "front")
+        self.assertEqual(self.borne(loose), [], "what the look-alikes are of is not known yet")
+        for sid in labeled:
+            self.looked(sid, "roof")
+        self.assertEqual(self.found()["unchecked"], [])
+        for region, of, stands in ((None, "surface", []), ("roof", "surface", []), ("front", "thing", []), ("car", "surface", []),
+                                   ("hood", "surface", ["front"]), ("front", "surface", ["front"])):
+            self.looked(loose, region, of)
+            self.assertEqual(self.borne(loose), stands, (region, of))
+        found = self.found()
+        place, = found["photos"][loose]["places"]
+        self.assertEqual((place["sure"] > .9, sorted(place["like"]), place["from"], place["side"], "offers" in found["photos"][loose]),
+                         (True, sorted(labeled), place["like"][0], None, False))
+        self.assertEqual((found["maps"][0]["counts"]["alike"], photo_regions.outline(found, media._state(self.ws))[0]["alike"]), (1, 1))
+        self.assertEqual(self.borne(two), [])
+        self.assertEqual(self.borne(loose, seen=False), [])
+        self.looked(labeled[1], None, "thing")
+        self.assertEqual(self.borne(loose), [], "a photo of a thing at the front says nothing of the front")
+        self.looked(labeled[1], None)
+        self.say(labeled[0], "roof")
+        self.assertEqual(self.borne(loose), [], "one of the nearest is of another region")
+        self.say(labeled[0], "roof", None)
+        self.assertEqual(self.borne(loose), ["front"])
+        self.say(loose, "front", "no")
+        self.assertEqual((self.borne(loose), [o["region"] for o in self.found()["photos"][loose].get("offers", [])]), ([], []), "a person's no outlasts the look")
+        self.say(loose, "front", None)
+        self.say(loose, "roof")
+        self.assertEqual(self.places(loose), [("roof", None, "said")], "and a person's word stands in its place")
+
+    def test_a_place_by_a_look_is_lent_to_no_other_photo(self):
+        self.install(PARTS, "2.0.0")
+        labeled = [self.take(f"{hour:02d}:00:00", view("hood")) for hour in (8, 9, 10)]
+        placed, beside, alike = self.take("12:00:00"), self.take("12:00:10"), self.take("14:00:00")
+        # Along an arc: the photo a look places is near all three labeled ones, and the last is near it and two of them.
+        for sid, turn in ((labeled[0], 0.0), (labeled[1], 0.3), (labeled[2], 0.3), (placed, 0.4), (alike, 0.7), (beside, 2.0)):
+            self.look(sid, math.cos(turn), math.sin(turn))
+            self.looked(sid, "hood")
+        self.assertEqual((self.borne(placed), self.places(beside), self.borne(alike)), (["hood"], [], []))
+
+    def test_the_offers_stand_in_the_order_of_their_strength(self):
+        self.install(PARTS, "2.0.0")
+        labeled = [self.take(f"{hour:02d}:00:00", view("hood")) for hour in (8, 9, 10)]
+        nearest, loose = self.take("11:00:00", view("roof")), self.take("12:00:00")
+        for n, sid in enumerate((loose, nearest, *labeled)):
+            self.look(sid, 1.0, n / 50)
+        for sid in labeled:
+            self.looked(sid, "hood")
+        self.looked(nearest, None, "thing")
+        self.looked(loose, "handle", first="handle")
+        site = self.site("door", "seen", (loose, "photo", "fit"))
+        card = self.found(sites=[site])["photos"][loose]
+        self.assertEqual((card["places"], [o["region"] for o in card["offers"]]), ([], ["roof", "door"]), "the three that agree place nothing against the second look")
+
+    def test_look_alikes_too_few_or_too_far_place_nothing(self):
+        self.install(PARTS, "2.0.0")
+        labeled = [self.take(f"{hour:02d}:00:00", view("hood")) for hour in (8, 9, 10)]
+        loose = self.take("12:00:00")
+        for sid in (*labeled, loose):
+            self.looked(sid, "hood")
+        for sid in (*labeled[:2], loose):
+            self.look(sid, 1.0, 0.0)
+        self.assertEqual(self.borne(loose), [])
+        self.look(labeled[2], 1.0, 1.0)
+        self.assertEqual(self.borne(loose), [], "the third is too far")
+        nearer = self.take("11:00:00", view("hood"))
+        self.looked(nearer, "hood")
+        self.look(nearer, 1.0, 0.1)
+        self.assertEqual(self.borne(loose), ["hood"])
+
+    def test_the_measure_asks_where_the_nearest_agree(self):
+        self.install(PARTS, "2.0.0")
+        for hour, (name, away) in enumerate((("hood", 0.0), ("hood", .02), ("hood", .04), ("hood", .06), ("roof", .3))):
+            sid = self.take(f"{hour + 8:02d}:00:00", view(name))
+            self.look(sid, 1.0, away)
+            self.looked(sid, "hood")
+        self.assertEqual(photo_regions.evaluate(self.ws)["agreed"], {"same": 4, "within": 0, "other": 1})
+
+    def test_a_place_by_the_time_falls_where_a_second_look_names_another(self):
+        self.install(PARTS, "2.0.0")
+        self.take("10:00:00", view("hood"))
+        beside = self.take("10:00:10")
+        for region, of, places, offers in (("front", "surface", ["hood"], []), ("hood", "surface", ["hood"], []), ("roof", "surface", [], ["hood"]),
+                                           (None, "surface", [], ["hood"]), ("hood", "thing", [], [])):
+            self.looked(beside, region, of)
+            card = self.found()["photos"][beside]
+            self.assertEqual(([p["region"] for p in card["places"]], [o["region"] for o in card.get("offers", [])], card["apart"]),
+                             (places, offers, "thing" if of == "thing" else None), (region, of))
+        self.assertEqual(self.places(beside, seen=False), [("hood", None, "near")])
+        self.say(beside, "hood")
+        card = self.found()["photos"][beside]
+        self.assertEqual((card["apart"], [p["basis"] for p in card["places"]]), (None, ["said"]))
+
+    def test_what_is_set_apart_takes_no_place_from_the_time(self):
+        self.install({**PARTS, "apart": MAP["apart"]}, "2.0.0")
+        hood = self.take("10:00:00", view("hood", view="vehicle"))
+        part, plain = self.take("10:00:10", view("loose bolt", view="part")), self.take("10:00:20")
+        labeled = self.take("10:00:15", view("roof"))
+        self.looked(labeled, None, "thing", first="roof")
+        path = photo_seen._place(self.ws, sources.load_meta(self.ws, labeled), None, photo_seen._charts(self.ws, media._state(self.ws))[labeled][1])
+        path.write_text(json.dumps({"region": None, "sure": .9, "of": "thing", "side": None, "model": "reader"}))
+        flake = self.close("10:00:30", view("flake", view="part"))
+        image = self.close("10:00:40")
+        found = self.found()["photos"]
+        self.assertEqual([found[sid]["apart"] for sid in (hood, part, labeled, plain, flake, image)], [None, "part", "thing", None, "part", None])
+        for sid in (part, labeled, flake):
+            self.assertEqual((found[sid]["places"], found[sid].get("offers")), ([], None))
+        self.assertEqual([[(p["region"], p["basis"]) for p in found[sid]["places"]] for sid in (plain, image)], [[("hood", "near")]] * 2)
+        self.say(part, "hood")
+        self.assertEqual(self.places(part), [("hood", None, "said")])
+
+    def test_what_is_set_apart_gives_no_place_by_the_time(self):
+        part, beside = self.take("10:00:00", view("roof", view="part")), self.take("10:00:10")
+        self.assertEqual((self.places(part), self.places(beside)), ([("roof", None, "label")], []))
+        self.say(part, "roof")
+        self.assertEqual((self.places(part), self.places(beside)), ([("roof", None, "said")], []), "a person says where it came from")
+        self.take("09:59:50", view("hood"))
+        self.assertEqual(self.places(beside), [("hood", None, "near")], "nor does it stand between two that agree")
+
+    def test_a_persons_word_stands_beside_a_look_that_stays_as_it_was(self):
+        self.install(PARTS, "2.0.0")
+        labeled, loose = self.take("10:00:00", view("hood")), self.take("12:00:00", spot("somewhere", "dent"))
+        self.looked(loose, None, "thing")
+        site = self.site("hood", "label", *((sid, "photo", "fit") for sid in (labeled, loose)))
+        self.assertEqual(self.places(loose, sites=[site]), [])
+        media.review(self.ws, f"{loose}#image/obs:1", {}, "reviewed", "it is on the car", "Robin")
+        self.assertEqual(self.places(loose, sites=[site]), [("hood", None, "site")], "a person said it is of the car, so its site places it")
+        meta = sources.load_meta(self.ws, loose)
+        self.assertEqual(photo_seen.seconds(self.ws, {loose: meta})[loose]["of"], "thing", "the look is still what the model said")
+
+    def test_what_a_person_confirmed_is_not_set_apart_by_a_look(self):
+        self.install({**PARTS, "apart": MAP["apart"]}, "2.0.0")
+        confirmed, labeled, unasked = self.take("08:00:00", spot("somewhere", "dent")), self.take("10:00:00", view("roof"), spot("somewhere", "dent")), self.take("12:00:00", spot("somewhere", "dent"))
+        part = self.take("14:00:00", view("bench"))
+        for sid in (confirmed, labeled, unasked, part):
+            self.looked(sid, None, "thing")
+        self.assertEqual([self.found()["photos"][sid]["apart"] for sid in (confirmed, unasked, part)], ["thing"] * 3)
+        for sid, n in ((confirmed, 1), (labeled, 2)):
+            media.review(self.ws, f"{sid}#image/obs:{n}", {}, "reviewed", "it is on the car", "Robin")
+        media.review(self.ws, f"{part}#image/obs:1", {"view": "part"}, "reviewed", "it is off the car", "Robin")
+        found = self.found()
+        cards = found["photos"]
+        self.assertEqual([(cards[sid]["apart"], "of" in cards[sid]) for sid in (confirmed, labeled, unasked, part)], [(None, False), (None, False), ("thing", True), ("part", False)])
+        self.assertEqual(self.places(labeled), [("roof", None, "label")])
+        self.assertEqual(found["unchecked"], [], "and it is not asked about again")
+        media.review(self.ws, f"{confirmed}#image/obs:1", {}, "rejected", "it is not", "Robin")
+        self.assertEqual(self.found()["photos"][confirmed]["apart"], "thing")
+
+    def between(self, first, second, day):
+        """Where a photo is placed that was taken between one of each of these."""
+        self.take("10:00:00", view(first), day=day)
+        middle = self.take("10:00:10", day=day)
+        self.take("10:00:20", view(second), day=day)
+        return self.places(middle)
+
+    def test_neighbors_that_name_parts_of_one_region_agree_on_it(self):
+        self.install(PARTS, "2.0.0")
+        for n, (first, second, expected) in enumerate((
+                ("hood", "left lamp", [("front", None, "near")]), ("hood", "front", [("front", None, "near")]),
+                ("left handle", "left sill", [("door", "left", "near")]), ("left handle", "right sill", [("door", None, "near")]),
+                ("left handle", "left door", [("door", "left", "near")]), ("left lamp", "right lamp", [("lamp", None, "near")]),
+                ("left handle", "left handle", [("handle", "left", "near")]), ("hood", "roof", []), ("hood", "car", []),
+                ("car", "car", [("car", None, "near")]), ("hood and roof", "left lamp and roof", [("roof", None, "near")]),
+                ("hood and left handle", "left lamp and left sill", [("front", None, "near"), ("door", "left", "near")]))):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(self.between(first, second, f"2026-05-{n + 1:02d}"), expected)
+
+    def test_a_no_for_the_region_neighbors_share_holds_against_it(self):
+        self.install(PARTS, "2.0.0")
+        self.take("10:00:00", view("hood"))
+        middle = self.take("10:00:10")
+        self.take("10:00:20", view("left lamp"))
+        self.say(middle, "front", "no")
+        self.assertEqual(self.places(middle), [])
+
+    def test_a_region_and_a_part_of_it_named_for_one_photo_are_the_part(self):
+        self.install(PARTS, "2.0.0")
+        one = self.take("10:00:00", view("front"), view("hood"))
+        self.assertEqual(self.places(one), [("hood", None, "label")])
+        two = self.take("11:00:00", view("left door"), view("left handle"))
+        self.assertEqual(self.places(two), [("handle", "left", "label")])
+        three = self.take("12:00:00", view("left door"), view("right handle"))
+        self.assertEqual(self.places(three), [("door", "left", "label"), ("handle", "right", "label")])
+        self.assertEqual(self.places(self.take("13:00:00", view("left door"), view("handle"))),
+                         [("door", "left", "label"), ("handle", None, "label")], "the side is said of the door alone")
+        loose = self.take("15:00:00")
+        self.look(one, 1.0, 0.1)
+        self.look(loose, 1.0, 0.12)
+        self.assertEqual([o["region"] for o in self.found()["photos"][loose]["offers"]], ["hood"], "one place, so one offer")
+        self.say(two, "door", side="left")
+        self.say(two, "handle", side="left")
+        self.assertEqual(self.places(two), [("handle", "left", "said")])
+        self.say(one, "hood", "no")
+        self.assertEqual(self.places(one), [("front", None, "label")], "the wider region stands once the part is refused")
+        self.say(one, "hood", None)
+        front = photo_regions.outline(self.found(), media._state(self.ws))[0]["regions"]
+        self.assertEqual({row["region"]: row["photos"] for row in front}, {"car": 4, "front": 1, "hood": 1, "door": 3, "handle": 3})
+
     def test_a_microscope_image_takes_the_place_of_its_photo(self):
         photo = self.take("10:00:00", view("left door"))
         a, b = self.close("10:05:00"), self.close("10:06:00")
@@ -297,7 +823,7 @@ class RegionTests(unittest.TestCase):
         alone = self.take("15:00:00", view("bench", view="part"))
         found = self.found()["photos"]
         self.assertEqual((found[door]["apart"], found[part]["apart"], found[alone]["apart"]), (None, "part", "part"))
-        self.assertEqual((self.places(part), self.places(alone)), ([("door", "left", "near")], []))
+        self.assertEqual((self.places(part), self.places(alone)), ([], []), "nor one taken seconds before it")
         self.assertEqual(self.found()["maps"][0]["counts"]["apart"], 2)
         self.say(alone, "roof")
         card = self.found()["photos"][alone]
@@ -587,9 +1113,9 @@ class RegionTests(unittest.TestCase):
         self.take("11:00:00", subject="T")
         self.take("12:00:00", view("bench", view="part"), subject="T")
         chart = self.found()["maps"][0]
-        self.assertEqual(chart["counts"], {"photos": 3, "placed": 1, "said": 0, "apart": 1, "loose": 1, "offered": 0})
-        self.assertEqual(chart["by_subject"], {"S": {"photos": 1, "placed": 1, "said": 0, "apart": 0, "loose": 0, "offered": 0},
-                                               "T": {"photos": 2, "placed": 0, "said": 0, "apart": 1, "loose": 1, "offered": 0}})
+        self.assertEqual(chart["counts"], {"photos": 3, "placed": 1, "said": 0, "apart": 1, "loose": 1, "offered": 0, "seen": 0, "site": 0, "alike": 0, "not_of_it": 0, "registered_apart": 0, "narrowed": 0})
+        self.assertEqual(chart["by_subject"], {"S": {"photos": 1, "placed": 1, "said": 0, "apart": 0, "loose": 0, "offered": 0, "seen": 0, "site": 0, "alike": 0, "not_of_it": 0, "registered_apart": 0, "narrowed": 0},
+                                               "T": {"photos": 2, "placed": 0, "said": 0, "apart": 1, "loose": 1, "offered": 0, "seen": 0, "site": 0, "alike": 0, "not_of_it": 0, "registered_apart": 0, "narrowed": 0}})
 
     def test_a_look_alike_offers_its_region_and_never_places(self):
         roof = self.take("10:00:00", view("roof"))
@@ -725,7 +1251,7 @@ class RegionTests(unittest.TestCase):
         for sid in plain:
             self.assertEqual([round(d, 3) for _, d in fast[sid]], [round(d, 3) for _, d in plain[sid]])
 
-    def test_prints_are_made_once_kept_beside_their_sources_and_closed_by_a_fence(self):
+    def test_prints_are_made_once_kept_in_the_cache_and_closed_by_a_fence(self):
         a, b = self.take("10:00:00"), self.take("11:00:00")
         fenced = self.take("12:00:00", fences=[next(label for label, spec in self.ws.profile.fences.items() if "local" in spec["keeps_out"])])
         self.ws = workspace.open_workspace(self.ws.root)
@@ -736,7 +1262,7 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(steps[-1], 2)
         kept = photo_looks.on_file(self.ws, metas)
         self.assertEqual(set(kept), {a, b})
-        self.assertEqual({p.parent for p in kept.values()}, {self.ws.sources_dir / sid / "views" for sid in (a, b)})
+        self.assertEqual({p.parent for p in kept.values()}, {self.ws.cache_dir / "sites" / "looks"})
         prints = photo_looks.read(kept)
         self.assertAlmostEqual(sum(v * v for v in prints[a]), 1.0, places=4)
         self.assertNotIn(fenced, kept)
@@ -778,7 +1304,7 @@ class RegionTests(unittest.TestCase):
         code, text = self.command("regions")
         self.assertEqual(code, 0)
         self.assertIn("Vehicle · S: 2 photo(s) and clip(s)", text)
-        self.assertRegex(text, r"1 placed in a region \(0 by a person\); 1 not placed, in 1 group\(s\)(, 1 offered a region by their look)?\.")
+        self.assertRegex(text, r"1 placed in a region \(0 by a person\); 1 not placed, in 1 group\(s\)(, 1 offered a region)?\.")
         self.assertRegex(text, r"Door +1  2026-05-01")
         self.assertIn("Photos compared by their look: 2 of 2.", text)
         self.assertIn("Compared by their look: 2 photo(s).", text)
@@ -874,6 +1400,48 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(page_regions.listing(self.ws)["run"]["of"], 2, "a new photo starts a run, which tries the old one again")
         photo_regions._RUNS[str(self.ws.root)]["thread"].join(120)
         self.assertEqual(page_regions.listing(self.ws)["looks"], {"compared": 4, "of": 4, "closed": 0})
+
+    def test_the_page_places_by_a_site_and_says_what_an_offer_and_a_photo_set_apart_rest_on(self):
+        from collator import page_regions, photo_reading, photo_sites
+
+        self.install(PARTS, "2.0.0")
+        labeled, loose, thing = self.take("10:00:00", view("hood")), self.take("12:00:00"), self.take("14:00:00")
+        self.looked(loose, None)
+        self.looked(thing, None, "thing")
+        lined = [(sid, "photo", "fit") for sid in (labeled, loose)]
+
+        def listing(basis):
+            with mock.patch.object(photo_sites, "index", return_value={"sites": [self.site("hood", basis, *lined)]}), mock.patch.object(photo_regions, "in_background", return_value={"running": False}):
+                return page_regions.listing(self.ws)
+
+        got = listing("label")
+        self.assertEqual([(p["region"], p["basis"], p["site"]) for p in got["photos"][loose]["places"]], [("hood", "site", "site-1")])
+        self.assertEqual((got["photos"][thing]["of"], got["photos"][thing]["apart"]), ("thing", "thing"))
+        self.assertEqual(got["maps"][0]["by_subject"]["S"]["not_of_it"], 1)
+        metas, state = photo_regions.visible(self.ws)[0], media._state(self.ws)
+        waits = photo_reading.waiting(self.ws, metas, state, self.found(sites=[self.site("hood", "label", *lined)]))
+        self.assertEqual([row["photos"] for row in got["unread"]], [row["photos"] for row in waits], "what a run would count")
+        for basis in ("seen", "heard"):
+            card = listing(basis)["photos"][loose]
+            self.assertEqual((card["places"], [(o["region"], o["placed_by"]) for o in card["offers"]]), ([], [("hood", basis)]))
+
+    def test_the_page_follows_the_run_after_intake_unless_it_is_at_the_work_itself(self):
+        from collator import page_regions, photo_auto, photo_reading
+
+        self.take("10:00:00", view("roof"))
+        now = {"running": True, "done": 3, "of": 9, "step": "looks", "waits": False, "doing": "comparing photos by their look"}
+        own = {"running": True, "done": 0, "of": 1}
+        with mock.patch.object(photo_auto, "ahead", return_value=now) as asked, mock.patch.object(photo_regions, "in_background") as begun:
+            self.assertEqual((page_regions.listing(self.ws)["run"], page_regions.looks(self.ws)), (now, now))
+            self.assertEqual(({call.args[1] for call in asked.call_args_list}, begun.called), ({"looks"}, False))
+            with mock.patch.object(photo_regions, "progress", return_value=own):
+                self.assertEqual(page_regions.looks(self.ws), own)
+        with mock.patch.object(photo_auto, "progress", return_value={**now, "step": "readings"}):
+            self.assertEqual(page_regions.reading(self.ws), {"running": True, "what": "views", "done": 3, "of": 9})
+            with mock.patch.object(photo_reading, "progress", return_value=own):
+                self.assertEqual(page_regions.reading(self.ws), own)
+        with mock.patch.object(photo_auto, "progress", return_value=now):
+            self.assertFalse(page_regions.reading(self.ws)["running"], "it compares, and reads nothing yet")
 
     def test_the_tab_is_named_for_the_one_map_installed_without_the_store(self):
         from collator import page, page_regions, store
@@ -994,7 +1562,8 @@ class AnswerRuleTests(unittest.TestCase):
                 continue
             nots = sorted(set(refused)) if side is None else []
             out.append({"region": region, "side": side, "basis": "said" if alive else "label", **({"not": nots} if nots else {})})
-        return out
+        parts = [(p["region"], p["side"]) for p in out]
+        return [p for p in out if not any(p["region"] in self.ABOVE.get(r, []) and p["side"] in (None, s) for r, s in parts)]
 
     def apply(self, photo, region, side, said):
         """Change the photo as the rules say, and say whether anything was to be recorded."""

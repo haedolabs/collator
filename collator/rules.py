@@ -37,6 +37,7 @@ ASSISTANT_ENV = "COLLATOR_ASSISTANT"
 
 AI_SHELL_MARKS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "OPENCODE_SESSION_ID")
 _PERSON_VIEW = contextvars.ContextVar("collator_person_view", default=False)
+_VIEWER_MODE = contextvars.ContextVar("collator_viewer_mode", default=False)
 
 
 def assistant_mode() -> bool:
@@ -46,6 +47,8 @@ def assistant_mode() -> bool:
 
     from . import setting
 
+    if _VIEWER_MODE.get():
+        return True
     if _PERSON_VIEW.get():
         return False
     if str(setting("ASSISTANT", "")).strip().lower() not in ("", "0", "no", "false"):
@@ -62,6 +65,17 @@ def person_view():
         yield
     finally:
         _PERSON_VIEW.reset(token)
+
+
+@contextlib.contextmanager
+def viewer_mode():
+    """Inside it, every command keeps fenced material in, as for an assistant, whoever started the program and
+    whatever `person_view` says: an invited viewer's requests are answered here."""
+    token = _VIEWER_MODE.set(True)
+    try:
+        yield
+    finally:
+        _VIEWER_MODE.reset(token)
 
 
 def ai_shell() -> bool:
@@ -200,6 +214,7 @@ def claude_settings(ws: Workspace) -> dict:
         "Edit(./workspace.json)",
         "Edit(./private-terms.txt)",
         "Edit(./public-terms.txt)",
+        "Edit(./viewers.jsonl)",
     ]
     protected = [m["id"] for m in list_sources(ws) if _ai_or_unknown(ws, m.get("fences") or ()) or m.get("table")]
     if protected or _has_fenced_log_entries(ws):
@@ -207,7 +222,8 @@ def claude_settings(ws: Workspace) -> dict:
         # The person's own check of a draft, and its citation map, name and quote what is fenced; so can a receipt.
         # An assistant reads its own check through `collator check` (assistant-check-…), and receipts through Collator.
         # So can an ask (asks/), which a person's local model answered from what only AI is kept out of.
-        deny.extend(["Read(./drafts/*/check-*)", "Read(./drafts/*/map-*)", "Read(./receipts/**)", "Read(./asks/**)"])
+        # A saved time-lapse, or two days' clips side by side, shows pictures and names them, and may be made of what only AI is kept out of. So may one being made.
+        deny.extend(["Read(./drafts/*/check-*)", "Read(./drafts/*/map-*)", "Read(./receipts/**)", "Read(./asks/**)", "Read(./exports/time-lapse-*)", "Read(./exports/side-by-side-*)", "Read(./exports/.time-lapse-*/**)"])
         deny.extend(f"Read(./sources/{sid}/**)" for sid in protected)
     return {
         "permissions": {"deny": deny},

@@ -72,6 +72,7 @@
         "areas": {"type": "string", "pattern": "\\S", "maxLength": 1024},
         "match": {"$ref": "#/$defs/match"},
         "text": {"enum": ["read", "skip"]},
+        "set_apart": {"type": "boolean"},
         "map": {"$ref": "#/$defs/map"}
       }
     },
@@ -95,6 +96,7 @@
             "name": {"type": "string", "pattern": "\\S", "maxLength": 60},
             "within": {"$ref": "#/$defs/region"},
             "sided": {"type": "boolean"},
+            "narrow": {"type": "boolean"},
             "words": {"$ref": "#/$defs/words"}
           }
         }},

@@ -266,7 +266,7 @@ def channels(ws: Workspace, exclude_ai: bool = False, searched_only: bool = Fals
     by_id = {m["id"]: m for m in metas}
     person_view = not exclude_ai and not searched_only
     store.sync(ws)
-    key = None if person_view else _state_key(ws, exclude_ai, searched_only)
+    key = None if person_view or ws.profile.view_key else _state_key(ws, exclude_ai, searched_only)  # one viewer's summary is never kept
     if key:
         kept = _load_summary(ws).get(key)
         if kept:

@@ -181,6 +181,24 @@ def _last_line(path) -> bytes:
     return b""
 
 
+def _last_change(ws: Workspace):
+    """The log's last change, or None in a log with none. A line that was cut short is refused, as it is for writing."""
+    last = _last_line(ws.records_log)
+    try:
+        entry = json.loads(last) if last else None
+    except json.JSONDecodeError:
+        entry = {}
+    if entry is not None and (not isinstance(entry, dict) or type(entry.get("seq")) is not int):
+        raise RecordError("The last change is torn; run collator log --verify before writing again.")
+    return entry
+
+
+def next_change(ws: Workspace) -> int:
+    """The number the next change gets, for a caller that is already writing (`ws.writing`)."""
+    last = _last_change(ws)
+    return last["seq"] + 1 if last else 1
+
+
 def _append_batch(ws: Workspace, entries: List[dict]) -> List[dict]:
     """Append a prepared group as one chained write, so related changes cannot interleave or partly apply."""
     if not entries:
@@ -194,13 +212,7 @@ def _append_batch(ws: Workspace, entries: List[dict]) -> List[dict]:
             f.seek(original_size - 1)
             if f.read(1) != b"\n":
                 raise RecordError("The last change is not terminated by a newline; run collator log --verify before writing again.")
-    last = _last_line(ws.records_log)
-    try:
-        last_entry = json.loads(last) if last else None
-    except json.JSONDecodeError:
-        raise RecordError("The last change is torn; run collator log --verify before writing again.") from None
-    if last_entry is not None and (not isinstance(last_entry, dict) or type(last_entry.get("seq")) is not int):
-        raise RecordError("The last change is torn; run collator log --verify before writing again.")
+    last, last_entry = _last_line(ws.records_log), _last_change(ws)
     if last_entry and "batch" in last_entry:
         batch = last_entry["batch"]
         if not isinstance(batch, dict) or batch.get("index") != batch.get("count", 0) - 1:

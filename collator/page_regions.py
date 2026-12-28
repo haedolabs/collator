@@ -6,7 +6,7 @@ were taken here; no, they were not; and where a group nobody placed was taken. P
 background, a few at a time, and the tab says how far that is. What a fence holds back is left out, as in Browse."""
 from __future__ import annotations
 
-from . import CollatorError, media, page_browse, photo_regions, region_maps, sources
+from . import CollatorError, media, page_browse, photo_auto, photo_reading, photo_regions, photo_sites, region_maps, sources
 
 WHY = {"yes": "placed in this region, looking at it on the page", "no": "said not to show this region, looking at it on the page",
        None: "a word on this region taken back on the page"}
@@ -24,21 +24,58 @@ def title(ws) -> str:
     return charts[0].title if len(charts) == 1 else region_maps.TITLE
 
 
-def listing(ws, fenced=False) -> dict:
+def _index(ws, fenced) -> tuple:
     state = media._state(ws)
     seen = page_browse.listing(ws, fenced, state)
     rows = {row["id"]: row for row in seen["items"]}
     for row in rows.values():
         del row["words"]
     metas = {meta["id"]: meta for meta in sources.list_sources(ws) if meta["id"] in rows}
-    out = photo_regions.index(ws, metas, state)
+    sites = photo_sites.index(ws, metas, state)["sites"]
+    out, placed_by = photo_regions.index(ws, metas, state, sites=sites), {site["id"]: site["place"]["basis"] for site in sites}
+    for offer in (offer for card in out["photos"].values() for offer in card.get("offers", ()) if "site" in offer):
+        offer["placed_by"] = placed_by[offer["site"]]
+    return out, rows, seen["withheld"], photo_reading.waiting(ws, metas, state, out)
+
+
+def _ahead(ws):
+    """The run after intake while it has yet to compare the photos, unless this page is comparing them itself."""
+    return None if photo_regions.progress(ws)["running"] else photo_auto.ahead(ws, "looks")
+
+
+def listing(ws, fenced=False) -> dict:
+    out, rows, withheld, unread = _index(ws, fenced)
     missing = out["looks"]["of"] - out["looks"]["compared"]
-    return {**out, "items": rows, "withheld": seen["withheld"], "title": title(ws),
-            "run": photo_regions.in_background(ws, missing) if missing else {"running": False}}
+    return {**out, "items": rows, "withheld": withheld, "title": title(ws),
+            "unread": [{key: value for key, value in row.items() if key != "ids"} for row in unread], "reading": reading(ws),
+            "run": _said(ws, _ahead(ws) or (photo_regions.in_background(ws, missing) if missing else {"running": False}))}
+
+
+def _said(ws, run) -> dict:
+    """The run with what ended the last one after an intake before its time, where nothing else is to be said."""
+    early = None if run["running"] or run.get("stopped") else photo_auto.stopped_early(ws)
+    return {**run, "stopped": photo_auto.early_line(early) + "."} if early else run
 
 
 def looks(ws) -> dict:
-    return photo_regions.progress(ws)
+    return _ahead(ws) or photo_regions.progress(ws)
+
+
+def read(ws, body) -> dict:
+    """Start asking the local model where the photos and clips of one subject that nothing places were taken, and which part
+    of their region the others show."""
+    row = next((row for row in _index(ws, body.get("fenced") is True)[3] if (row["map"], row["subject"]) == (body.get("map"), body.get("subject"))), None)
+    if row is None:
+        raise CollatorError("There is nothing left here to read.")
+    return photo_reading.in_background(ws, row)
+
+
+def reading(ws) -> dict:
+    """The reading started on this page, or else the one the run after intake is at."""
+    own, now = photo_reading.progress(ws), photo_auto.progress(ws)
+    if not own["running"] and now.get("step") == "readings" and now["of"]:
+        return {"running": True, "what": "views", "done": now["done"], "of": now["of"]}
+    return own
 
 
 def place(ws, body) -> dict:
@@ -71,11 +108,20 @@ main:has(#view .rg) { max-width: none; }
 .rg-fig path:is(:hover, :focus-visible) { stroke: var(--brand); stroke-width: 2; }
 .rg-fig path.on { stroke: var(--ink); stroke-width: 2.5; }
 .rg.placing :is(.rg-fig path, .rg-row button) { cursor: crosshair; }
+.rg.dragging, .rg.dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
+.rg-fig path.drop { fill: color-mix(in srgb, var(--brand) 70%, var(--track)); stroke: var(--brand); stroke-width: 3; }
+.rg-row > button.drop { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 18%, transparent); }
+.rg-ghost { position: fixed; z-index: 30; left: 0; top: 0; display: flex; gap: 6px; align-items: flex-start; pointer-events: none; }
+.rg-ghost img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; outline: 2px solid var(--brand); box-shadow: 0 4px 14px rgba(0,0,0,.4); background: var(--track); }
+.rg-ghost small, .rg-ghost b { padding: 1px 7px; font-size: 12px; border-radius: 9px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+.rg-ghost small { margin-left: -20px; margin-top: -6px; color: #fff; background: var(--brand); font-variant-numeric: tabular-nums; }
+.rg-ghost b { align-self: center; color: var(--plane); background: var(--ink); } .rg-ghost b:empty { display: none; }
 .rg-row { display: flex; gap: 4px; align-items: baseline; }
 .rg-row > button { border-color: transparent; border-radius: 6px; padding: 3px 8px; }
 .rg-row > button:first-child { flex: 1; text-align: left; } .rg-row.none > button:first-child { color: var(--muted); }
 .rg-row > button + button { font-size: 12px; border-color: var(--edge); padding: 1px 7px; }
 .rg-row > small { min-width: 4ch; padding-right: 8px; text-align: right; font-variant-numeric: tabular-nums; }
+.head.in-site { display: none; }
 .rg-title { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin: 0 0 8px; } .rg-title h2 { margin: 0; font-size: 18px; }
 .rg-acts { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 0 0 10px; } .rg-acts:empty { display: none; }
 .rg-group { padding: 10px 0; border-top: 1px solid var(--grid); } .rg-group:first-of-type { border-top: 0; }
@@ -89,19 +135,29 @@ main:has(#view .rg) { max-width: none; }
 
 JS = r"""
 // Regions: where on its subject each photo was taken. A figure and a list to choose a region on, and its photos day by day.
-const RG = {map: null, subject: null, at: null, side: null, checked: false, order: "old", placing: null, done: null, cursor: 0, shown: 60, again: null, timer: null};
+const RG = {goto: null, hash: null, all: false, map: null, subject: null, at: null, side: null, checked: false, order: "old", placing: null, done: null, cursor: 0, shown: 60, again: null, timer: null};
 const RG_NS = "http://www.w3.org/2000/svg", RG_LOOSE = "~loose", RG_APART = "~apart", RG_STEP = 60, RG_STRIP = 8;
-const RG_BASIS = {label: "suggested", near: "by time", with: "with a photo"};
+const rgSure = o => Math.round(o.sure * 100) + "% sure";
+const RG_NARROWED = "suggested, part read by a model", RG_BASIS = {label: "suggested", seen: "read by a model", site: "by its site", alike: "by its look", near: "by time", with: "with a photo"};
+// What offers a region: the site a photo is lined up in, placed look-alikes that agree, one look-alike, two readings that agree, one reading, or the time.
+const rgOffers = o => o.site ? "site" : o.like ? "like" : o.twice ? "twice" : o.sure != null ? "seen" : "near";
+const RG_MAYBE = [["by their look", ["like"]], ["as a local model reads them", ["twice", "seen"]], ["by their site", ["site"]], ["by the time alone", ["near"]]];
+const RG_SET_APART = {thing: "Set apart: a loose thing, as a local model reads it", other: "Set apart: not a picture of the subject, such as a screen or a scene"}, RG_REGISTERED = "as registered";
+const rgAhead = run => "Preparing photos in the background, " + run.doing + (run.of ? ": " + run.done.toLocaleString() + " of " + run.of.toLocaleString() : run.done ? ": " + run.done.toLocaleString() + " so far" : "") + "…";
 const rgDay = t => t ? new Date(+t.slice(0, 4), +t.slice(5, 7) - 1, +t.slice(8, 10)).toLocaleDateString(undefined, {weekday: "short", day: "numeric", month: "short", year: "numeric"}) : "No date";
 async function regionsView(named) {
+  // Within the tab, an address opens a site or a region in what is already read. The tab's own button reads it anew.
+  if (RG.goto && document.querySelector("#view .rg") && location.hash !== RG.hash) { RG.hash = location.hash; return RG.goto(named || ""); }
+  RG.hash = location.hash; RG.goto = null;
   const {top, v} = tab("regions"), root = el("div", "rg"), left = el("div", "rg-map"), right = el("div", "rg-photos"); root.append(left, right); v.append(root);
   left.append(el("p", "muted", "Reading where the photos were taken…"));
-  const bar = el("div", "br-bar"), line = el("div", "rg-line"), told = el("span", "muted"); top.append(bar, line);
-  let d = null, chart = null, mine = {}, under = {}, grid = null;
+  const bar = el("div", "br-bar"), line = el("div", "rg-line"), told = el("span", "muted si-lining"), lining = el("span", "muted si-lining"), readingLine = el("span", "muted si-lining"); top.append(bar, line);
+  let d = null, chart = null, mine = {}, under = {}, grid = null, carry = null;
   const read = async () => { try { d = await api("/api/regions" + (BR.fenced ? "?fenced=1" : "")); return root.isConnected; } catch (e) { say(e.message); left.replaceChildren(); return false; } };
   if (!await read()) return;
-  if (named) { RG.at = named.split(":")[0]; RG.side = named.split(":")[1] || null; }
-  const button = (cls, text, label, act) => { const b = el("button", cls, text); b.type = "button"; if (label) { b.title = label; if (!text) b.setAttribute("aria-label", label); } b.onclick = act; return b; };
+  const isSite = text => /^site-[0-9a-f]{12}$/.test(text || "");
+  if (named && !isSite(named)) { RG.at = named.split(":")[0]; RG.side = named.split(":")[1] || null; }
+  const button = (cls, text, label, act) => { const b = el("button", cls, text); b.type = "button"; if (label) { b.title = label; if (text === "") b.setAttribute("aria-label", label); } b.onclick = act; return b; }; // null: its text is still to come
   const region = id => chart.regions.find(r => r.id === id);
   const nameOf = (id, side) => { const r = region(id), name = r ? r.name : id; return side ? side[0].toUpperCase() + side.slice(1) + " " + name[0].toLowerCase() + name.slice(1) : name; };
   const lower = text => text[0].toLowerCase() + text.slice(1);
@@ -110,8 +166,27 @@ async function regionsView(named) {
   const placed = (id, side) => { const set = within(id), out = [];
     for (const [sid, c] of Object.entries(mine)) { const p = c.places.find(p => set.has(p.region) && fits(p, side) && (!RG.checked || p.basis === "said")); if (p) out.push({sid, place: p}); } return out; };
   const offered = (id, side) => { const set = within(id), out = []; if (RG.checked) return out;
-    for (const [sid, c] of Object.entries(mine)) { const o = (c.offers || []).find(o => set.has(o.region) && !(side && (o.not || []).includes(side))); if (o) out.push({sid, offer: o}); } return out; };
-  const groups = apart => { const list = d.groups.filter(g => g.map === RG.map && g.subject === RG.subject && g.apart === apart); return RG.order === "new" ? list.reverse() : list; };
+    for (const [sid, c] of Object.entries(mine)) { if (c.places.some(p => set.has(p.region) && fits(p, side))) continue; const o = (c.offers || []).find(o => set.has(o.region) && !(side && (o.not || []).includes(side))); if (o) out.push({sid, offer: o}); } return out; };
+  const waiting = apart => d.groups.filter(g => g.map === RG.map && g.subject === RG.subject && g.apart === apart);
+  const inSites = list => new Set(RG.all ? [] : list.flatMap(s => s.sources));
+  // A site nobody placed is answered as one, so its photos are left out of the groups below it.
+  const groups = apart => { const held = inSites(siLoose(rg, apart)), list = waiting(apart).map(g => ({...g, ids: g.ids.filter(x => !held.has(x))})).filter(g => g.ids.length); return RG.order === "new" ? list.reverse() : list; };
+  const rg = {button, nameOf, within, chart: () => chart, item: sid => d.items[sid], apart: sid => Boolean(d.photos[sid] && d.photos[sid].apart),
+    title: () => !chart || !RG.at ? (chart ? chart.title : "Back") : RG.at === RG_LOOSE ? "Not placed" : RG.at === RG_APART ? "Set apart" : nameOf(RG.at, RG.side),
+    leave: text => { if (text && RG.done) RG.done.text += " " + text; go("regions"); }, done: (text, steps, view) => { RG.done = steps.length ? {text, steps, view} : null; status(); }, sites: kept => readSites(kept), choose: (id, side) => choose(id, side),
+    opened: site => { if (location.hash !== "#regions/" + site.id) { RG.hash = "#regions/" + site.id; history.replaceState(null, "", scopedUrl(RG.hash)); }
+      if (RG.map !== site.map || RG.subject !== site.subject) { RG.map = site.map; RG.subject = site.subject; RG.at = null; }
+      // The region of a site opened from outside one follows the site's place, and goes with it.
+      const led = RG.led && RG.led[0] === site.id && RG.led[1] === RG.at;
+      if (!RG.at || led) { const at = siPlaced(site) ? site.place.region : null, side = at && site.place.side || null; RG.led = at ? [site.id, at] : null;
+        if (at !== RG.at || side !== RG.side) { RG.at = at; RG.side = side; draw(); } } },
+    // Said of the pictures only this site holds, since a wide one may show other places too; of its reference where there is none.
+    placeSite: site => { RG.placing = ofSite(site, "Choose where this site is."); drawMap(); status(); }};
+  function ofSite(site, text) { const others = new Set((SI.d ? SI.d.sites : []).filter(s => s.id !== site.id).flatMap(s => s.sources)), all = site.sources || [...new Set(site.views.map(v => v.source))];
+    const own = all.filter(x => !others.has(x) && d.items[x] && d.items[x].kind !== "video");
+    return {ids: own.length ? own : [siAt(site.anchor).source], from: siPlaced(site) && (sid => { const p = mine[sid] && mine[sid].places.find(p => within(site.place.region).has(p.region)); return p ? [p.region, p.side] : null; }), advance: false, text}; }
+  // Named by the map's own kinds, unless a reading set some of these apart for another reason.
+  const apartName = () => Object.values(mine).some(c => c.of || c.apart === RG_REGISTERED) ? "Set apart" : chart.apart.map(a => a.name).join(", ") || "Set apart";
   const total = list => list.reduce((n, g) => n + g.ids.length, 0);
   const byTime = (a, b) => (a.taken == null) - (b.taken == null) || (a.taken || "").localeCompare(b.taken || "") || a.name.localeCompare(b.name);
   function prepare() {
@@ -137,7 +212,7 @@ async function regionsView(named) {
     if (subjects.length > 1) pick("Subject", subjects.map(x => [x, x]), RG.subject, x => { RG.subject = x; reset(); });
     pick("Order", [["old", "Oldest first"], ["new", "Newest first"]], RG.order, x => { RG.order = x; RG.cursor = 0; if (RG.placing && RG.placing.advance) RG.placing = null; status(); drawPhotos(); });
     const tick = el("label"), box = el("input"); box.type = "checkbox"; box.checked = RG.checked; box.onchange = () => { RG.checked = box.checked; BR.picked.clear(); drawMap(); drawPhotos(); };
-    tick.append(box, document.createTextNode(" Only confirmed")); tick.title = "Leave out what only a model's label, the time, or a look suggests"; bar.append(tick);
+    tick.append(box, document.createTextNode(" Only confirmed")); tick.title = "Leave out what only a model, a site, the time, or a look suggests"; bar.append(tick);
     const size = el("input"); size.type = "range"; size.min = 90; size.max = 360; size.value = BR.size; size.setAttribute("aria-label", "Thumbnail size"); size.oninput = () => { BR.size = +size.value; if (grid) grid.size(); }; bar.append(size);
     if (d.withheld || BR.fenced) bar.append(button("", BR.fenced ? "Hide fenced" : "Show " + d.withheld + " fenced", "", () => { BR.fenced = !BR.fenced; regionsView(); }));
   }
@@ -146,34 +221,79 @@ async function regionsView(named) {
     line.replaceChildren(); root.classList.toggle("placing", Boolean(RG.placing));
     if (RG.done) line.append(el("span", "", RG.done.text), button("", "Undo", "Take that back", undo));
     if (RG.placing) {
-      const n = RG.placing.ids.length; line.append(el("strong", "", "Choose where " + (n === 1 ? "this photo was" : "these " + n + " photos were") + " taken."));
+      const n = RG.placing.ids.length; line.append(el("strong", "", RG.placing.text || "Choose where " + (n === 1 ? "this photo was" : "these " + n + " photos were") + " taken."));
       if (RG.placing.advance) line.append(button("", "Skip", "Leave this group and go to the next (S)", skip));
       line.append(button("", "Cancel", "Stop placing (Esc)", disarm));
     }
-    line.append(told);
+    line.append(told, lining, readingLine);
     right.querySelectorAll(".rg-group").forEach(row => { const on = Boolean(RG.placing && RG.placing.advance) && +row.dataset.at === RG.cursor; row.classList.toggle("armed", on); if (on) row.scrollIntoView({block: "nearest"}); });
   }
   function follow() {
     clearTimeout(RG.timer); const run = d.run || {}; told.textContent = run.stopped || "";
     if (!run.running) return;
-    told.textContent = "Comparing photos by their look: " + Math.max(0, d.looks.of - (run.of - run.done)).toLocaleString() + " of " + d.looks.of.toLocaleString() + "…";
+    told.textContent = run.doing ? (run.step === "looks" ? rgAhead(run) : "") : "Comparing photos by their look: " + Math.max(0, d.looks.of - (run.of - run.done)).toLocaleString() + " of " + d.looks.of.toLocaleString() + "…";
     RG.timer = setTimeout(async () => { if (!root.isConnected) return;
       try { const now = await api("/api/regions/looks"); if (!root.isConnected) return; if (now.running) { d.run = now; follow(); } else await again(); } catch (e) { say(e.message); } }, 2000);
   }
+  async function readSites(kept) {
+    if (!STATE.workspace.sites) return; const before = SI.d && drawnSites(), row = () => JSON.stringify(((SI.d || {}).sites || []).find(s => s.id === SI.at || s.also.includes(SI.at)) || null), was = row();
+    try { SI.d = await api("/api/sites?" + new URLSearchParams({...(BR.fenced ? {fenced: 1} : {}), ...(kept ? {kept: 1} : {})})); } catch (e) { if (root.isConnected) { SI.d = SI.d || {sites: []}; say(e.message); drawPhotos(); } return; }
+    if (!root.isConnected) return; SI.stale = false; followSites(Date.now());
+    if (SI.view) { if (was !== "null" && row() !== "null" && row() !== was) { try { await SI.view.again(SI.at); } catch (e) { say(e.message); } } return SI.view && SI.view.details(); }
+    if (BR.picked.size || RG.placing) return;
+    marks(); if (before === drawnSites()) return sitesBox && sitesBox.draw();
+    const shown = right.querySelectorAll(".br-cell").length; still(() => { drawMap(); drawPhotos(shown); }); status();
+  }
+  // Drawn again by itself, the pane stays where it was, and the keyboard with what had it, or with the card of the same site.
+  function still(work) {
+    const at = [left.scrollTop, right.scrollTop], was = right.contains(document.activeElement) ? document.activeElement : null, site = was && was.dataset.site; work(); [left.scrollTop, right.scrollTop] = at; if (!was || was === document.activeElement) return;
+    const to = was.isConnected ? was : site && [...right.querySelectorAll("[data-site]")].find(x => x.dataset.site === site); if (to) to.focus({preventScroll: true});
+  }
+  // The regions of the list that have a time-lapse to show when they are chosen.
+  function marks() { const has = chart ? lpRegions(rg, chart.regions) : new Set(); lpMarked(left.querySelectorAll('.rg-row > button[data-side=""]'), b => has.has(b.dataset.region)); }
+  // What of the sites decides which photos are listed beside them.
+  const drawnSites = () => JSON.stringify(!RG.at ? [] : RG.at[0] === "~" ? [...inSites(siLoose(rg, RG.at === RG_APART))] : [...inSites(siIn(rg, RG.at, RG.side))]) + Boolean(SI.d);
+  function followSites(since, more) {
+    clearTimeout(SI.timer); const run = (SI.d && SI.d.run) || {}, r = (SI.d && SI.d.readings) || {of: 0}, lapses = run.what === "lapses", at = (done, of) => Math.max(0, done).toLocaleString() + " of " + of.toLocaleString() + "…";
+    // What waits only for the others of its region comes last in a run, and is counted apart.
+    const beside = r.by_place || 0, own = run.running && !run.doing && !lapses, left = own ? run.of - run.done : 0, waits = own ? Math.min(beside, left) : beside, last = own && waits > 0 && left <= beside;
+    lining.textContent = [...(!run.running ? [run.stopped, (SI.d || {}).unscanned] : [run.doing ? (run.step === "looks" ? "" : rgAhead(run)) : lapses ? "Making time-lapses: " + at(run.done, run.of) : last ? "Comparing pictures with others of their region: " + at(beside - left, beside) : "Lining up pictures: " + at(r.of - beside - (left - waits), r.of - beside)]),
+      waits && !last ? (waits === 1 ? "1 photo or clip still to compare with others of its region." : waits.toLocaleString() + " photos and clip stills to compare with others of their region.") : ""].filter(Boolean).join(" ");
+    if (!run.running) return;
+    // What a run of readings changes is worked out anew, which takes a moment; a time-lapse that is done changes only its own site.
+    SI.timer = setTimeout(async () => { if (!root.isConnected) return;
+      try { const now = await api("/api/sites/progress"); if (!root.isConnected) return; more = more || now.done !== SI.d.run.done; const other = now.what !== SI.d.run.what; SI.d.run = now;
+        if (!now.running || other || (more && Date.now() - since > (lapses ? 8000 : 60000))) return readSites(lapses); followSites(since, more); } catch (e) { say(e.message); } }, 3000);
+  }
+  let sitesBox = null, kept = 0; const stage = lpStage(rg);
+  const sitesOf = (list, acts) => { const box = el("div", "si-list"); right.append(box); sitesBox = {draw: () => { stage.draw(); siCards(rg, box, list(), acts); }};
+    if (!STATE.workspace.sites) return; if (SI.d) sitesBox.draw(); else box.append(el("p", "muted", "Gathering the pictures that show one place…")); };
+  async function openSite(id) {
+    if (!SI.view) { kept = right.scrollTop; SI.view = siView(rg); root.append(SI.view.root); SI.view.main.append(line); root.classList.add("site"); top.classList.add("in-site"); }
+    if (RG.placing) disarm(); SI.at = id;
+    try { await SI.view.again(id); } catch (e) { LP.open = null; say(e.message); if (SI.at === id) { closeSite(); RG.hash = "#regions"; history.replaceState(null, "", scopedUrl(RG.hash)); } }
+  }
+  function closeSite() {
+    if (!SI.view) return; SI.view.unlisten(); top.append(line); SI.view.root.remove(); SI.view = SI.at = null; root.classList.remove("site"); top.classList.remove("in-site"); if (RG.placing) disarm();
+    drawMap(); drawPhotos(); right.scrollTop = kept; status(); if (SI.stale) readSites();
+  }
+  RG.goto = to => { if (isSite(to)) return openSite(to); closeSite(); if (to) { const [id, side] = to.split(":"); RG.at = id; RG.side = side || null; prepare(); drawMap(); drawPhotos(); } };
   function choose(id, side) {
     if (RG.placing) return placeArmed(id, side);
-    RG.at = id; RG.side = side || null; RG.shown = RG_STEP; RG.cursor = 0; BR.picked.clear(); drawMap(); drawPhotos();
+    RG.at = id; RG.side = side || null; RG.all = false; SI.shown = SI_CARDS; RG.shown = RG_STEP; RG.cursor = 0; BR.picked.clear(); drawMap(); drawPhotos();
   }
   function drawMap() {
     const at = left.scrollTop, was = document.activeElement, had = left.contains(was) ? [was.dataset.region, was.dataset.side, was.tagName] : null;
     left.replaceChildren();
     if (!chart) { left.append(el("p", "muted", "No photo or clip is shown here.")); return; }
     const tally = new Map(), n = (id, side) => { const k = id + "|" + (side || ""); if (!tally.has(k)) tally.set(k, placed(id, side).length); return tally.get(k); };
-    const on = (id, side) => RG.at && RG.at[0] !== "~" && within(RG.at).has(id) && (!RG.side || !side || side === RG.side);
-    const kinds = el("div", "rg-kinds"), bucket = (key, text, count) => { const b = button("", "", text + ": " + lbMany(count, "photo"), () => { RG.placing = null; RG.at = key; RG.side = null; RG.shown = RG_STEP; RG.cursor = 0; BR.picked.clear(); drawMap(); drawPhotos(); status(); });
+    // A region with no shape of its own lights the narrowest drawn one it lies in.
+    let lit = RG.at; if (lit && lit[0] !== "~") while (region(lit) && region(lit).within != null && !chart.figure.some(f => f.shapes.some(s => within(lit).has(s.region)))) lit = region(lit).within;
+    const on = (id, side) => lit && lit[0] !== "~" && within(lit).has(id) && (!RG.side || !side || side === RG.side);
+    const kinds = el("div", "rg-kinds"), bucket = (key, text, count) => { const b = button("", "", text + ": " + lbMany(count, "photo"), () => { RG.placing = null; RG.at = key; RG.side = null; RG.all = false; SI.shown = SI_CARDS; RG.shown = RG_STEP; RG.cursor = 0; BR.picked.clear(); drawMap(); drawPhotos(); status(); });
       b.append(el("span", "", text), el("small", "muted", count.toLocaleString())); b.setAttribute("aria-pressed", RG.at === key); b.dataset.region = key; b.dataset.side = ""; kinds.append(b); };
-    bucket(RG_LOOSE, "Not placed", total(groups(false)));
-    const apart = total(groups(true)); if (chart.apart.length || apart) bucket(RG_APART, (chart.apart.map(a => a.name).join(", ") || "Set apart") + ", no region", apart);
+    bucket(RG_LOOSE, "Not placed", total(waiting(false)));
+    const apart = total(waiting(true)); if (chart.apart.length || apart) bucket(RG_APART, apartName() + ", no region", apart);
     left.append(kinds);
     if (chart.figure.length) {
       const most = Math.max(1, ...chart.figure.flatMap(f => f.shapes.map(s => n(s.region, s.side)))), fig = el("div", "rg-fig");
@@ -205,8 +325,11 @@ async function regionsView(named) {
       row.append(el("small", "muted", k ? k.toLocaleString() : "")); list.append(row);
     }
     if (!chart.regions.length) list.append(el("p", "muted", "No photo here says where it was taken yet."));
-    left.append(list); left.scrollTop = at;
+    left.append(list); marks(); left.scrollTop = at;
     if (had) { const to = [...left.querySelectorAll("[data-region]")].find(x => x.dataset.region === had[0] && x.dataset.side === had[1] && x.tagName === had[2]); if (to) to.focus({preventScroll: true}); }
+  }
+  async function together(ids) {
+    say(""); try { const back = await post("/api/sites/answer", {views: ids.slice(1).map(x => x + "#image"), said: "same", anchor: ids[0] + "#image", fenced: BR.fenced}); RG.done = back.undo.length ? {text: lbMany(ids.length, "photo") + " said to show one place.", steps: back.undo} : null; BR.picked.clear(); status(); await readSites(); } catch (e) { say(e.message); }
   }
   const send = (ids, id, side, answer) => post("/api/regions/place", {ids, region: id, side: side || null, answer, fenced: BR.fenced});
   const byPlace = (ids, where) => { const by = new Map(); for (const sid of ids) { const at = where(sid); if (!at) continue; const k = at[0] + "|" + (at[1] || ""); by.set(k, [...(by.get(k) || []), sid]); }
@@ -218,78 +341,166 @@ async function regionsView(named) {
     RG.done = back.steps.length ? back : null; if (!failed) BR.picked.clear(); await again();
   }
   async function undo() {
-    const back = RG.done; RG.done = null; RG.placing = null; say("");
-    try { for (const step of back.steps) await send(step.ids, step.region, step.side, step.answer); } catch (e) { say(e.message); }
-    await again();
+    const back = RG.done; if (!back) return; RG.done = null; RG.placing = null; say("");
+    let at = null; const last = back.steps[back.steps.length - 1];
+    try { for (const step of back.steps) { if (step.to) at = (await post(step.to, {...step.body, site: SI.at, more: step !== last, fenced: BR.fenced})).site; else await send(step.ids, step.region, step.side, step.answer); } } catch (e) { say(e.message); }
+    if (!last.to) return again();
+    status(); SI.stale = true; if (!SI.view) return readSites();
+    try { await SI.view.again(at || SI.at, back.view); } catch (e) { say(e.message); } readSites();
   }
   // A photo moved to another region is said not to show the one it leaves, unless the new one lies within it and on its side. The no goes first: a no said after the
   // yes would take the new place with it, where the old region lies within the new one.
   const moved = (ids, id, side, from) => [...byPlace(ids, from).filter(([, old, was]) => !within(old).has(id) || (was && side && was !== side)).map(([some, old, was]) => [some, old, was, "no"]),
     [ids, id, side, "yes"]];
   function drawPhotos(atLeast) {
-    right.replaceChildren(); grid = null;
+    // The stage of a region stays where it stands, so that a press on its buttons outlasts what is drawn around it.
+    for (const x of [...right.children]) if (x !== stage.box || !chart || !RG.at || RG.at[0] === "~") x.remove(); grid = sitesBox = carry = null;
     if (!chart) return;
     if (RG.at && RG.at[0] === "~") return drawGroups();
     if (!RG.at) {
-      const c = chart.by_subject[RG.subject] || {}, lines = [(c.photos || 0).toLocaleString() + " photos and clips of " + (RG.subject || "this subject") + ".",
-        (c.placed || 0).toLocaleString() + " placed in a region" + (c.said ? ", " + c.said.toLocaleString() + " of them by a person" : "") + ".",
-        (c.loose || 0).toLocaleString() + " not placed" + (c.offered ? ", " + c.offered.toLocaleString() + " of them offered a region by their look" : "") + ".",
-        ...(c.apart ? [c.apart.toLocaleString() + " set apart: " + chart.apart.map(a => a.name.toLowerCase()).join(", ") + "."] : []),
+      const c = chart.by_subject[RG.subject] || {}, open = Object.values(mine).filter(x => !x.places.length && !x.apart && (x.offers || []).length).length, lines = [(c.photos || 0).toLocaleString() + " photos and clips of " + (RG.subject || "this subject") + ".",
+        (c.placed || 0).toLocaleString() + " placed in a region" + (c.said ? ", " + c.said.toLocaleString() + " of them by a person" : "") + (c.narrowed ? ", " + c.narrowed.toLocaleString() + " narrowed to a part by a local model" : "") + (c.alike ? ", " + c.alike.toLocaleString() + " by the placed photos they look most like" : "") + ".",
+        (c.loose || 0).toLocaleString() + " not placed" + (open ? ", " + open.toLocaleString() + " of them offered a region" : "") + ".",
+        ...(c.apart ? [c.apart.toLocaleString() + " set apart" + (c.apart > (c.not_of_it || 0) + (c.registered_apart || 0) && chart.apart.length ? ": " + chart.apart.map(a => a.name.toLowerCase()).join(", ") : "") + (c.not_of_it ? ", " + c.not_of_it.toLocaleString() + " of them by a local model's reading, as a loose thing or not a picture of the subject" : "") + (c.registered_apart ? ", " + c.registered_apart.toLocaleString() + " of them as they were registered" : "") + "."] : []),
         ...(d.looks.closed ? ["Closed to reading on this computer by a fence, so not compared by look: " + lbMany(d.looks.closed, "photo") + "."] : [])];
       right.append(el("p", "", chart.figure.length ? "Choose a region on the figure or in the list to see its photos over time." : "Choose a region in the list to see its photos over time."));
-      lines.forEach(x => right.append(el("p", "muted", x))); return;
+      lines.forEach(x => right.append(el("p", "muted", x))); if (STATE.workspace.sites) sitesOf(() => siHere(rg).filter(siSaid).sort(siLong)); return;
     }
-    const rows = placed(RG.at, RG.side), maybe = offered(RG.at, RG.side), r = region(RG.at), head = el("div", "rg-title"), nav = el("div", "rg-acts"), acts = el("div", "rg-acts");
-    const days = new Set(rows.map(x => brDay(d.items[x.sid].taken)).filter(Boolean)), dated = rows.map(x => d.items[x.sid].taken).filter(Boolean).sort();
-    head.append(el("h2", "", nameOf(RG.at, RG.side)), el("span", "muted", lbMany(rows.length, "photo") + (days.size ? " on " + lbMany(days.size, "day") : "")
-      + (dated.length > 1 && days.size > 1 ? " · " + dated[0].slice(0, 10) + " to " + dated[dated.length - 1].slice(0, 10) : "") + " · " + rows.filter(x => x.place.basis === "said").length + " confirmed"));
+    const every = placed(RG.at, RG.side), held = inSites(siIn(rg, RG.at, RG.side)), out = every.filter(x => !held.has(x.sid)), rows = out, maybe = offered(RG.at, RG.side).filter(x => !held.has(x.sid)), r = region(RG.at), head = el("div", "rg-title"), nav = el("div", "rg-acts"), acts = el("div", "rg-acts");
+    const days = new Set(every.map(x => brDay(d.items[x.sid].taken)).filter(Boolean)), dated = every.map(x => d.items[x.sid].taken).filter(Boolean).sort();
+    head.append(el("h2", "", nameOf(RG.at, RG.side)), el("span", "muted", lbMany(every.length, "photo") + (days.size ? " on " + lbMany(days.size, "day") : "")
+      + (dated.length > 1 && days.size > 1 ? " · " + dated[0].slice(0, 10) + " to " + dated[dated.length - 1].slice(0, 10) : "") + " · " + every.filter(x => x.place.basis === "said").length + " confirmed"));
     if (r.within != null) nav.append(button("", "in " + nameOf(r.within), "Show " + nameOf(r.within), () => choose(r.within, null)));
     if (r.sided) { const seg = el("span", "lb-seg"); for (const [side, text] of [[null, "Both sides"], ...chart.sides.map(s => [s, s[0].toUpperCase() + s.slice(1) + " (" + placed(RG.at, s).length + ")"])]) {
       const b = button("", text, "", () => choose(RG.at, side)); b.setAttribute("aria-pressed", RG.side === side); seg.append(b); } nav.append(seg); }
     // A badge names what a yes would confirm, where the view does not already say it: a region within this one, and a side.
     const note = p => { const side = p.side && p.side !== RG.side ? p.side : null;
-      return [p.region !== RG.at ? nameOf(p.region, side) : side ? side[0].toUpperCase() + side.slice(1) : "", RG_BASIS[p.basis] || ""].filter(Boolean).join(" · "); };
-    const shown = rows.map(x => ({...d.items[x.sid], note: note(x.place)})).sort(byTime), alike = maybe.map(x => ({...d.items[x.sid], note: "looks alike"})).sort(byTime);
+      return [p.region !== RG.at ? nameOf(p.region, side) : side ? side[0].toUpperCase() + side.slice(1) : "", p.narrowed ? RG_NARROWED : p.basis === "alike" && (p.like || []).length ? "looks like " + p.like.length + " placed here" : RG_BASIS[p.basis] || ""].filter(Boolean).join(" · "); };
+    const why = (o, sid) => ({site: mine[sid].places.length ? "the part its site shows" : "its site", like: "looks alike", twice: "read twice, " + rgSure(o), seen: rgSure(o), near: "taken beside one"})[rgOffers(o)];
+    const shown = rows.map(x => ({...d.items[x.sid], note: note(x.place)})).sort(byTime);
+    const others = RG_MAYBE.map(([text, kinds]) => ({title: "May also be here, " + text + " · ", rows: maybe.filter(x => kinds.includes(rgOffers(x.offer))).map(x => ({...d.items[x.sid], note: [x.offer.region === RG.at ? "" : nameOf(x.offer.region), why(x.offer, x.sid)].filter(Boolean).join(" · ")})).sort(byTime)})).filter(p => p.rows.length);
     if (RG.order === "new") shown.reverse();
     const parts = []; for (const row of shown) { const day = brDay(row.taken); if (!parts.length || parts[parts.length - 1].day !== day) parts.push({day, rows: []}); parts[parts.length - 1].rows.push(row); }
     parts.forEach(p => { p.title = rgDay(p.rows[0].taken) + " · " + lbMany(p.rows.length, "photo"); });
-    if (alike.length) parts.push({title: "May also be here, by their look · " + lbMany(alike.length, "photo"), rows: alike});
-    const all = [...shown, ...alike], here = nameOf(RG.at, RG.side);
+    others.forEach(p => parts.push({...p, title: p.title + lbMany(p.rows.length, "photo")}));
+    const all = [...shown, ...others.flatMap(p => p.rows)], here = nameOf(RG.at, RG.side);
     const stands = sid => { const p = mine[sid].places.find(p => within(RG.at).has(p.region) && fits(p, RG.side)); return p ? [p.region, p.side || RG.side] : null; };
+    // A picked photo is dragged with the others that are picked.
+    carry = id => ({ids: BR.picked.has(id) ? all.filter(x => BR.picked.has(x.id)).map(x => x.id) : [id], from: sid => stands(sid) || [RG.at, RG.side]});
     const picks = () => {
       acts.replaceChildren(); const ids = all.filter(x => BR.picked.has(x.id)).map(x => x.id), n = ids.length;
-      if (!n) { if (all.length) acts.append(button("", "Pick all", "Pick every photo shown here", () => { all.forEach(x => BR.picked.add(x.id)); grid.repick(); }), el("span", "muted", "Command-click a photo to pick it.")); return; }
+      if (!n) { if (all.length) acts.append(button("", "Pick all", "Pick every photo shown here", () => { all.forEach(x => BR.picked.add(x.id)); grid.repick(); }), el("span", "muted", "Command-click a photo to pick it. Drag one onto " + onto() + " to move it.")); return; }
       acts.append(el("span", "", lbMany(n, "photo") + " picked:"),
         button("btn", "Yes, here", "They were taken of this region", () => act("Confirmed " + lbMany(n, "photo") + " in the " + lower(here) + ".", byPlace(ids, sid => stands(sid) || [RG.at, RG.side]).map(step => [...step, "yes"]))),
         button("", "Not here", "They were not taken of this region", () => act(lbMany(n, "photo") + " taken out of the " + lower(here) + ".", [[ids, RG.at, RG.side, "no"]])),
         button("", "Elsewhere…", "Choose the region they were taken of", () => arm(ids, sid => stands(sid) || [RG.at, RG.side], false)),
+        ...(STATE.workspace.sites && n > 1 && ids.every(x => d.items[x].kind !== "video" && mine[x].kind === mine[ids[0]].kind) ? [button("", "Same place", "They show one place: make them a site", () => together(ids))] : []),
         ...(n === 2 ? [button("", "Compare two", "See the two side by side", () => brOpen(all.filter(x => BR.picked.has(x.id)), 0, true))] : []),
         button("", "Pick none", "", () => { BR.picked.clear(); grid.repick(); }));
     };
-    right.append(head, nav, acts);
+    const first = stage.hold(days.size); if (first.parentNode === right) first.before(head, nav); else right.append(head, nav, first); sitesOf(() => siIn(rg, RG.at, RG.side));
+    if (held.size || RG.all) { const row = el("div", "rg-title"), n = every.length - rows.length; row.append(el("h3", "", RG.all ? "Every photo" : "Other photos"), button("", RG.all ? "Leave out those in a site" : "Show all " + every.length.toLocaleString(), "", () => { RG.all = !RG.all; BR.picked.clear(); const at = right.scrollTop; drawPhotos(); right.scrollTop = at; })); if (n || RG.all) right.append(row); }
+    right.append(acts);
+    if (!all.length && held.size) { right.append(el("p", "muted", "Every photo here is in a site.")); return; }
     if (!all.length) { right.append(el("p", "muted", RG.checked ? "No photo is confirmed here yet." : "No photo is placed here yet. Photos nobody placed are under Not placed.")); return; }
     grid = brGrid(right, right, picks); grid.draw(parts, atLeast || 0, all); picks();
   }
+  // What offers a group its region, as the words before and after its name: the first offer of a photo that names it says which kind, and of several readings the surest is told.
+  const offeredBy = g => { const from = g.ids.map(x => ((mine[x] || {}).offers || [])[0]).filter(o => o && o.region === g.offer.region); if (!from.length) return ["looks like a photo of", ""];
+    const kind = rgOffers(from[0]), best = from.filter(o => rgOffers(o) === kind).reduce((a, b) => (b.sure || 0) > (a.sure || 0) ? b : a), it = g.ids.length > 1 ? "one of them" : "it";
+    return {site: ["lined up with a site " + (best.placed_by === "seen" ? "that a local model reads as" : "placed at"), ""],
+      like: [(g.ids.length > 1 ? "one of them " : "") + "looks like a photo of", ""],
+      twice: ["a local model read " + it + " twice as", rgSure(best) + " the first time"], seen: ["a local model, " + rgSure(best) + ", reads " + it + " as", ""], near: ["taken beside a photo of", "which a second look does not bear out"]}[kind]; };
+  // The photos nobody placed, and those placed only in a region with parts, that a local model has not read yet, and how a run that reads them stands.
+  function readingRow() {
+    const box = el("div", "rg-acts"), run = d.reading || {}, left = (d.unread || []).find(u => u.map === RG.map && u.subject === RG.subject), n = left ? left.photos + left.clips : 0;
+    const words = left ? [[left.photos, "photo"], [left.clips, "clip"]].filter(([k]) => k).map(([k, one]) => lbMany(k, one)).join(" and ") : "";
+    if (n && !run.running) box.append(button("", "Read where " + (n === 1 ? "it was" : "they were") + " taken: " + words, "Ask the local model. What it is sure of places a photo until you say otherwise.", startReading),
+      el("span", "muted", "By the local model, about " + (left.minutes < 60 ? left.minutes + " min" : (left.minutes / 60).toFixed(1) + " h") + "." + (left.parts ? " " + (left.parts === n ? n === 1 ? "It is placed already, and is read for the part it shows." : "They are placed already, and are read for the part they show." : left.parts.toLocaleString() + " of them " + (left.parts === 1 ? "is" : "are") + " placed already, and read for the part shown.") : "")
+        + (left.checks ? " " + lbMany(left.checks, "labeled photo") + (left.checks === 1 ? " is" : " are") + " looked at once, to see whether " + (left.checks === 1 ? "it shows" : "they show") + " the subject itself." : "")
+        + (left.unscanned ? " " + lbMany(left.unscanned, "clip") + (left.unscanned === 1 ? " is" : " are") + " looked through first, which that does not count." : "")));
+    if (left && left.closed) box.append(el("span", "muted", lbMany(left.closed, "photo") + " closed to local models by a fence."));
+    if (box.childNodes.length) right.append(box);
+  }
+  async function startReading() {
+    say(""); try { d.reading = await post("/api/regions/read", {map: RG.map, subject: RG.subject, fenced: BR.fenced}); drawPhotos(); followReading(); } catch (e) { say(e.message); }
+  }
+  function followReading() {
+    clearTimeout(RG.reader); const run = d.reading || {}, r = run.result;
+    readingLine.textContent = run.running ? (run.what === "clips" ? "Looking through clips for their best moments: " : "Reading where pictures were taken: ") + run.done.toLocaleString() + " of " + run.of.toLocaleString() + (run.minutes ? ", about " + run.minutes + " min left" : "") + "…"
+      : [r ? "The local model read " + lbMany(r.read, "picture") + (r.narrowed ? ", placed " + r.placed.toLocaleString() + ", and narrowed " + r.narrowed.toLocaleString() + " to a part of " + (r.narrowed === 1 ? "its" : "their") + " region." : " and placed " + r.placed.toLocaleString() + ".") : "", run.stopped || ""].filter(Boolean).join(" ");
+    if (run.running) RG.reader = setTimeout(async () => { if (!root.isConnected) return;
+      try { const now = await api("/api/regions/read"); if (!root.isConnected) return; d.reading = now; if (now.running) followReading(); else await again(); } catch (e) { say(e.message); } }, 2000);
+  }
   function drawGroups() {
     const apart = RG.at === RG_APART, list = groups(apart), head = el("div", "rg-title");
-    head.append(el("h2", "", apart ? (chart.apart.map(a => a.name).join(", ") || "Set apart") + ", no region" : "Not placed"),
-      el("span", "muted", lbMany(total(list), "photo") + " in " + lbMany(list.length, "group") + ". " + (apart ? "Say where a group came from, if you know." : "Photos taken together are one group: one answer places them all.")));
-    right.append(head);
+    head.append(el("h2", "", apart ? apartName() + ", no region" : "Not placed"),
+      el("span", "muted", lbMany(total(waiting(apart)), "photo") + (SI.d && siLoose(rg, apart).length ? " in " + lbMany(siLoose(rg, apart).length, "site") + " and " : " in ") + lbMany(list.length, "group") + ". " + (apart ? "Say where a group came from, if you know." : "Photos taken together are one group: one answer places them all.")
+        + (list.length ? " Drag a photo onto " + onto() + " to place it alone." : "")));
+    carry = id => ({ids: [id], from: null});
+    right.append(head); if (!apart) readingRow();
+    const name = s => { const box = el("div", "rg-acts"); box.append(button("btn", "Place…", "Choose where this site is: one answer places it", () => rg.placeSite(s))); return box; };
+    const sites = siLoose(rg, apart).length; if (sites || !SI.d) sitesOf(() => siLoose(rg, apart), name); if (sites && list.length) right.append(el("h3", "", "Groups in no site"));
+    if (!list.length && sites) return;
     if (!list.length) { right.append(el("p", "muted", apart ? "Nothing set apart waits for a region." : "Every photo that shows a region is placed.")); return; }
     list.slice(0, RG.shown).forEach((g, at) => {
       const row = el("div", "rg-group"), strip = el("div", "rg-strip"), acts = el("div", "rg-acts"), rows = g.ids.map(x => d.items[x]);
-      rows.slice(0, RG_STRIP).forEach((x, k) => { const c = el("button", "br-cell"), img = el("img"); c.type = "button"; c.title = x.name; img.loading = "lazy"; img.alt = x.name; img.src = brUrl("thumb", x.id); c.append(img);
+      rows.slice(0, RG_STRIP).forEach((x, k) => { const c = el("button", "br-cell"), img = el("img"); c.type = "button"; c.title = x.name; c.dataset.id = x.id; img.loading = "lazy"; img.alt = x.name; img.src = brUrl("thumb", x.id); c.append(img);
         if (x.kind === "video") c.append(el("small", "", "▶ " + brTime(x.ms))); c.onclick = () => brOpen(rows, k); strip.append(c); });
       if (rows.length > RG_STRIP) strip.append(button("", "+" + (rows.length - RG_STRIP), "See all " + rows.length, () => brOpen(rows, RG_STRIP)));
       acts.append(el("span", "", (rows[0].taken ? rows[0].taken.replace("T", " ").slice(0, 16) : "No date") + " · " + lbMany(rows.length, "photo")));
-      if (g.offer) acts.append(el("span", "muted", "looks like"), button("btn", nameOf(g.offer.region), "Place this group in the " + lower(nameOf(g.offer.region)),
-        () => { RG.placing = null; act("Placed " + lbMany(g.ids.length, "photo") + " in the " + lower(nameOf(g.offer.region)) + ".", [[g.ids, g.offer.region, null, "yes"]]); }));
+      if (g.offer) { const [before, after] = offeredBy(g); acts.append(el("span", "muted", before), button("btn", nameOf(g.offer.region), "Place this group in the " + lower(nameOf(g.offer.region)),
+        () => { RG.placing = null; act("Placed " + lbMany(g.ids.length, "photo") + " in the " + lower(nameOf(g.offer.region)) + ".", [[g.ids, g.offer.region, null, "yes"]]); }), ...(after ? [el("span", "muted", after)] : [])); }
+      const set = apart && mine[g.ids[0]]; if (set) acts.append(el("span", "muted", RG_SET_APART[set.of] || (set.apart === RG_REGISTERED && "Set apart as it was registered: no view of the subject's surface") || "Set apart: " + ((chart.apart.find(a => a.id === set.apart) || {}).name || "no region").toLowerCase()));
       acts.append(button("", "Place…", "Choose where this group was taken", () => { RG.cursor = at; arm(g.ids, null, true); }));
       row.dataset.at = at; row.append(strip, acts); right.append(row);
     });
     if (list.length > RG.shown) right.append(button("", "Show more (" + (list.length - RG.shown).toLocaleString() + ")", "", () => { const at = right.scrollTop; RG.shown += RG_STEP; drawPhotos(); right.scrollTop = at; status(); }));
   }
-  function arm(ids, from, advance) { RG.placing = {ids, from, advance}; drawMap(); status(); }
+  function arm(ids, from, advance, text) { RG.placing = {ids, from, advance, text}; drawMap(); status(); }
+  const onto = () => chart.figure.length ? "the figure or the list" : "the list";
+  // A photo is placed by dragging it onto a shape of the figure or a row of the list: the picked photos go with one of them, and a site goes by its card. While it is
+  // dragged it waits for its place as after Place…, so Undo, the sides of a region, and the answer sent are the same. The pointer carries it, alike in every browser;
+  // a touch scrolls as before.
+  right.addEventListener("dragstart", e => { if (e.target.closest && e.target.closest(".br-cell[data-id], button[data-site]")) e.preventDefault(); });
+  right.addEventListener("pointerdown", e => {
+    if (e.button || !e.isPrimary || e.pointerType === "touch" || !chart || SI.view || root.classList.contains("dragging")) return;
+    const cell = e.target.closest(".br-cell[data-id]"), card = cell ? null : e.target.closest("button[data-site]"), site = card && ((SI.d || {}).sites || []).find(s => s.id === card.dataset.site);
+    const what = cell ? carry && d.items[cell.dataset.id] && carry(cell.dataset.id) : site ? ofSite(site, "Drop this site where it is.") : null; if (!what) return;
+    const n = what.ids.length, id = e.pointerId, x0 = e.clientX, y0 = e.clientY, until = new AbortController(), on = {signal: until.signal}, last = new AbortController(); let ghost = null, word = null, over = null, creep = 0, timer = null, dragged = false, held = Boolean(e.buttons & 1), was = null, at = [x0, y0];
+    if (cell) Object.assign(what, {advance: false, text: n === 1 ? "Drop this photo where it was taken." : "Drop these " + n + " photos where they were taken."});
+    // Anywhere on a row of the list is its region, with no side.
+    const aim = (x, y) => { const hit = document.elementFromPoint(x, y), row = hit && hit.closest && hit.closest(".rg-row"), to = hit && hit.closest && hit.closest(".rg-fig path, .rg-row > button") || row && row.querySelector("button"); return to && left.contains(to) ? to : null; };
+    const light = to => { if (to !== over) { if (over) over.classList.remove("drop"); over = to; if (over) over.classList.add("drop"); } word.textContent = over ? nameOf(over.dataset.region, over.dataset.side || null) : ""; };
+    const begin = () => {
+      ghost = el("div", "rg-ghost"); word = el("b"); const pic = el("img"); pic.alt = ""; pic.src = (cell || card).querySelector("img").src; ghost.append(pic, ...(n > 1 ? [el("small", "", n.toLocaleString())] : []), word); document.body.append(ghost);
+      // As the list scrolls under a pointer that is held still, what is named stays what is under it.
+      dragged = true; root.classList.add("dragging"); was = RG.placing; RG.placing = what; drawMap(); status(); timer = setInterval(() => { if (creep) { left.scrollTop += creep; light(aim(...at)); } }, 16);
+    };
+    // Ends the drag: on a shape or a row it is placed there, and anywhere else everything is left as it was, what waited for its place before the drag included.
+    const end = to => {
+      until.abort(); clearInterval(timer); if (!ghost) return; ghost.remove(); ghost = null; root.classList.remove("dragging"); if (over) over.classList.remove("drop");
+      if (RG.placing !== what || !root.isConnected) return;
+      if (to) return placeArmed(to.dataset.region, to.dataset.side || null);
+      RG.placing = was; drawMap(); status();
+    };
+    // Only the pointer that began the drag moves and ends it. One that said its button was down and now moves with it up was let go where the page could not see it.
+    const move = e => {
+      if (e.pointerId !== id) return; if (e.buttons & 1) held = true; else if (held) return lost(); if (!root.isConnected) return lost();
+      at = [e.clientX, e.clientY]; if (!ghost) { if (Math.hypot(e.clientX - x0, e.clientY - y0) < 6) return; if (root.classList.contains("dragging")) return lost(); begin(); }
+      ghost.style.transform = "translate(" + (e.clientX + 14) + "px, " + (e.clientY + 14) + "px)"; light(aim(e.clientX, e.clientY));
+      const box = left.getBoundingClientRect(), inside = e.clientX >= box.left && e.clientX <= box.right; creep = !inside ? 0 : e.clientY < box.top + 40 ? -12 : e.clientY > box.bottom - 40 ? 12 : 0;
+    };
+    document.addEventListener("pointermove", move, on); const lost = () => { last.abort(); end(null); }; document.addEventListener("pointercancel", e => { if (e.pointerId === id) lost(); }, on); window.addEventListener("blur", lost, on);
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && ghost) { e.preventDefault(); e.stopPropagation(); end(null); } }, {capture: true, signal: until.signal});
+    // A new press says the last one is over, however it ended. Where the release was never seen, some browsers hold the pointer to be down still and tell only the mouse's
+    // press: the first of those is this press's own.
+    let presses = 0; document.addEventListener("pointerdown", e => { if (e.pointerId === id) lost(); }, {capture: true, signal: last.signal});
+    document.addEventListener("mousedown", () => { if (presses++) lost(); }, {capture: true, signal: last.signal});
+    // The click that follows a drag is the drag's own end, and opens nothing.
+    document.addEventListener("pointerup", e => { if (e.pointerId !== id) return; last.abort(); end(ghost && aim(e.clientX, e.clientY)); if (!dragged) return;
+      const quiet = e => { e.stopPropagation(); e.preventDefault(); }; window.addEventListener("click", quiet, true); setTimeout(() => window.removeEventListener("click", quiet, true), 0); }, {signal: last.signal});
+  });
   function disarm() { RG.placing = null; drawMap(); status(); }
   function armAt() { const list = groups(RG.at === RG_APART); if (!list.length) return disarm(); RG.cursor = Math.min(RG.cursor, list.length - 1);
     if (RG.cursor >= RG.shown) { RG.shown = RG.cursor + RG_STEP; drawPhotos(); } arm(list[RG.cursor].ids, null, true); }
@@ -299,8 +510,8 @@ async function regionsView(named) {
     await act((p.from ? "Moved " : "Placed ") + lbMany(n, "photo") + (p.from ? " to the " : " in the ") + lower(nameOf(id, side)) + ".", p.from ? moved(p.ids, id, side, p.from) : [[p.ids, id, side, "yes"]]);
     if (root.isConnected && p.advance && RG.done && RG.at && RG.at[0] === "~") armAt();
   }
-  function draw(atLeast) { controls(prepare()); drawMap(); drawPhotos(atLeast); status(); follow(); }
-  const again = async () => { const at = [left.scrollTop, right.scrollTop], shown = right.querySelectorAll(".br-cell").length; if (!await read()) return; draw(shown); [left.scrollTop, right.scrollTop] = at; };
+  function draw(atLeast) { controls(prepare()); drawMap(); drawPhotos(atLeast); status(); follow(); followReading(); }
+  const again = async () => { const shown = right.querySelectorAll(".br-cell").length; if (!await read()) return; still(() => draw(shown)); if (SI.view) { try { await SI.view.again(SI.at); } catch (e) { say(e.message); } } await readSites(); };
   RG.again = again;
   const keys = e => {
     if (!root.isConnected) return document.removeEventListener("keydown", keys);
@@ -308,6 +519,7 @@ async function regionsView(named) {
     if (e.key === "Escape") { e.preventDefault(); disarm(); } else if ((e.key === "s" || e.key === "S") && RG.placing.advance) { e.preventDefault(); skip(); }
   };
   document.addEventListener("keydown", keys);
-  RG.placing = null; RG.done = null; BR.picked.clear(); draw();
+  if (SI.view) SI.view.unlisten(); SI.view = SI.at = SI.d = null; SI.shown = SI_CARDS;
+  RG.placing = null; RG.done = null; RG.all = false; BR.picked.clear(); draw(); if (isSite(named)) await openSite(named); await readSites();
 }
 """

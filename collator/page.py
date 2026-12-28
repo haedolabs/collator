@@ -12,17 +12,21 @@ when asked for; a fence that only marks is named beside the text.
 """
 from __future__ import annotations
 
+import contextlib
 import email
 import email.policy
 import functools
 import html
 import http.client
+import io
 import json
+import os
 import re
 import secrets
 import shutil
 import tempfile
 import threading
+import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,12 +38,14 @@ from . import index as I
 from . import locators as L
 from . import profile as P
 from . import records as R
-from . import data_sources, media, photo_pairs, registry
-from . import page_browse, page_labels, page_pairs, page_photos, page_plugins, page_regions
+from . import data_sources, media, photo_auto, photo_pairs, registry
+from . import page_browse, page_days, page_frames, page_labels, page_lapse, page_pairs, page_photos, page_plugins, page_regions, page_results, page_sites
 from . import sources as S
 from . import workspace as W
 
 MAX_UPLOAD = 1 << 30  # 1 GB
+PREPARE_EVERY = 60  # seconds before a photo tab asks again whether photos wait to be prepared
+_PREPARED, _PREPARING = {}, threading.Lock()  # when each workspace was last asked about, whichever view of it asked
 
 
 class App:
@@ -89,14 +95,16 @@ class App:
         ws = self._ws() if self.ws else None
         workspaces = [] if self.service else registry.entries()
         photos = ws is not None and media.any_registered(ws)
+        if photos:
+            self._prepare(ws)
         return {
             "product": product_name(),
             "version": VERSION,
             "workspace": None if ws is None else {
                 "name": ws.name, "root": str(ws.root), "profile": ws.profile.name,
                 "view": registry.view_id(ws.root),
-                "fences": list(ws.profile.fences), "types": list(ws.profile.record_types), "photos": photos, "labels": True, "matches": True, "regions": True,
-                "regions_title": page_regions.title(ws) if photos else None,
+                "fences": list(ws.profile.fences), "types": list(ws.profile.record_types), "photos": photos, "labels": True, "matches": True, "regions": True, "sites": True,
+                "regions_title": page_regions.title(ws) if photos else None, "results": page_results.names(ws),
             },
             "workspaces": workspaces,
             "fixed_workspace": self.service,
@@ -104,6 +112,21 @@ class App:
             "recent": [row["root"] for row in workspaces],
             "profiles": P.builtin_names(),
         }
+
+    def _prepare(self, ws):
+        """Have a run that prepares photos go on where one was lost, or where photos wait. Counting what waits takes
+        seconds after a change, so no answer waits for it."""
+        now, key = time.monotonic(), str(ws.root)
+        with _PREPARING:
+            if now - _PREPARED.get(key, -PREPARE_EVERY) < PREPARE_EVERY:
+                return
+            _PREPARED[key] = now
+
+        def work():
+            with contextlib.suppress(CollatorError, OSError):
+                photo_auto.resume(ws)
+
+        threading.Thread(target=work, name="collator-prepare", daemon=True).start()
 
     def open(self, body):
         return self._choose(body)
@@ -186,6 +209,12 @@ class App:
 
         return NE.build(self._ws(), exclude_ai=False)  # the person at the page sees everything, marked
 
+    def results_page(self, q):
+        return page_results.opened(self._ws(), q.get("id", ""), self.token)
+
+    def results_keep(self, body):
+        return page_results.keep(self._ws(), body)
+
     def browse(self, q):
         return page_browse.listing(self._ws(), q.get("fenced") == "1")
 
@@ -212,16 +241,64 @@ class App:
         return page_pairs.answer(self._ws(), body)
 
     def regions(self, q):
-        return page_regions.listing(self._ws(), q.get("fenced") == "1")
+        ws = self._ws()
+        self._prepare(ws)
+        return page_regions.listing(ws, q.get("fenced") == "1")
 
     def regions_looks(self, _):
         return page_regions.looks(self._ws())
 
+    def regions_read(self, body):
+        return page_regions.read(self._ws(), body)
+
+    def regions_reading(self, _):
+        return page_regions.reading(self._ws())
+
     def regions_place(self, body):
         return page_regions.place(self._ws(), body)
 
+    def sites(self, q):
+        ws = self._ws()
+        self._prepare(ws)
+        return page_sites.listing(ws, q.get("fenced") == "1", q.get("kept") == "1")
+
+    def site(self, q):
+        return page_sites.one(self._ws(), q.get("id", ""), q.get("fenced") == "1")
+
+    def sites_progress(self, _):
+        return page_sites.progress(self._ws())
+
+    def sites_answer(self, body):
+        return page_sites.answer(self._ws(), body)
+
+    def sites_fit(self, body):
+        return page_sites.fit(self._ws(), body)
+
+    def sites_window(self, body):
+        return page_sites.window(self._ws(), body)
+
+    def lapse(self, q):
+        return page_lapse.one(self._ws(), q.get("site", ""), q.get("fenced") == "1")
+
+    def lapse_answer(self, body):
+        return page_lapse.answer(self._ws(), body)
+
+    def sweep(self, q):
+        return page_frames.one(self._ws(), q)
+
+    def sweep_stills(self, q):
+        return page_frames.stills(self._ws(), q)
+
+    def sweep_film(self, body):
+        return page_frames.film(self._ws(), body)
+
+    def lapse_film(self, body):
+        return page_lapse.film(self._ws(), body)
+
     def photos(self, q):
-        return page_photos.queue(self._ws(), q.get("id"))
+        ws = self._ws()
+        self._prepare(ws)
+        return page_photos.queue(ws, q.get("id"))
 
     def photos_choose(self, body):
         return page_photos.choose(self._ws(), body)
@@ -449,15 +526,19 @@ GET_ROUTES = {"/api/state": "state", "/api/status": "status", "/api/find": "find
               "/api/data-sources/read": "reference_read", "/api/plugins": "plugins",
               "/api/plugins/available": "available_plugins", "/api/photos": "photos",
               "/api/browse": "browse", "/api/browse/item": "browse_item", "/api/labels": "labels", "/api/matches": "matches",
-              "/api/regions": "regions", "/api/regions/looks": "regions_looks"}
+              "/api/regions": "regions", "/api/regions/looks": "regions_looks", "/api/regions/read": "regions_reading",
+              "/api/sites": "sites", "/api/sites/site": "site", "/api/sites/progress": "sites_progress",
+              "/api/sites/lapse": "lapse", "/api/sites/sweep": "sweep", "/api/sites/stills": "sweep_stills", "/api/results/page": "results_page"}
 JSON_ROUTES = {"/api/open": "open", "/api/init": "init", "/api/timeline/export": "timeline_export", "/api/ask": "ask",
                "/api/data-sources/add": "reference_add", "/api/data-sources/select": "reference_select",
                "/api/plugins/select": "plugin_select", "/api/photos/choose": "photos_choose",
                "/api/labels/rename": "labels_rename", "/api/labels/add": "labels_add", "/api/labels/settle": "labels_settle",
-               "/api/matches/answer": "matches_answer", "/api/regions/place": "regions_place"}
-# A model's answer can take a minute, and a choice waits its turn behind a long run that writes: the menu and the page
-# stay answerable meanwhile. How far a background run is, is asked while other requests are answered.
-UNLOCKED = {"ask", "menu", "photos_choose", "regions_looks"}
+               "/api/matches/answer": "matches_answer", "/api/regions/place": "regions_place", "/api/regions/read": "regions_read",
+               "/api/sites/answer": "sites_answer", "/api/sites/fit": "sites_fit", "/api/sites/window": "sites_window",
+               "/api/sites/lapse": "lapse_answer", "/api/sites/film": "lapse_film", "/api/sites/sweep": "sweep_film", "/api/results/keep": "results_keep"}
+# A model's answer can take a minute, a video some seconds, and a choice waits its turn behind a long run that writes: the
+# menu and the page stay answerable meanwhile. How far a background run is, is asked while other requests are answered.
+UNLOCKED = {"ask", "menu", "photos_choose", "regions_looks", "regions_reading", "sites_progress", "lapse_film", "sweep_film", "results_page", "results_keep"}
 UPLOAD_ROUTES = {"/api/add": "add", "/api/check": "check"}
 
 
@@ -475,6 +556,9 @@ def _multipart(content_type: str, body: bytes):
     return files, fields
 
 
+POLICY = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+
+
 def make_handler(app: App, port_box: list):
     class Handler(BaseHTTPRequestHandler):
         server_version = product_slug()
@@ -486,7 +570,7 @@ def make_handler(app: App, port_box: list):
             port = port_box[0]
             return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _send(self, code, body, ctype="application/json; charset=utf-8", policy=POLICY, origin=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -494,41 +578,58 @@ def make_handler(app: App, port_box: list):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", policy)
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
             self.end_headers()
             self.wfile.write(data)
 
-        def _send_file(self, path, ctype):
-            """A clip's own file, whole or in the one range a player asks for."""
-            size = path.stat().st_size
-            asked = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
-            start, end = 0, size - 1
-            if asked and (asked[1] or asked[2]):
-                if asked[1]:
-                    start, end = int(asked[1]), min(int(asked[2]), end) if asked[2] else end
-                else:
-                    start = max(0, size - int(asked[2]))
-                if start > end:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-            else:
-                asked = None
-            self.send_response(206 if asked else 200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(end - start + 1))
-            self.send_header("Accept-Ranges", "bytes")
-            if asked:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            left = end - start + 1
+        def _send_file(self, file, ctype, policy=None, origin=None):
+            """A clip's own file, whole or in the one range a player asks for. It comes as its path, or open and is closed here."""
+            handle = file if hasattr(file, "read") else None
             try:
-                with path.open("rb") as handle:
+                handle = handle or file.open("rb")
+                size = file.getbuffer().nbytes if isinstance(file, io.BytesIO) else os.fstat(handle.fileno()).st_size
+            except OSError:
+                if handle:
+                    handle.close()
+                self._send(404, {"error": "not found"})
+                return
+            with handle:
+                def number(digits):  # a number of any length; one longer than a size can be is past every file's end
+                    digits = digits.lstrip("0")
+                    return int(digits or "0") if len(digits) < 19 else 1 << 62
+                asked = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip(), re.I)
+                start, end = 0, size - 1
+                if asked and (asked[1] or asked[2]):
+                    if asked[1]:
+                        start, end = number(asked[1]), min(number(asked[2]), end) if asked[2] else end
+                    else:
+                        start = max(0, size - number(asked[2]))
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                else:
+                    asked = None
+                self.send_response(206 if asked else 200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                if asked:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                if policy:
+                    self.send_header("Content-Security-Policy", policy)
+                if origin:
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                self.end_headers()
+                left = end - start + 1
+                try:
                     handle.seek(start)
                     while left:
                         chunk = handle.read(min(left, 1 << 20))
@@ -536,8 +637,10 @@ def make_handler(app: App, port_box: list):
                             break
                         self.wfile.write(chunk)
                         left -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):  # the player moved on
-                pass
+                except OSError:  # the player moved on, or the rest could not be read
+                    left = 1
+                if left:
+                    self.close_connection = True
 
         def _guard(self) -> bool:
             if not self._allowed_host():
@@ -553,8 +656,8 @@ def make_handler(app: App, port_box: list):
             from . import hub
 
             key = query.get("w")
-            # Editions and their selections live in the person's catalog, even for a workspace on an older engine.
-            if app.service or (not key and not app.ws) or path.startswith("/api/data-sources") or path == "/api/plugins/available":
+            # Editions, their selections, and the results pages live in the person's settings, even for a workspace on an older engine.
+            if app.service or (not key and not app.ws) or path.startswith(("/api/data-sources", "/api/results/")) or path == "/api/plugins/available":
                 return False
             try:
                 ws = registry.open_view(key) if key else app._ws()
@@ -570,9 +673,13 @@ def make_handler(app: App, port_box: list):
                     state = app.state(None)
                     state["workspace"] = result["workspace"]
                     state["workspace"]["view"] = registry.view_id(ws.root)
+                    state["workspace"]["results"] = page_results.names(ws)
                     state["engine_version"] = result["version"]
                     state["plugin_controls"] = result.get("plugin_controls", False)
                     result = state
+                if status == 200 and path.startswith(("/exports/", "/views/")) and path.endswith(".mp4"):
+                    self._send_file(io.BytesIO(result), "video/mp4")
+                    return True
                 ctype = "application/json; charset=utf-8"
                 if status == 200 and path.startswith(("/exports/", "/views/")):
                     ctype = "text/html; charset=utf-8" if path.startswith("/exports/") else "image/jpeg"
@@ -632,13 +739,29 @@ def make_handler(app: App, port_box: list):
                     self._send(403, b"<p>Open it from the page.</p>", "text/html; charset=utf-8")
                     return
                 try:
-                    if not EXPORT_NAME.fullmatch(url.path[len("/exports/"):]):
+                    name = url.path[len("/exports/"):]
+                    video = next((made for made in (page_lapse, page_frames) if made.FILM.fullmatch(name)), None)
+                    if not video and not EXPORT_NAME.fullmatch(name):
                         raise CollatorError("not found")
                     if self._forward(url.path, q):
                         return
+                    if video:
+                        self._send_file(video.film_file(app.for_view(q.get("w"))._ws(), name), "video/mp4")
+                        return
                     with app.lock:
-                        data = app.for_view(q.get("w")).export_file(url.path[len("/exports/"):])
+                        data = app.for_view(q.get("w")).export_file(name)
                     self._send(200, data, "text/html; charset=utf-8")
+                except CollatorError:
+                    self._send(404, {"error": "not found"})
+                return
+            if url.path.startswith("/results/"):  # a file of a results page, whose address carries that page's own key
+                try:
+                    data, ctype = page_results.sent(url.path, app.token)
+                    # a sealed page asks for its own fonts, modules, and clips as the origin "null"
+                    if isinstance(data, bytes):
+                        self._send(200, data, ctype, page_results.policy(self.headers["Host"]), "null")
+                    else:
+                        self._send_file(data, ctype, page_results.policy(self.headers["Host"]), "null")
                 except CollatorError:
                     self._send(404, {"error": "not found"})
                 return
@@ -655,6 +778,22 @@ def make_handler(app: App, port_box: list):
                                 self._send_file(*page_browse.clip(ws, shown[2], fenced))
                             else:
                                 self._send(200, page_browse.picture(ws, shown[1], shown[2], fenced), "image/jpeg")
+                        return
+                    swept = page_frames.VIDEO.fullmatch(url.path)
+                    if swept:
+                        if not self._forward(url.path, q):
+                            self._send_file(page_frames.video(app.for_view(q.get("w"))._ws(), swept, q.get("fenced") == "1"), "video/mp4")
+                        return
+                    cut, moment, lapsed = (made.fullmatch(url.path) for made in (page_sites.PICTURE, page_sites.FRAME, page_lapse.PICTURE))
+                    if cut or moment or lapsed:
+                        if not self._forward(url.path, q):
+                            ws, fenced = app.for_view(q.get("w"))._ws(), q.get("fenced") == "1"
+                            self._send(200, page_lapse.asked(ws, lapsed, q.get("side"), fenced) if lapsed else page_sites.asked(ws, cut, moment, q.get("side"), fenced), "image/jpeg")
+                        return
+                    whole = page_days.PICTURE.fullmatch(url.path)
+                    if whole:
+                        if not self._forward(url.path, q):
+                            self._send(200, page_days.asked(app.for_view(q.get("w"))._ws(), whole, q.get("side"), q.get("fenced") == "1"), "image/jpeg")
                         return
                     named = page_photos.PICTURE.fullmatch(url.path)
                     if not named or not re.fullmatch(r"[0-9]{0,4}", q.get("side", "")):
@@ -884,9 +1023,9 @@ def page_html() -> str:
     """The page, its look from theme.py: the face, the tokens, the header, and the color setting."""
     from .mapdraw import PAGE_CSS as MAP_CSS
 
-    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS
+    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS + page_sites.CSS + page_lapse.CSS + page_days.CSS + page_frames.CSS + page_results.CSS
     return (PAGE.replace("__CSS__", css).replace("__BRAND__", theme.brand_html())
-            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS))
+            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS + page_sites.JS + page_lapse.JS + page_days.JS + page_frames.JS + page_results.JS))
 
 
 PAGE = r"""<!doctype html>
@@ -933,7 +1072,8 @@ function say(text) { $("msg").textContent = text || ""; }
 let STATE = null;
 const TABS = [["ask","Ask"],["find","Search"],["trace","Trace"],["records","Records"],["issues","Issues"],["timeline","Timeline"],["needs","Needs you"],["check","Check a draft"],["add","Add files"],["status","What could not be read"]];
 // Photos has its tab where the workspace holds registered photos, and where its engine can show them.
-const tabs = () => STATE.workspace && STATE.workspace.photos ? [...TABS.slice(0, 6), ["browse", "Browse"], ...(STATE.workspace.regions ? [["regions", STATE.workspace.regions_title || "Regions"]] : []), ...(STATE.workspace.labels ? [["labels", "Labels"]] : []), ...(STATE.workspace.matches ? [["matches", "Matches"]] : []), ["photos", "Photos"], ...TABS.slice(6)] : TABS;
+const resultsTab = () => STATE.workspace && (STATE.workspace.results || []).length ? [["results", "Results"]] : [];
+const tabs = () => STATE.workspace && STATE.workspace.photos ? [...TABS.slice(0, 6), ["browse", "Browse"], ...(STATE.workspace.regions ? [["regions", STATE.workspace.regions_title || "Regions"]] : []), ...(STATE.workspace.labels ? [["labels", "Labels"]] : []), ...(STATE.workspace.matches ? [["matches", "Matches"]] : []), ["photos", "Photos"], ...resultsTab(), ...TABS.slice(6)] : [...TABS.slice(0, 6), ...resultsTab(), ...TABS.slice(6)];
 const MARKS = {held: "✓", cited: "·", look: "!", wrong: "✗", none: "–"};
 const MARK_CLASS = {held: "ok", cited: "muted", look: "check", wrong: "stop", none: "muted"};
 function traceLink(item, text) { const a = el("code", "loc", text || item); a.onclick = () => goItem(item); return a; }
@@ -962,6 +1102,7 @@ function route() {
   if (head === "matches" && STATE.workspace.photos && STATE.workspace.matches) return matchesView();
   if (head === "labels" && STATE.workspace.photos && STATE.workspace.labels) return labelsView(decodeURIComponent(rest));
   if (head === "photos" && STATE.workspace.photos) return photosView(decodeURIComponent(rest));
+  if (head === "results" && (STATE.workspace.results || []).length) return resultsView(decodeURIComponent(rest));
   return show(TABS.some(([t]) => t === head) ? head : "find");
 }
 let TRAIL = [];

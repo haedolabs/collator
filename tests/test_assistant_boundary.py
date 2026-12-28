@@ -21,12 +21,13 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from collator import CollatorError, mcp
+from collator import CollatorError, mcp, media
 from collator import records as R
 from collator import sources as S
 from collator import statements as ST
@@ -269,6 +270,264 @@ class Boundary(unittest.TestCase):
                         self.assertEqual((code, out.strip()), (2, "error: A person says where a photo was taken, against the photo."))
                 self.assertEqual(len(R.read_log(ws)), before)
                 self.assertEqual(photo_regions.index(W.open_workspace(ws.root))["photos"][beside]["places"][0]["basis"], "near")
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_the_passes_of_a_fenced_clip_are_counted_and_never_named(self):
+        from collator import clip_stills, media, photo_frames, sources
+        from extractors import visual
+        from test_page_sites import Engine
+
+        among = {"500": None}
+        found = {"stills": [500], "aspect": 1.0, "best": 9.0, "height": 720, "tried": 11, "tiles": {str(at): [5.0] * 9 for at in range(0, 1001, 100)},
+                 "frames": {"500": [[at, 1.0, 0.0, 0.0, 0.0, 0.9, 1, 0.0, None] for at in range(0, 1001, 100)]}, "views": {}, "among": among,
+                 "fine": {str(at): 0.1 for at in range(0, 1001, 100)}}
+        scan = {"duration_ms": 1000, "frames": 30, "tracks": [{"track": 0, "from_ms": 0, "to_ms": 1000, "stills": [{"at_ms": 500, "sharp": 0.9, "steady": 0.9}]}]}
+        seen = {"kind": "video", "duration_ms": 1000, "width": 640, "height": 640, "native_metadata": {}}
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws, ids = W.open_workspace(ws.root), []
+                for name, day, more in (("zinnia-walk.mov", "2026-05-01", {"fences": [AI_FENCE[profile]]}), ("zinnia-back.mov", "2026-05-02", {"fences": [AI_FENCE[profile]]}), ("a.mov", "2026-05-03", {}), ("b.mov", "2026-05-04", {})):
+                    (root / name).write_bytes(name.encode())
+                    with patch.object(visual, "info", return_value=seen):
+                        ids.append(media.add(ws, [root / name], "site", captured_at=day + "T10:00:00", text="skip", **more)["captures"][0]["source_id"])
+                hidden, beside, *shown = ids
+                Engine([[f"{sid}#frame:500" for sid in (shown[0], hidden, shown[1])], [f"{sid}#frame:500" for sid in (hidden, beside)]]).patch(self)
+                w = ["-w", str(ws.root)]
+                among["500"] = [hashlib.sha256(f"{sid}#frame:500".encode()).hexdigest()[:8] for sid in ids]
+                for sid in ids:
+                    photo_frames.Kept(ws).add(sources.load_meta(ws, sid)["sha256"], 0, 1000, found)
+                with patch.object(clip_stills, "on_file", lambda ws, metas: {sid: scan for sid in metas}):
+                    code, out = run(["media", "frames", "--json", *w])
+                    self.assertEqual((code, [len(site["days"]) for site in json.loads(out)["sites"]]), (0, [3, 2]), out)
+                    whole = json.loads(out)["sites"][1]["site"]
+                    for args in ([], ["--json"], ["--subject", "site"], ["site-000000000000"], ["site-000000000000", "--json"], ["--prepare"],
+                                 ["site-000000000000", "--with", "2026-05-03", "2026-05-04"], ["site-000000000000", "--with", "2026-05-03", "2026-05-04", "--json"]):
+                        code, out = run(["media", "frames", *args, *w], True)
+                        self.assertEqual(code, 0, out)
+                        for name in (hidden, beside, whole, "2026-05-01", "2026-05-02", "zinnia"):
+                            self.assertNotIn(name, out)
+                        self.assertWithheld(out)
+                        self.assertTrue("2 source(s) are fenced from assistants." in out or json.loads(out)["fenced"] == 2, out)
+                    # A day only the fenced clip shows, and a site of its own, are answered as ones that were never there.
+                    code, out = run(["media", "frames", "site-000000000000", "--with", "2026-05-03", "2026-05-01", *w], True)
+                    self.assertEqual((code, out.replace("2026-05-01", "2026-05-09")),
+                                     run(["media", "frames", "site-000000000000", "--with", "2026-05-03", "2026-05-09", *w], True))
+                    self.assertEqual(run(["media", "frames", whole, *w], True)[1].replace(whole, "ID"), run(["media", "frames", "site-0000000000ff", *w], True)[1].replace("site-0000000000ff", "ID"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_what_regions_find_in_fenced_photos_is_counted_for_no_assistant(self):
+        from collator import photo_regions
+        from test_photo_places import PlaceTests, Shot
+
+        PlaceTests.setUpClass()
+        self.addCleanup(PlaceTests.tearDownClass)
+        case = PlaceTests("run_all")
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.alone()
+        W.set_fence_policy(case.ws.root, "health", ["ai"])
+        case.ws = W.open_workspace(case.ws.root)
+        case.days(days=(1, 9))
+        w = ["-w", str(case.ws.root)]
+        asked = [["media", "sites", *w], ["media", "sites", "--json", *w], ["media", "auto", "--status", *w], ["status", *w], ["needs", *w]]
+        hidden = [case.photo(0, Shot(455, 440, 330, 20), f"2026-04-02T10:0{k}:00", fences=["health"]) for k in range(2)]
+        case.run_all()
+        photo_regions.answer(case.ws, hidden, "hood", None, "yes")
+        for argv in asked[:1] + asked[2:]:
+            self.assertIn("2 photo(s) and clip still(s) to compare with others of their region", run(argv)[1])
+
+        def told():
+            out = [run(argv, True) for argv in asked]
+            for code, text in out:
+                self.assertIn(code, (0, 1), text)
+                for sid in hidden:
+                    self.assertNotIn(sid, text)
+                self.assertNotIn("compare with others", text)
+            return out[0][1], json.loads(out[1][1])
+
+        text, listed = told()
+        self.assertIn("Found through their region: 4 view(s) added to sites, and 0 site(s)", text)
+        case.run_all()
+        self.assertIn("Found through their region: 6 view(s)", run(asked[0])[1])
+        self.assertEqual(told(), (text, listed))
+        self.assertEqual([listed["counts"][key] for key in ("by_place", "sites_by_place")], [4, 0])
+        self.assertNotIn("by_place", listed["readings"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_sites_leave_out_a_fenced_photo_and_take_no_word_from_an_assistant(self):
+        from collator import media
+        from extractors import lapse as drawing
+        from test_page_sites import Engine
+        from test_photo_lapse import simple
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+
+                def add(name, color, subject, day, **more):
+                    return media.add(ws, [png(root / name, color)], subject, captured_at=day + "T10:00:00", text="skip", **more)["captures"][0]["source_id"]
+
+                hidden = [add("zinnia-one.png", (9, 9, 9), "zinnia-bed", "2026-05-01", fences=[AI_FENCE[profile]]), add("zinnia-two.png", (9, 9, 99), "zinnia-bed", "2026-05-02", fences=[AI_FENCE[profile]])]
+                shown = [add("a.png", (9, 99, 9), "site", "2026-05-03"), add("b.png", (99, 9, 9), "site", "2026-05-04")]
+                engine = Engine([[shown[0] + "#image", hidden[0] + "#image", shown[1] + "#image"], [sid + "#image" for sid in hidden]], {1: "zinnia petal"}).patch(self)
+                whole, w = "site-000000000001", ["-w", str(ws.root)]
+                code, out = run(["media", "sites", "--json", *w])
+                self.assertEqual((code, len(json.loads(out)["sites"]), json.loads(out)["fenced"]), (0, 2, 0))
+                for args in (["media", "sites"], ["media", "sites", "--json"], ["media", "sites", "--subject", "zinnia-bed"], ["media", "site", "site-000000000000"], ["media", "site", "site-000000000000", "--json"]):
+                    code, out = run([*args, *w], True)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn(whole, out)
+                    for sid in hidden:
+                        self.assertNotIn(sid, out)
+                    self.assertNotIn("zinnia", out.casefold())
+                    self.assertWithheld(out)
+                    self.assertTrue("2 source(s) are fenced from assistants." in out or json.loads(out)["fenced"] == 2, out)
+                # A site of fenced photos is answered as one that was never there.
+                self.assertEqual(run(["media", "site", whole, *w], True)[1].replace(whole, "ID"), run(["media", "site", "site-0000000000ff", *w], True)[1].replace("site-0000000000ff", "ID"))
+                before = len(R.read_log(ws))
+                for name in ("same", "apart"):
+                    for sid in (hidden[0], shown[1], "src-000000000000"):
+                        for site in (whole, "site-000000000000", shown[0]):
+                            for extra in ([], ["--undo"]):
+                                code, out = run(["media", name, sid, "--site", site, *extra, "--why", "a guess", *w], True)
+                                self.assertEqual((code, out.strip()), (2, "error: A person says which photos show the same place, against the photos."))
+                # Nor does a time-lapse, made with the fenced photos or without them, name one, or a day only they show.
+                stand = lambda pictures, side, empty=128: [Path(to).write_bytes(b"a made-up picture") and {"shown": 1.0} for _, to in pictures]  # noqa: E731
+                with patch.object(drawing, "study", simple), patch.object(drawing, "draw", stand):
+                    self.assertEqual(json.loads(run(["media", "timelapse", "--prepare", "--json", *w])[1])["prepared"]["made"], 2)
+                    for args in ([], ["--json"], ["--prepare"], ["--json", "--prepare"], ["site-000000000000"], ["site-000000000000", "--json"], ["--subject", "zinnia-bed"]):
+                        code, out = run(["media", "timelapse", *args, *w], True)
+                        self.assertEqual(code, 0, out)
+                        for name in (whole, *hidden, "2026-05-01", "2026-05-02", "zinnia"):
+                            self.assertNotIn(name, out.casefold())
+                        self.assertWithheld(out)
+                self.assertEqual(run(["media", "timelapse", whole, *w], True)[1].replace(whole, "ID"), run(["media", "timelapse", "site-0000000000ff", *w], True)[1].replace("site-0000000000ff", "ID"))
+                for site in (whole, "site-000000000000", "site-0000000000ff"):
+                    for args in (["--show", hidden[0]], ["--show", shown[0]], ["--leave-out", "2026-05-01"], ["--undo", "2026-05-03"], ["--video"], ["--video", "--original"]):
+                        code, out = run(["media", "timelapse", site, *args, "--why", "a guess", *w], True)
+                        self.assertEqual((code, out.strip()), (2, "error: A person chooses the pictures of a time-lapse and saves it as a video: run it in your own terminal."))
+                self.assertFalse(list((ws.root / "exports").glob("time-lapse*")))
+                self.assertEqual((engine.calls, len(R.read_log(ws))), ([], before))
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("ffmpeg") and shutil.which("swiftc"), "needs macOS with the Swift compiler, and ffmpeg")
+    def test_two_days_clips_side_by_side_leave_out_a_fenced_one_and_are_saved_by_no_assistant(self):
+        from collator import page_frames, page_sites, photo_sweeps
+        from test_page_sites import Engine
+        from test_photo_sweeps import LENGTH, Frames, at
+        from test_sweep import clip
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                films = [clip(root / f"{name}.mp4", LENGTH + n, marked=lambda k: at(k, False)) for n, name in enumerate(("a", "b", "zinnia"))]
+                shown = [media.add(ws, [film], "site", captured_at=f"2026-05-0{n + 1}T10:00:00", text="skip", fences=[AI_FENCE[profile]] if n == 2 else [])["captures"][0]["source_id"] for n, film in enumerate(films)]
+                hidden = shown.pop()
+                Engine([[sid + "#frame:0" for sid in (*shown, hidden)]]).patch(self)
+                Frames([*shown, hidden]).patch(self)
+                asked = {"site": "site-000000000000", "day": "2026-05-01", "other": "2026-05-03"}
+                self.assertEqual(page_frames.one(ws, {**asked, "fenced": "1"})["second"], "2026-05-03")
+                while photo_sweeps._run_of(ws)["thread"]:
+                    time.sleep(.05)
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    got = page_frames.one(ws, asked)
+                    self.assertEqual((got["second"], [row["day"] for row in got["days"]]), ("2026-05-02", ["2026-05-01", "2026-05-02"]))
+                    for word in (hidden, "2026-05-03", "zinnia"):
+                        self.assertNotIn(word, json.dumps(got))
+                    self.assertEqual([len(page_frames.stills(ws, {"site": asked["site"], "day": day})["stills"]) for day in ("2026-05-02", "2026-05-03")], [2, 0])
+                    self.assertTrue(page_sites.picture(ws, asked["site"], "close", shown[1], 500, 240))
+                    with self.assertRaises(CollatorError) as said:
+                        page_sites.picture(ws, asked["site"], "close", hidden, 500, 240)
+                    self.assertNotIn(hidden, str(said.exception))
+                    with self.assertRaises(CollatorError) as said:
+                        page_frames.film(ws, {**asked, "mark": got["mark"], "how": got["how"]})
+                    self.assertEqual(str(said.exception), "A person saves a video of clips: run it in your own terminal.")
+                while photo_sweeps._run_of(ws)["thread"]:
+                    time.sleep(.05)
+                self.assertFalse(list((ws.root / "exports").glob("*side*")))
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_a_word_on_a_day_of_a_time_lapse_is_kept_from_whom_its_pictures_are(self):
+        """Such a word is kept with one picture and is about every picture of its day. Where one of them is fenced, neither the
+        word nor the one that takes it back is given, in the log, in a trace, over the tool server, or to a viewer."""
+        from collator import hosted, kernel, media, packages, photo_lapse, photo_regions, photo_sites, viewers
+        from test_photo_regions import manifest, PARTS
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+
+                def add(name, color, day, **more):
+                    return media.add(ws, [png(root / name, color)], "bed", captured_at=day + "T10:00:00", text="skip", package="garage", **more)["captures"][0]["source_id"] + "#image"
+
+                (root / "package.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+                packages.install(ws, root / "package.json")
+                anchor, plain, open_one = add("a.png", (9, 99, 9), "2026-05-01"), add("b.png", (99, 9, 9), "2026-05-02"), add("c.png", (99, 9, 99), "2026-05-03")
+                hidden = add("d.png", (9, 9, 9), "2026-05-03", fences=[AI_FENCE[profile]])
+                site = {"anchor": anchor, "views": [{"view": view, "day": day, "when": day + "T10:00:00", "core": view != hidden, "repeats": None, "fit": {}, "best_of_day": view == open_one, "covers": 1.0, "sharp": 1.0}
+                                                    for view, day in ((anchor, "2026-05-01"), (plain, "2026-05-02"), (open_one, "2026-05-03"), (hidden, "2026-05-03"))]}
+                site["views"][1]["fit"] = site["views"][2]["fit"] = site["views"][3]["fit"] = {"basis": "window"}
+                photo_regions.answer(ws, [view.split("#")[0] for view in (anchor, plain, open_one)], "hood", None, "yes")  # so that each has a place to trace
+                for day, view, why in (("2026-05-03", None, "ZINNIA-OUT"), ("2026-05-03", hidden, "ZINNIA-SHOW"), ("2026-05-02", None, "PLAIN-OUT")):
+                    photo_lapse.answer(ws, site, day, view, why=why)
+                for day, why in (("2026-05-03", "ZINNIA-BACK"), ("2026-05-02", "PLAIN-BACK")):
+                    photo_lapse.answer(ws, site, day, take_back=True, why=why)
+                self.assertFalse(any(photo_sites._said(item) for item in media._state(ws).values()))
+                viewers.invite(ws, "ann@example.com", "reader")
+                w = ["-w", str(ws.root)]
+                mine = run(["log", *w])[1]
+                self.assertTrue(all(word in mine for word in ("ZINNIA-OUT", "ZINNIA-SHOW", "ZINNIA-BACK", "PLAIN-OUT", "PLAIN-BACK")), mine)
+                told = {"log": run(["log", *w], True)[1], **{"trace " + view: run(["trace", view, *w], True)[1] for view in (anchor, plain, open_one)}}
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    told.update({"tools " + view: json.dumps(kernel.execute(ws, "trace", {"item": view}, "ai")) for view in (anchor, plain, open_one)})
+                told.update({"viewer " + view: json.dumps(hosted.execute(ws, "ann@example.com", "trace", {"item": view})) for view in (plain, open_one)})
+                for name, text in told.items():
+                    self.assertNotIn("ZINNIA", text, name)
+                    self.assertNotIn(hidden.split("#")[0], text, name)
+                self.assertIn("PLAIN-OUT", told["log"])
+                self.assertIn("PLAIN-BACK", told["trace " + plain])
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_a_reading_of_where_photos_were_taken_asks_of_no_fenced_photo_and_names_none(self):
+        from collator import local_batch, media, packages
+        from test_photo_regions import manifest, PARTS
+        from test_photo_seen import Reader, says
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                (root / "package.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+                packages.install(ws, root / "package.json")
+
+                def add(name, color, day, **more):
+                    return media.add(ws, [png(root / name, color)], "zinnia-bed" if more else "site", captured_at=day + "T10:00:00", text="skip", package="garage", **more)["captures"][0]["source_id"]
+
+                hidden, shown = add("zinnia.png", (9, 9, 9), "2026-05-01", fences=[AI_FENCE[profile]]), add("a.png", (9, 99, 9), "2026-05-03")
+                reader, w = Reader(says("hood")), ["-w", str(ws.root)]
+                with patch.object(local_batch, "sender", lambda ws, step: reader):
+                    for args in (["--subject", "zinnia-bed"], ["--json"], [], ["--model", "another"]):
+                        code, out = run(["media", "regions", "--read", *args, *w], True)
+                        self.assertEqual(code, 0, out)
+                        self.assertNotIn(hidden, out)
+                        self.assertWithheld(out)
+                        self.assertNotIn("zinnia", out.casefold())
+                    self.assertEqual(len(reader.asked), 2, "the open photo, once for each model")
+                    code, out = run(["media", "regions", "--read", *w])
+                    self.assertEqual((code, len(reader.asked)), (0, 3), out)
 
 
 class AssistantBoundaryTests(Boundary):
@@ -1304,6 +1563,89 @@ class IntakeBoundaryTests(unittest.TestCase):
                 self.assertIn(f"{locked}: could not be read (Permission denied)", out)
 
     @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_what_is_set_apart_names_nothing_fenced(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                ws = W.init(self.base / f"apart-{profile}", profile)
+                f = self.base / f"apart-in-{profile}"
+                f.mkdir()
+                for n in range(3):
+                    png(f / f"zinnia-{n}.png", (200, 40 + n, 90))
+                w = ["-w", str(ws.root)]
+                code, out = run(["media", "add", str(f), "--subject", "S01", "--set-apart", "--fence", AI_FENCE[profile], "--text", "skip", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Set apart, as no view of a surface of the subject: 3.", out)
+                ids = {m["original_name"]: m["id"] for m in S.list_sources(ws)}
+                code, out = run(["media", "review", ids["zinnia-0.png"] + "#image", "--set", "level=region", "--set", "region=panel",
+                                 "--set", "label=zinnia", "--why", "marked by eye", *w])
+                self.assertEqual(code, 0, out)
+                back = ["media", "set-apart", "--subject", "S01", "--why", "zinnia shows it", "--undo"]
+                code, out = run([*back, *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertEqual((code, out), (1, "No longer set apart: 2.\nWhat is registered to S01 from now on is not set apart, unless its intake says otherwise.\nFenced from AI, so not listed here: 2.\n  withheld: A fenced capture was left as it "
+                                                  "was. Only the person can set it apart or put it back: run it in your own terminal.\n"))
+                data = json.loads(run([*back, str(f), "--json", *w], assistant=True)[1])
+                self.assertEqual((data["changed"], data["already"], data["captures"], data["fenced_from_assistant"]), (0, 2, [], 0))
+                said = ["media", "set-apart", "--subject", "S01", "--why", "zinnia is no part of it"]
+                self.assertEqual(run([*said, *w])[0], 0)
+                code, out = run([*said, "--undo", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("No longer set apart: 2.\nWhat is registered to S01 from now on is set apart", out, "the one it may not change still says so")
+                code, out = run([*said, "--json", *w], assistant=True)
+                self.assertNamesNothing(out)
+                data = json.loads(out)
+                self.assertEqual((code, data["changed"], data["fenced_from_assistant"], data["captures"], data["later"]), (0, 2, 2, [], True))
+                code, out = run(["media", "add", str(f), "--subject", "S01", "--no-set-apart", "--why", "it does", *w], assistant=True)
+                self.assertNamesNothing(out)
+                self.assertIn("Only the person can set it apart", out)
+                for argv in (["log"], ["media", "regions"], ["media", "regions", "--json"], ["media", "auto", "--status"], ["status"], ["needs"]):
+                    self.assertNamesNothing(run([*argv, *w], assistant=True)[1])
+                code, out = run([*back, *w])
+                self.assertEqual((code, out.count("  image  S01  undated")), (0, 1), out)
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_an_assistants_word_on_a_whole_subject_leaves_what_a_person_answered_of(self):
+        ws = W.init(self.base / "answered", PROFILES[0])
+        f = self.base / "answered-in"
+        f.mkdir()
+        for n in range(2):
+            png(f / f"p{n}.png", (90, 40 + n, 90))
+        w = ["-w", str(ws.root)]
+        self.assertEqual(run(["media", "add", str(f), "--subject", "S01", "--text", "skip", *w])[0], 0)
+        ids = {m["original_name"]: m["id"] for m in S.list_sources(ws)}
+        own = ids["p0.png"]
+        self.assertEqual(run(["media", "review", own + "#image", "--set", "level=region", "--set", "region=panel", "--set", "label=screen", "--why", "by eye", *w])[0], 0)
+        self.assertEqual(run(["media", "set-apart", own, "--subject", "S01", "--why", "a screen", *w])[0], 0)
+        said = lambda sid: media._state(ws, sid)[sid]["capture"].get("set_apart")  # noqa: E731
+        whole = ["media", "set-apart", "--subject", "S01", "--why", "an event", "--json", *w]
+        out = json.loads(run(whole, assistant=True)[1])
+        self.assertEqual((out["changed"], out["already"], out["errors"], out["later"]), (1, 1, [], True))
+        self.assertEqual((said(own), said(ids["p1.png"])), (True, media.WHOLE_SUBJECT))
+        self.assertEqual(json.loads(run(whole)[1])["changed"], 1)
+        self.assertEqual(said(own), media.WHOLE_SUBJECT, "the person's own word is of every one")
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_an_assistants_intake_says_nothing_of_a_capture_a_person_answered_of(self):
+        ws = W.init(self.base / "said", PROFILES[0])
+        f = self.base / "said-in"
+        f.mkdir()
+        for n in range(2):
+            png(f / f"p{n}.png", (90, 40 + n, 90))
+        w = ["-w", str(ws.root)]
+        add = ["media", "add", str(f), "--subject", "S01", "--text", "skip", *w]
+        self.assertEqual(run(add)[0], 0)
+        ids = {m["original_name"]: m["id"] for m in S.list_sources(ws)}
+        own = ids["p0.png"]
+        self.assertEqual(run(["media", "review", own + "#image", "--set", "level=region", "--set", "region=panel", "--set", "label=screen", "--why", "by eye", *w])[0], 0)
+        said = lambda sid: media._state(ws, sid)[sid]["capture"].get("set_apart")  # noqa: E731
+        code, out = run([*add, "--no-set-apart"], assistant=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((said(own), said(ids["p1.png"])), (None, False))
+        self.assertEqual(run([*add, "--no-set-apart"])[0], 0)
+        self.assertEqual(said(own), False, "the person says it of their own")
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
     def test_in_an_unfenced_workspace_an_assistant_reads_what_it_took_back(self):
         for profile in PROFILES:
             with self.subTest(profile=profile):
@@ -1756,6 +2098,178 @@ class CliBoundaryRemediationTests(unittest.TestCase):
                     self.assertEqual(out_sf.replace(sid, "SID"), out_smiss.replace("src-000000000000", "SID"))
                     self._assert_no_secrets(out_sf, what=f"seal {sid}")
                 self.assertFalse(out_dir.exists())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+class PreparedPhotosTests(unittest.TestCase):
+    """The run that prepares what the photo tabs show: an assistant's reads nothing fenced from it, and what it is told
+    of a person's is counts."""
+
+    def test_an_assistants_run_reads_no_fenced_photo_and_is_told_counts(self):
+        from collator import media, photo_auto, photo_fits, photo_looks
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), TempCache(), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                hidden, shown = [media.add(ws, [png(root / name, color)], subject, captured_at="2026-05-01T10:00:00", text="skip", **more)["captures"][0]["source_id"]
+                                 for name, color, subject, more in (("zinnia-one.png", (9, 9, 9), "zinnia-bed", {"fences": [AI_FENCE[profile]]}), ("a.png", (9, 99, 9), "site", {}))]
+                w, looked, marked = ["-w", str(ws.root)], [], []
+                looks, marks = photo_looks.make, photo_fits.mark
+
+                def make(ws, metas, *args, **more):
+                    looked.extend(metas)
+                    return looks(ws, metas, *args, **more)
+
+                def mark(ws, views, metas, *args, **more):
+                    marked.extend(view.split("#")[0] for view in views)
+                    return marks(ws, views, metas, *args, **more)
+
+                def private(out):
+                    self.assertNotIn(hidden, out)
+                    self.assertNotIn("zinnia", out.casefold())
+
+                with patch.object(photo_looks, "make", make), patch.object(photo_fits, "mark", mark):
+                    code, out = run(["media", "auto", "--wait", *w], True)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual((set(looked), set(marked)), ({shown}, {shown}))
+                    self.assertIn("1 source(s) are fenced from assistants", out)
+                    private(out)
+                    code, out = run(["status", "--json", *w], True)
+                    self.assertNotIn("preparing", json.loads(out)["visual"], "it is told only of what it may see")
+                    failed = CollatorError(f"{hidden}: zinnia-one.png is damaged")
+                    with patch.object(photo_looks, "make", side_effect=failed):
+                        code, out = run(["media", "auto", "--wait", *w])
+                    self.assertEqual((code, "zinnia-one.png is damaged" in out), (1, True), "the person reads what stopped it")
+                self.assertIn(hidden, marked)
+                for args in (["media", "auto", "--status"], ["media", "auto", "--status", "--json"], ["status"], ["status", "--json"], ["needs"], ["needs", "--json"]):
+                    code, out = run([*args, *w], True)
+                    self.assertEqual(code, 0, out)
+                    private(out)
+                self.assertEqual(json.loads(run(["media", "auto", "--status", "--json", *w], True)[1])["steps"][0]["stopped"], "Something stopped it, which the person can read.")
+                self.assertFalse(photo_auto.running(ws))
+
+    def test_an_assistant_is_told_only_of_the_clips_it_may_see(self):
+        from collator import media, photo_auto
+        from test_media import clip
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), TempCache(), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                hidden = [media.add(ws, [clip(root / f"zinnia-{n}.mp4", png(root / f"{n}.png", (9, 9 * n, 9)))], "zinnia-bed", captured_at="2026-05-01T10:00:00",
+                                    text="skip", fences=[AI_FENCE[profile]])["captures"][0]["source_id"] for n in (1, 2)]
+                w = ["-w", str(ws.root)]
+
+                def told(args):
+                    code, out = run([*args, *w], True)
+                    self.assertEqual(code, 0, out)
+                    for secret in (*hidden, "zinnia"):
+                        self.assertNotIn(secret, out)
+                    return out
+
+                for args in (["media", "auto", "--status"], ["status"], ["needs"]):
+                    self.assertNotIn("looked through", told(args))
+                media.add(ws, [clip(root / "open.mp4", png(root / "open.png", (99, 9, 9)))], "site", captured_at="2026-05-01T10:00:00", text="skip")
+                for args in (["media", "auto", "--status"], ["status"], ["needs"]):
+                    self.assertIn("1 clip(s) not looked through yet", told(args))
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    self.assertEqual((photo_auto.new_clips(ws), photo_auto.new_clips(ws, "assistant")), (3, 1))
+
+    def test_an_add_ons_step_is_kept_to_what_the_reader_may_see(self):
+        from collator import addons, media, packages, photo_auto
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), TempCache(), tempfile.TemporaryDirectory() as tmp:
+                for name in [n for n in sys.modules if n.split(".")[0] == "growth_rings"]:
+                    del sys.modules[name]
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    addons.add(GROWTH_RINGS)
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                W.set_fence_policy(ws.root, "health", [])
+                ws = W.open_workspace(ws.root)
+                packages.install(ws, GROWTH_RINGS / "packages" / "cores")
+                hidden, shown = [media.add(ws, [png(root / f"{n}.png", (9, n, 9))], "tree", captured_at="2026-05-01T10:00:00", text="skip", package="cores", **more)["captures"][0]["source_id"]
+                                 for n, more in ((1, {"fences": [AI_FENCE[profile]]}), (2, {}))]
+                w, step = ["-w", str(ws.root)], "addon:growth-rings"
+                charted = addons.load(addons.usable()[0]).CHARTED
+                code, out = run(["media", "auto", "--wait", *w], True)
+                self.assertEqual(charted, [[shown]], out)
+                self.assertNotIn(hidden, out)
+                own, person = (addons.cache_folder(ws, "growth-rings", who) for who in ("assistant", "person"))
+                self.assertFalse(person.exists())
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    self.assertEqual((addons.cache_folder(ws, "growth-rings"), photo_auto.waiting(ws)[step]), (own, 0))
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    self.assertEqual(photo_auto.waiting(ws)[step], 2, "the person's view has work of its own")
+                    photo_auto._left_file(ws, "assistant").unlink()
+                    self.assertNotIn(step, photo_auto.waiting(ws, "assistant"), "it is never asked for another reader's view")
+                    photo_auto.finish(ws)
+                self.assertEqual([sorted(names) for names in charted], [[shown], sorted([hidden, shown])])
+                for args in (["media", "auto", "--status"], ["media", "auto", "--status", "--json"], ["status", "--json"], ["needs", "--json"]):
+                    code, out = run([*args, *w], True)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn(hidden, out)
+                    self.assertNotIn("charted", out, "what it counted for the person is not said")
+                row, = [row for row in json.loads(run(["media", "auto", "--status", "--json", *w], True)[1])["steps"] if row["step"] == step]
+                self.assertLessEqual(set(row), {"step", "seconds", "errors"})
+
+
+class PlacesByLookBoundaryTests(unittest.TestCase):
+    """A photo kept from an assistant neither places another by its look nor is named among those that do."""
+
+    def setUp(self):
+        cache = TempCache()
+        cache.__enter__()
+        self.addCleanup(cache.__exit__, None, None, None)
+
+    def test_a_fenced_photo_lends_no_place_and_no_name(self):
+        from array import array
+
+        from collator import media, packages, photo_looks, photo_seen
+        from test_media import picture
+        from test_photo_regions import PARTS, manifest
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                (root / "package.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+                packages.install(ws, root / "package.json")
+
+                def add(n, **more):
+                    sid = media.add(ws, [picture(root / f"{n}.png", (9 + n, 9, 9))], "site", captured_at=f"2026-05-{n + 1:02d}T10:00:00", text="skip", package="garage", **more)["captures"][0]["source_id"]
+                    place = photo_looks.path(ws, sid, S.load_meta(ws, sid)["sha256"])
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.write_bytes(array("f", [1.0, n / 100] + [0.0] * 14).tobytes())
+                    return sid
+
+                loose, placed = add(0), [add(n, **({"fences": [AI_FENCE[profile]]} if n == 2 else {})) for n in (1, 2, 3)]
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    for sid in placed:
+                        media.review(ws, sid + "#image", {"level": "region", "region": "hood", "label": None, "box": None}, "reviewed", "seen", "Robin")
+                state = media._state(ws)
+                digest = photo_seen._charts(ws, state)[loose][1]
+                for sid in (loose, *placed):
+                    path = photo_seen._place(ws, S.load_meta(ws, sid), None, digest, again=photo_seen.second)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"region": "hood", "side": None, "sure": .97, "of": "surface", "model": "reader"}))
+                w = ["media", "regions", "--no-compare", "--json", "-w", str(ws.root)]
+                code, out = run(w, assistant=False)
+                self.assertEqual((code, [(p["basis"], sorted(p["like"])) for p in json.loads(out)["photos"][loose]["places"]]), (0, [("alike", sorted(placed))]), out)
+                code, out = run(w, assistant=True)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(json.loads(out)["photos"][loose]["places"], [], "two that agree are too few")
+                self.assertNotIn(placed[1], out)
+                self.assertNotIn(placed[1], run(w[:3] + w[4:], assistant=True)[1])
 
 
 if __name__ == "__main__":

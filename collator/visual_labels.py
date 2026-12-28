@@ -170,8 +170,8 @@ def reading(obj, attributes, describe=None):
     return {"observations": kept, "description": description, "set_aside": aside}
 
 
-def _answer(reply, field):
-    """The JSON object of a model's reply that holds a list under `field`. Some local servers put the schema answer in
+def _answer(reply, field, kind=list):
+    """The JSON object of a model's reply that holds a list, or another `kind`, under `field`. Some local servers put the schema answer in
     reasoning_content."""
     try:
         msg = reply["choices"][0]["message"]
@@ -183,7 +183,7 @@ def _answer(reply, field):
                 obj = suggest._json_in(text)
             except suggest.SuggestError:
                 continue
-            if isinstance(obj, dict) and isinstance(obj.get(field), list):
+            if isinstance(obj, dict) and isinstance(obj.get(field), kind):
                 return obj
     except (AttributeError, IndexError, KeyError, TypeError):
         pass

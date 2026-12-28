@@ -240,8 +240,17 @@ def _find(ws, args: dict, boundary) -> Outcome:
                     and _labels_kept_out(ws, m["fences"], bs)]
     only = ([m["id"] for m in metas if not ws.profile.keeps_out(m["fences"], "index")
              and not _labels_kept_out(ws, m["fences"], bs)] if extra_hidden else None)
+    viewer = bool(ws.profile.view_key)
+    if viewer:
+        # The store marks what the workspace's own fences keep from an assistant, which is not what is open to this
+        # viewer: search exactly the sources this viewer may read, by words alone, and count the rest from their labels.
+        only = [m["id"] for m in metas if not ws.profile.keeps_out(m["fences"], "index") and not _labels_kept_out(ws, m["fences"], bs)]
     try:
-        hits, cov = I.search(ws, query, limit=limit, exclude_ai=True, boundary=primary, sources=only, meaning=True)
+        if viewer:
+            hits, _ = I.search(ws, query, limit=limit, exclude_ai=False, sources=only)
+            cov = I.coverage_summary(ws, metas, exclude_ai=True)
+        else:
+            hits, cov = I.search(ws, query, limit=limit, exclude_ai=True, boundary=primary, sources=only, meaning=True)
     except I.SearchError as e:
         raise Refused("invalid_argument", str(e))
     hits = [h for h in hits if not ws.profile.keeps_out(h.fences, "index") and not _labels_kept_out(ws, h.fences, bs)]

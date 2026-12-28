@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Run the repository suites and the source-to-publication benchmark on both supported test Pythons."""
+"""Run the repository suites and the source-to-publication benchmark on both supported test Pythons.
+
+Where the local-models hub supports it, the run is handed to its one-at-a-time queue with `--once`, so a run is skipped
+when this clean tree already passed on the same Pythons in the last week; `--fresh` runs it anyway."""
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = "Collator's bin/test"
+USAGE = "usage: bin/test [--serial] [--fresh] [-h | --help]"
 
 
 def version(executable):
@@ -31,32 +37,90 @@ def hub_step(name, *args):
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def check(executable):
+class Interrupted(Exception):
+    """The run was interrupted and whatever was running has been stopped."""
+
+
+class Children:
+    """The programs a run starts, each in a session of its own, so that an interrupt or a kill stops every one of
+    them and whatever they started in turn."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = set()
+        self.stopped = False
+
+    def run(self, command, **options):
+        """The exit status of `command`, or None when the run was stopped before it could start."""
+        with self.lock:
+            if self.stopped:
+                return None
+            child = subprocess.Popen(command, start_new_session=True, **options)
+            self.running.add(child)
+        try:
+            return child.wait()
+        finally:
+            with self.lock:
+                self.running.discard(child)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            children = list(self.running)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for child in children:
+                try:
+                    os.killpg(child.pid, sig)
+                except OSError:
+                    pass
+            if sig == signal.SIGTERM:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and any(child.poll() is None for child in children):
+                    time.sleep(0.1)
+
+
+CHILDREN = Children()
+STOPPING = []
+
+
+def interrupt(signum, frame):
+    """Stops every child from a thread of its own: this handler runs on the main thread, which can be inside
+    `Children.run` holding the lock the stop needs. The thread is not a daemon, so the interpreter waits for the stop to
+    finish. A second signal while the stop is under way does nothing."""
+    if not STOPPING:
+        STOPPING.append(signum)
+        threading.Thread(target=CHILDREN.stop).start()
+
+
+def check(executable, say):
+    """Tests one interpreter: its suite, then its publication check. Each line of this run's output goes to `say`."""
     full = version(executable)
     label, short = "Python " + full, ".".join(full.split(".")[:2])
     with tempfile.TemporaryDirectory(prefix="collator-tests-") as tmp:
-        env = {**os.environ, "PYTHONPATH": str(ROOT), "COLLATOR_CACHE_DIR": str(Path(tmp) / "cache"),
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "COLLATOR_AUTO": "0", "COLLATOR_CACHE_DIR": str(Path(tmp) / "cache"),
                "COLLATOR_CONFIG_DIR": str(Path(tmp) / "config"), "COLLATOR_HELPER_DIR": HELPER_DIR}
         env.pop("PYTHONOPTIMIZE", None)  # The benchmark uses assertions against an independent integer sum.
 
         def invoke(command, name, step):
             estimate = hub_step(step, "--estimate")
             if estimate:
-                print(estimate, flush=True)
+                say(estimate)
             began = time.monotonic()
             # Do not deadlock a verbose suite on a full pipe (macOS pipes can be only 16 KB).
             log = Path(tmp) / name
             with log.open("w", encoding="utf-8") as output:
-                result = subprocess.run(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, text=True)
-            hub_step(step, "--took", f"{time.monotonic() - began:.2f}", "--exit", str(result.returncode))
-            return result, log.read_text(encoding="utf-8")
+                code = CHILDREN.run(command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, text=True)
+            if code is None or CHILDREN.stopped:
+                raise Interrupted
+            hub_step(step, "--took", f"{time.monotonic() - began:.2f}", "--exit", str(code))
+            return code, log.read_text(encoding="utf-8")
 
-        suite, suite_out = invoke([executable, "-B", "-m", "unittest", "discover", "-s", "tests"], "suite.log", f"suite on Python {short}")
+        code, suite_out = invoke([executable, "-B", "-m", "unittest", "discover", "-s", "tests"], "suite.log", f"suite on Python {short}")
         match = re.search(r"^Ran ([1-9]\d*) tests? in ", suite_out, re.M)
-        if suite.returncode or not match:
+        if code or not match:
             return False, f"{label} suite failed:\n{suite_out}"
-        bench, bench_out = invoke([executable, "-B", "tests/bench_reconciliation.py"], "bench.log", f"publication check on Python {short}")
-        if bench.returncode:
+        code, bench_out = invoke([executable, "-B", "tests/bench_reconciliation.py"], "bench.log", f"publication check on Python {short}")
+        if code:
             return False, f"{label} benchmark failed:\n{bench_out}"
         return True, f"{label}: {match[1]} tests passed.\n{bench_out.strip()}"
 
@@ -74,33 +138,124 @@ def helper_dir():
 HELPER_DIR = ""
 
 
-def main():
-    global HELPER_DIR
-    # One heavy run at a time on this computer, where the local-models hub is installed: its queue gives the turn.
-    if shutil.which("localmodels") and not os.environ.get("HEAVY_HELD") and os.environ.get("HEAVY") != "off":
-        os.execvp("localmodels", ["localmodels", "heavy", "run", "--name", RUN, "--", sys.executable, *sys.argv])
-    HELPER_DIR = helper_dir()
+def parse(args):
+    """The options in `args` as (serial, fresh), or None when one is not known. `--pythons=` is the versions the queue
+    keys a skipped run on; the interpreters are always worked out again."""
+    known = {"--serial", "--fresh"}
+    if any(arg not in known and not arg.startswith("--pythons=") for arg in args):
+        return None
+    return "--serial" in args, "--fresh" in args
+
+
+def interpreters_to_test():
+    """The interpreters to test, this one first, or None when the oldest supported one cannot be found."""
     interpreters = [sys.executable]
     if sys.version_info[:2] != (3, 9):
         oldest = os.environ.get("COLLATOR_TEST_PY39") or shutil.which("python3.9") or "/usr/bin/python3"
         if not Path(oldest).is_file() or not version(oldest).startswith("3.9."):
-            print("Set COLLATOR_TEST_PY39 to a Python 3.9 executable to test the oldest supported interpreter.", file=sys.stderr)
-            return 1
+            return None
         interpreters.append(oldest)
     elif (current := shutil.which("python3")) and not version(current).startswith("3.9."):
         interpreters.append(current)
-    # Both suites measure elapsed time against the same disk. Also serialize invocations from this checkout.
+    return interpreters
+
+
+def queue_command(args, versions, fresh):
+    """The command that hands this run to the hub's queue, to be started in the repository's root. The Python versions
+    are part of the command, which the git tree does not record, so an upgrade is never mistaken for a run that already
+    passed. The script is named from the root, so a pass in one checkout counts in another checkout of the same tree.
+    `--fresh` goes to the queue and not into the command, so that a pass made with it counts for a later plain run."""
+    words = [sys.executable, str(Path(__file__).resolve().relative_to(ROOT)),
+             *[arg for arg in args if arg != "--fresh" and not arg.startswith("--pythons=")],
+             "--pythons=" + ",".join(versions)]
+    return ["localmodels", "heavy", "run", "--name", RUN, "--once", *(["--fresh"] if fresh else []), "--", *words]
+
+
+def main():
+    global HELPER_DIR
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(USAGE)
+        return 0
+    options = parse(args)
+    if options is None:
+        print(USAGE, file=sys.stderr)
+        return 2
+    serial, fresh = options
+    interpreters = interpreters_to_test()
+    if interpreters is None:
+        print("Set COLLATOR_TEST_PY39 to a Python 3.9 executable to test the oldest supported interpreter.", file=sys.stderr)
+        return 1
+    # One heavy run at a time on this computer, where the local-models hub is installed: its queue gives the turn.
+    if shutil.which("localmodels") and not os.environ.get("HEAVY_HELD") and os.environ.get("HEAVY") != "off":
+        command = queue_command(args, [version(executable) for executable in interpreters], fresh)
+        os.chdir(ROOT)
+        os.execvp("localmodels", command)
+    HELPER_DIR = helper_dir()
+    # The suites time some of their work, so invocations from this checkout take turns.
     with Path(__file__).open("rb") as lock:
         if os.name == "posix":
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-        passed = True
-        for executable in interpreters:
-            print(f"Running the suite and the 10,000-entry publication check on Python {version(executable)}.", flush=True)
-            ok, message = check(executable)
-            print(message, flush=True)
-            passed = passed and ok
-    return 0 if passed else 1
+        serial = serial or os.environ.get("COLLATOR_TEST_SERIAL", "") not in ("", "0")
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, interrupt)
+        try:
+            return 0 if (run_serially if serial else run_side_by_side)(interpreters) else 1
+        except Interrupted:
+            return 130
+
+
+def run_serially(interpreters):
+    passed = True
+    for executable in interpreters:
+        print(f"Running the suite and the 10,000-entry publication check on Python {version(executable)}.", flush=True)
+        ok, message = check(executable, lambda line: print(line, flush=True))
+        print(message, flush=True)
+        passed = passed and ok
+    return passed
+
+
+def run_side_by_side(interpreters):
+    """Runs each interpreter's chain at the same time. The chains share nothing but the built Mac helper, which is
+    safe to build and to use from several programs at once; everything else a test writes goes to a folder of the
+    chain's own. A chain's output is printed whole, in the order of `interpreters`, once it and every chain before it
+    has finished."""
+    gate = threading.Lock()
+    outcomes, printed = {}, [0]
+    names = [version(executable) for executable in interpreters]
+
+    def announce(text):
+        with gate:
+            print(text, flush=True)
+
+    def chain(index):
+        began = time.monotonic()
+        announce(f"Running the suite and the 10,000-entry publication check on Python {names[index]}.")
+        lines = []
+        try:
+            ok, message = check(interpreters[index], lines.append)
+        except Interrupted:
+            return
+        except Exception as error:
+            ok, message = False, f"Python {names[index]} could not be tested: {error!r}"
+        took = round(time.monotonic() - began)
+        with gate:
+            print(f"Python {names[index]} {'passed' if ok else 'failed'} after {took // 60} min {took % 60} s.", flush=True)
+            outcomes[index] = (ok, "\n".join([*lines, message]))
+            while printed[0] in outcomes:
+                print(outcomes[printed[0]][1], flush=True)
+                printed[0] += 1
+
+    threads = [threading.Thread(target=chain, args=(index,)) for index in range(len(interpreters))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(0.5)
+    if CHILDREN.stopped:
+        raise Interrupted
+    return len(outcomes) == len(interpreters) and all(ok for ok, _ in outcomes.values())
 
 
 if __name__ == "__main__":

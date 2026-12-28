@@ -308,7 +308,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual({names[c["source_id"]].split("-")[0] for c in added["captures"]}, {"whole", "trailing"})
         self.assertEqual({names[e["source_id"]].split("-")[0] for e in added["errors"]}, {"cut", "half"})
         self.assertIn("This file is cut short: its end is missing.", {e["reason"] for e in added["errors"]})
-        self.assertEqual(self.command(ws, "status")["visual"], {"sources": 8, "registered": 4, "taken_back": 0})
+        self.assertEqual(self.command(ws, "status")["visual"], {"sources": 8, "registered": 4, "taken_back": 0, "preparing": {"running": False, "waiting": 4}})
 
     @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
     def test_baseline_and_progressive_jpegs_need_an_eoi_but_allow_trailing_bytes(self):
@@ -553,7 +553,7 @@ class MediaTests(unittest.TestCase):
                 self.assertEqual(sources.load_meta(ws, sid), meta)
                 sources.verified_original(ws, meta)
                 self.assertEqual(list(media._state(ws)), [kept])
-                self.assertEqual(self.command(ws, "status")["visual"], {"sources": 2, "registered": 1, "taken_back": 1})
+                self.assertEqual(self.command(ws, "status")["visual"], {"sources": 2, "registered": 1, "taken_back": 1, "preparing": {"running": False, "waiting": 1}})
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     cli.main(["status", "-w", str(ws.root)])
