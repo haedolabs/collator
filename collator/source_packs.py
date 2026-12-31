@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import time
@@ -136,11 +137,34 @@ def _read(job, scope):
 def _public(ws, record):
     fields = ("job", "plan", "status", "action", "bundle", "edition", "editions", "fingerprint", "replacing",
               "expires", "bytes", "download_bytes", "downloaded_bytes", "unpacked_bytes", "items", "omissions",
-              "notices", "error", "completed_at", "catalog")
+              "notices", "repairs", "error", "completed_at", "catalog")
     result = {k: record[k] for k in fields if k in record}
     if record["status"] == "planned":
         result["approval_required"] = not (record.get("approved") or C.permitted(ws, record))
     return result
+
+
+def _cache_state(target, catalog):
+    """A complete unregistered cache avoids a transfer; damaged derived data must be fetched again."""
+    folder = C.home() / "editions" / target["sha256"]
+    if not os.path.lexists(folder):
+        return "missing"
+    if sources._contains_registered_root(catalog, folder):
+        return "registered"
+    try:
+        manifest, seal = sources._manifest(folder / "manifest.json", target["manifest_sha256"])
+        ref = sources._reference(folder, manifest, seal)
+        if ref["id"] != target["id"] or ref["count"] != target["entries"]:
+            raise CollatorError("Unexpected edition.")
+        for _ in sources._contents(folder, manifest):
+            pass
+    except (CollatorError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
+        if sources._transient_read_error(e):
+            if isinstance(e, OSError):
+                raise
+            raise e.__cause__
+        return "repair"
+    return "cached"
 
 
 def _plan(ws, args, scope, connection, digest, bundles):
@@ -159,8 +183,9 @@ def _plan(ws, args, scope, connection, digest, bundles):
             raise CollatorError("An edition ID already has a different fingerprint.")
     job = secrets.token_hex(16)
     total = sum(t["bytes"] for t in targets)
-    missing = [t for t in targets if t["id"] not in catalog["editions"]
-               and not (C.home() / "editions" / t["sha256"] / "manifest.json").is_file()]
+    states = {t["id"]: _cache_state(t, catalog) for t in targets if t["id"] not in catalog["editions"]}
+    missing = [t for t in targets if states.get(t["id"]) in ("missing", "repair")]
+    repairs = [t["id"] for t in targets if states.get(t["id"]) == "repair"]
     record = dict(job=job, plan=job, status="planned", action=args.get("action", "install"), args=args,
                   catalog=digest, scope=scope, workspace=C.identity(ws), root=str(ws.root),
                   connection=str(connection) if connection else None, expires=int(time.time()) + 1800,
@@ -170,6 +195,7 @@ def _plan(ws, args, scope, connection, digest, bundles):
                   items=sum(t["entries"] for t in targets), bytes=total, downloaded_bytes=0,
                   download_bytes=sum(t["bytes"] for t in missing),
                   unpacked_bytes=sum(t["unpacked_bytes"] for t in targets), omissions=b.get("omissions"),
+                  repairs=repairs,
                   notices=[dict(id=t["id"], rights=t["rights"], source_date=t["source_date"]) for t in targets])
     write_json_atomic(_file(job), record)
     return _public(ws, record)

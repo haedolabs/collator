@@ -24,6 +24,8 @@ To allow ongoing changes to a particular bundle in one workspace, use `data-sour
 
 A job downloads missing editions in the background and checks every file against its fingerprint. An existing edition with a conflicting manifest is refused. The complete set of verified editions and the workspace selection are saved together after a final check of authorization, expiry, workspace identity and earlier pins. A failed job leaves the prior selection in place. Make a new plan to retry. Completely verified editions can be reused from staging, while a partial file is downloaded again. A job abandoned by a stopped process reports a failure after 30 seconds when checked.
 
+A plan verifies each unregistered cached edition before treating it as reusable. If a payload is missing or damaged, the preview includes the required transfer and names the edition in `repairs`. The worker sets aside that cache folder beside the managed editions, then fetches and verifies the exact signed pack before publishing it. The damaged copy is preserved for inspection. A failed repair leaves existing selections and unrelated cache objects unchanged; preview a new plan to retry. A damaged registered edition is reported but never moved automatically, since another workspace may still reference it.
+
 ## Changing versions
 
 - Use `plan plants --action update` for the newest version in the local catalog. Import an updated signed catalog first when necessary. An update never changes a second workspace's pins.

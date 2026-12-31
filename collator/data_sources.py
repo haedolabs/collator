@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -30,15 +31,22 @@ def _catalog():
 
 
 @contextlib.contextmanager
-def _editing():
+def _catalog_lock():
+    """Hold the catalog lock without implicitly writing the catalog on exit."""
     folder = registry.config_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "data-sources.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def _editing():
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        with (folder / "data-sources.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with _catalog_lock():
             data = _catalog()
             yield data
-            write_json_atomic(folder / "data-sources.json", data)
+            write_json_atomic(registry.config_dir() / "data-sources.json", data)
     except OSError as e:
         raise CollatorError(f"Cannot save the data source catalog: {e}") from e
 
@@ -116,38 +124,92 @@ def _text(path, expected):
     return data.decode("utf-8-sig")
 
 
+class EditionError(CollatorError):
+    """A registered or cached edition does not contain its pinned contents."""
+
+
+def _structural_os_error(error):
+    """Whether an OS failure describes the edition's shape or access, not a temporary resource shortage."""
+    return (isinstance(error, (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError))
+            or error.errno in {errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ELOOP, errno.EACCES, errno.EPERM})
+
+
+def _transient_read_error(error):
+    """Also recognize an OSError wrapped by manifest validation without discarding its cause."""
+    if isinstance(error, CollatorError):
+        error = error.__cause__
+    return isinstance(error, OSError) and not _structural_os_error(error)
+
+
+def _canonical(path):
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.abspath(path))
+
+
+def _contains_registered_root(catalog, folder):
+    folder = _canonical(folder)
+    for row in catalog["editions"].values():
+        root = _canonical(row.get("root", ""))
+        if folder == root or folder in root.parents:
+            return True
+    return False
+
+
 def _index_path(ref):
     return workspace.cache_root() / "data-sources" / (ref["sha256"] + ".sqlite")
+
+
+def _contents(folder, manifest):
+    """Yield verified entries one at a time, reading originals shared by entries only once."""
+    try:
+        checked = {}
+        if manifest.get("index") is not None:
+            path, fingerprint = _file(folder, manifest["index"])
+            _verified(path, fingerprint)
+            checked[path] = fingerprint
+        for i, item in enumerate(manifest["items"], 1):
+            label = (item.get("citation") or item.get("title")) if isinstance(item, dict) else None
+            if not isinstance(label, str) or not label.strip():
+                raise CollatorError(f"Data source entry {i} needs a citation or title.")
+            path, fingerprint = _file(folder, item.get("original"))
+            if checked.get(path) != fingerprint:
+                _verified(path, fingerprint)
+                checked[path] = fingerprint
+            body = _text(*_file(folder, item.get("text")))
+            yield i, item, body
+    except OSError as e:
+        if _structural_os_error(e):
+            raise EditionError("The edition's files are missing, unreadable, or have an invalid filesystem structure.") from None
+        raise
+    except (CollatorError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
+        raise EditionError(str(e)) from None
 
 
 def _index(ref, manifest):
     """Publish a complete index atomically. Read the large originals shared by many entries just once."""
     folder, target = Path(ref["root"]), _index_path(ref)
     target.parent.mkdir(parents=True, exist_ok=True)
-    checked = {}
     fd, name = tempfile.mkstemp(dir=target.parent)
     os.close(fd)
     try:
         with contextlib.closing(sqlite3.connect(name)) as db:
             db.execute("CREATE VIRTUAL TABLE entries USING fts5(citation, title, body)")
-            if manifest.get("index") is not None:
-                path, fingerprint = _file(folder, manifest["index"])
-                _verified(path, fingerprint)
-                checked[path] = fingerprint
-            for i, item in enumerate(manifest["items"], 1):
-                label = (item.get("citation") or item.get("title")) if isinstance(item, dict) else None
-                if not isinstance(label, str) or not label.strip():
-                    raise CollatorError(f"Data source entry {i} needs a citation or title.")
-                path, fingerprint = _file(folder, item.get("original"))
-                if checked.get(path) != fingerprint:
-                    _verified(path, fingerprint)
-                    checked[path] = fingerprint
-                body = _text(*_file(folder, item.get("text")))
+            for i, item, body in _contents(folder, manifest):
+                label = item.get("citation") or item.get("title")
                 db.execute("INSERT INTO entries(rowid,citation,title,body) VALUES (?,?,?,?)",
                            (i, label, item.get("title") or label, body))
             db.commit()
-        os.replace(name, target)
-    except (OSError, ValueError, sqlite3.Error) as e:
+        try:
+            os.replace(name, target)
+        except OSError as e:
+            raise CollatorError(f"Cannot index the data source: {e}") from e
+    except EditionError:
+        raise
+    except OSError:
+        raise
+    except (ValueError, sqlite3.Error) as e:
         raise CollatorError(f"Cannot index the data source: {e}") from e
     finally:
         Path(name).unlink(missing_ok=True)

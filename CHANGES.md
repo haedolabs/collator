@@ -1,5 +1,11 @@
 # Changes
 
+## 1.5.1: repair damaged source-pack caches
+
+- A plan checks unregistered cached editions against their signed manifest and file fingerprints. A missing or damaged payload is included in the expected transfer instead of producing a misleading zero-byte preview.
+- Installation sets aside only the defective unregistered cache folder, downloads the exact signed pack again, and verifies it before publication. Existing selections and unrelated cache objects stay unchanged after cancellation or failure. Registered editions are never moved for automatic repair.
+- Cache failures explain how to retry, and a worker that cannot start distinguishes an older Collator engine from an incomplete installation or missing dependency.
+
 ## 1.5.0: a gallery of aligned time-lapses
 
 - Find every playable sequence in *Media → Time-lapses*. Search by place or subject, filter by instrument, and open a sequence at its full size.
