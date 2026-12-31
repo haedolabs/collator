@@ -266,7 +266,7 @@ class App:
         return page_sites.listing(ws, q.get("fenced") == "1", q.get("kept") == "1")
 
     def site(self, q):
-        return page_sites.one(self._ws(), q.get("id", ""), q.get("fenced") == "1")
+        return page_sites.one(self._ws(), q.get("id", ""), q.get("fenced") == "1", q.get("series") == "1", q.get("confirmed") == "1", q.get("modality"))
 
     def sites_progress(self, _):
         return page_sites.progress(self._ws())
@@ -281,7 +281,7 @@ class App:
         return page_sites.window(self._ws(), body)
 
     def lapse(self, q):
-        return page_lapse.one(self._ws(), q.get("site", ""), q.get("fenced") == "1")
+        return page_lapse.one(self._ws(), q.get("site", ""), q.get("fenced") == "1", q.get("series") == "1", q.get("confirmed") == "1", q.get("all") == "1", q.get("modality"))
 
     def lapse_answer(self, body):
         return page_lapse.answer(self._ws(), body)

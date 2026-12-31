@@ -15,7 +15,7 @@ import re
 import threading
 from collections import Counter
 
-from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_pairs, photo_regions, photo_sites, sources
+from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_pairs, photo_regions, photo_series, photo_sites, sources
 from .fsutil import write_bytes_atomic
 from .locators import SOURCE_ID_RE
 
@@ -145,11 +145,15 @@ def listing(ws, fenced=False, kept=False) -> dict:
 
     found, rows = _index(ws, fenced, again=not kept), []
     numbers, lapses = _numbered(found), {site["id"]: page_lapse.read(ws, site) for site in found["sites"]}
+    series = photo_series.summaries(found["sites"], found["days"], lapses)
+    confirmed = photo_series.summaries(found["sites"], found["days"], lapses, True)
     for site in found["sites"]:
         strip = days(site)
         rows.append({**{key: site[key] for key in ("id", "map", "subject", "kind", "place", "name", "days", "first", "last", "counts", "goes_with", "offers", "anchor", "also")},
                      **({"by_place": True} if site.get("by_place") else {}), **({"modalities": site["modalities"]} if "modalities" in site else {}),
                      "number": numbers.get(site["id"]), "window": site["window"],
+                     **({"series": series[site["id"]]} if site["id"] in series else {}),
+                     **({"confirmed": confirmed[site["id"]]} if site["id"] in confirmed else {}),
                      "clip_days": len({v["day"] for v in site["views"] if v["day"] and v["kind"] == "still" and v["fit"] and not v["fit"].get("mirror")}),
                      "covers": [{key: view[key] for key in ("view", "day", "fit")} for view in (strip[:1] + strip[-1:] if len(strip) > 1 else strip)],
                      "sources": list(dict.fromkeys(view["source"] for view in site["views"])), "lapse": lapses[site["id"]] and page_lapse.brief(ws, site, lapses[site["id"]])})
@@ -195,13 +199,17 @@ def _site(ws, site_id, fenced) -> tuple:
     return site, _numbered(found).get(site["id"])
 
 
-def one(ws, site_id, fenced=False) -> dict:
+def one(ws, site_id, fenced=False, series=False, confirmed=False, modality=None) -> dict:
     """A site with all its views, and its time-lapse and its clips in short; a still comes with the other moments of its track."""
     from . import page_frames, page_lapse
 
     site, number = _site(ws, site_id, fenced)
     stills = _stills(ws, site)
-    return {**site, "number": number, "lapse": page_lapse.brief(ws, site), "sweeps": page_frames.brief(ws, site),
+    combined = page_lapse.series_of(ws, site, fenced, confirmed, modality=modality) if series else None
+    brief = None if series and not combined else page_lapse.brief(ws, site, combined)
+    if combined:
+        brief.update({k: combined[k] for k in ("lead", "modality", "separate", "shown", "total")})
+    return {**site, "number": number, "lapse": brief, "sweeps": page_frames.brief(ws, site),
             "views": [{**view, "stills": stills[view["view"]]} if stills.get(view["view"]) else view for view in site["views"]]}
 
 
@@ -419,7 +427,7 @@ const siUrl = (site, view, level, side) => { const u = scopedUrl("/views/" + sit
 // The small pictures of a region give way to the large one that plays above them.
 const siSmall = () => { const img = el("img"); img.loading = "lazy"; img.fetchPriority = "low"; img.alt = ""; return img; };
 const siShort = day => day ? new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "No date";
-const siSpan = s => s.first === s.last ? siShort(s.first) + " " + s.first.slice(0, 4) : siShort(s.first) + (s.first.slice(0, 4) === s.last.slice(0, 4) ? "" : " " + s.first.slice(0, 4)) + " to " + siShort(s.last) + " " + s.last.slice(0, 4);
+const siSpan = s => !s.first || !s.last ? "No date" : s.first === s.last ? siShort(s.first) + " " + s.first.slice(0, 4) : siShort(s.first) + (s.first.slice(0, 4) === s.last.slice(0, 4) ? "" : " " + s.first.slice(0, 4)) + " to " + siShort(s.last) + " " + s.last.slice(0, 4);
 const siWords = s => Object.keys(s.modalities || {}).join(" and ") || "microscope";
 const siClose = some => { const n = Object.create(null); for (const s of some) for (const [word, m] of Object.entries(s.modalities || {})) n[word] = (n[word] || 0) + m; return n; };
 const siCounts = (s, close = siClose([s])) => [[s.counts.photo, "photo"], [s.counts.still, "clip still"], ...Object.entries(close).map(([word, n]) => [n, word + " image"])].filter(([n]) => n).map(([n, one]) => lbMany(n, one)).join(", ");
@@ -451,7 +459,7 @@ function siCard(rg, s, acts, note) {
 }
 // Cards for some sites: those seen on several days first, since they show a change; ordinary pictures before the microscope's.
 function siCards(rg, box, list, acts) {
-  const mark = JSON.stringify([list.map(({lapse, ...s}) => s), SI.shown]), told = () => { const has = new Set(list.filter(lpHas).map(s => s.id)); lpMarked(box.querySelectorAll("[data-site] > strong"), name => has.has(name.parentNode.dataset.site)); };
+  const mark = JSON.stringify([list.map(({lapse, ...s}) => s), SI.shown]), told = () => { const has = new Set(list.filter(lpAvailable).map(s => s.id)); lpMarked(box.querySelectorAll("[data-site] > strong"), name => has.has(name.parentNode.dataset.site)); };
   if (box.mark === mark) return told(); box.mark = mark; box.className = "si-list"; box.replaceChildren();
   let left = SI.shown;
   const once = list.filter(s => s.days < 2).length, word = s => s.kind === "close" ? siWords(s) + " " : "", words = [...new Set(list.map(word))].sort();
@@ -470,6 +478,7 @@ function siOpen(rg, views, view) {
   const video = document.querySelector(".br-view video"); if (video) { const seek = () => { video.currentTime = (view.at_ms + .5) / 1000; }; if (video.readyState) seek(); else video.addEventListener("loadedmetadata", seek, {once: true}); }
 }
 const siLined = (site, view) => Boolean(view.fit) || view.view === site.anchor;
+const siModality = (id, site) => (LP.open && LP.open.id === id ? LP.open.modality : site && site.id === id && site.lapse && site.lapse.modality) || "";
 // Draws a row again but for what stays as it was, so that a press on that is not lost when something beside it comes or goes.
 function siRow(box, next) {
   const old = [...box.children], row = next.map(n => { const i = old.findIndex(o => o.isEqualNode(n)); return i < 0 ? n : old.splice(i, 1)[0]; });
@@ -638,8 +647,9 @@ function siView(rg) {
   }
   const best = rg.button("si-best", "Best stills", "Show the best video frames on this day or the nearest day with a clip", () => stills());
   function header() {
-    const on = plays(), note = el("span", "grow muted", lapse.note()); note.title = lapse.note(); lpPut(run, {title: lapses() ? "Play the time-lapse (space)" : "Step through the days by itself (space)", disabled: days.length < 2});
-    siRow(head, [rg.button("", "‹ " + rg.title(), "Back to the photos (Esc)", () => rg.leave()), el("h2", "", siName(rg, site)), el("span", "muted", siWhen(site) + " · " + siCounts(site)), note,
+    const on = plays(), note = el("span", "grow muted", lapse.note()); note.title = lapse.note(); lpPut(run, {title: lapses() ? "Play the time-lapse (space)" : "Step through the days by itself (space)", disabled: days.length < 2 && !lapses()});
+    const title = lapse.on() && site.lapse.lead && !site.lapse.separate ? rg.nameOf(site.place.region, site.place.side) : siName(rg, site);
+    siRow(head, [rg.button("", "‹ " + rg.title(), "Back to the photos (Esc)", () => rg.leave()), el("h2", "", title + (lapse.on() && site.lapse.modality ? " · " + site.lapse.modality : "")), el("span", "muted", lapse.on() ? siSpan(site.lapse) : siWhen(site) + " · " + siCounts(site)), note,
       ...(loose().length && !on ? [rg.button("", loose().length + " not lined up", "Show the pictures that are not lined up", () => { stop(); picks[active] = {apart: apart.indexOf(loose()[0])}; show(); })] : []),
       ...(own().length && !on ? [rg.button("", own().length + " by " + (own().length === 1 ? "its" : "their") + " own window", "Show the pictures the others do not line up with: each lies where its own site's window put it", () => { stop(); const list = own(), at = list.findIndex(v => v === viewOf(picks[active])); picks[active] = pickOf(list[(at + 1) % list.length].view); show(); })] : []),
       ...(on ? [] : [run]), seg([["close", "Close", "The place itself (C)"], ["wide", "Wide", "With what is around it (C)"]], on ? null : SI.level, level), seg([[false, "One", "One picture (T)"], [true, "Two", "Two days side by side (T)"]], on ? null : two, pair), ...lapse.button(),
@@ -706,7 +716,7 @@ function siView(rg) {
     for (const [s, by] of maybe) info.append(siCard(rg, s, acts(rg.button("btn", "Same place", "Make them one site", () => join(s, "same")), rg.button("", "No", "They are two places", () => join(s, "apart"))), by ? siPairs(by) + " show" + (by.pairs === 1 ? "s" : "") + " one place" : ""));
     if (peeked) holds(peeked); info.scrollTop = at;
   }
-  const read = id => api("/api/sites/site?id=" + encodeURIComponent(id) + (BR.fenced ? "&fenced=1" : ""));
+  const read = id => api("/api/sites/site?series=1&id=" + encodeURIComponent(id) + "&modality=" + encodeURIComponent(siModality(id, site)) + (RG.checked ? "&confirmed=1" : "") + (BR.fenced ? "&fenced=1" : ""));
   async function join(s, said) { let anchor; try { anchor = (await read(s.id)).anchor; } catch (e) { return say(e.message); }
     return fix(said === "same" ? "Joined with " + siName(rg, s) + "." : "Kept apart from " + siName(rg, s) + ".", "answer", {views: [anchor], said, anchor: site.anchor}); }
   const turn = (view, quarter) => fix("Turned a quarter to the " + (quarter > 0 ? "right" : "left") + ".", "fit", {view: view.view, anchor: site.anchor, quarter});

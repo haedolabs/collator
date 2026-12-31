@@ -336,7 +336,7 @@ collator media add photos/ --subject S01 --no-auto   # leave it out once; COLLAT
 
 ### A picture for each day
 
-Under what a region shows over time stands one small picture for each day it has an ordinary one of, where that is two days or more, in the order of their dates, whether or not they can be lined up. They are never played: only pictures cut to one spot lie on each other, and those are [the time-lapses](#a-time-lapse-of-a-site). The list is worked out each time the page reads it, and nothing of it is recorded.
+Under what a region shows over time stands one small picture for each day it has an ordinary one of, where that is two days or more, in the order of their dates, whether or not they can be lined up. The [time-lapse](#a-time-lapse-of-a-site) can also show every picture of a date. The list is worked out each time the page reads it, and nothing of it is recorded.
 
 **Which picture shows a day** is the first of these there is:
 
@@ -368,25 +368,24 @@ collator media apart src-0123456789ab --site site-0f3a9c21d4e7 --undo --why "It 
 
 ### A time-lapse of a site
 
-A site seen on two days or more has a time-lapse: one picture for each day, all cut to one window, each fading into the next, with its date. It is chosen, lined up, and drawn on this computer, in the background once the site's pictures are lined up, and kept in the workspace's cache. Nothing of it enters the change log but what a person says.
+The numbered views of the same place share one timeline. The map, subject, region, and side must agree. A person's decision to keep two spots apart still holds. Each instrument has its own sequence. A site without a location on the map shows only its own pictures. The original files, individual windows, and recorded answers stay in place. Collator assembles the timeline locally when you open it.
 
 ```sh
-collator media timelapse --prepare             # make those still missing; stop and run it again at will
-collator media timelapse                       # each site that has one, and how many of its days are shown
-collator media timelapse site-0f3a9c21d4e7     # its days: the picture that shows each, or why it has none
+collator media timelapse --prepare
+collator media timelapse
+collator media timelapse site-0f3a9c21d4e7 --all-photos
 collator media timelapse site-0f3a9c21d4e7 --video --original
 ```
 
-**On the page**, a chosen region shows one of its sites that have a time-lapse, with a button for each of the others, and the list marks every region that has one, itself or in one of its parts. It is shown in one of two ways, and the way chosen holds for every region while the page is open:
+**Time-lapse** plays the pictures in date order. Choose a month to jump to its first picture. The calendar shows the full span, including gaps. *One per date* favors a person's choice, then an aligned picture, a site crop, and finally a whole picture. Among equally suitable choices, Collator favors the sequence with fewer changes of view. *All photos* includes the other pictures placed there on those dates. Each mode honors days left out by a person. A clip can contribute a still. A suggested placement alone contributes nothing.
 
-- *Time-lapse* plays it, beginning with the site that shows the most days.
-- *First and latest* puts its first and its latest picture side by side, cut to the same window, with the time between them, beginning with the site seen over the longest time.
+Pictures aligned in the same window fade into each other. A fade through dark marks a change of view. *Site crop* shows a cut from a site's window. *As taken* shows a whole picture. Only *Aligned* pictures have a normalization computed across dates. A change of camera angle or distance can look like a change in the subject. Check the originals.
 
-Ordinary pictures come before the microscope's in both, and a site chosen by its button stands in both. A press on a picture opens its site there. A picture of another spot, or one that is not lined up, would look like a change of the subject between two that are, so none is ever played. Where no site of a region has a time-lapse, the first and the latest of [its days](#a-picture-for-each-day) stand side by side as they were taken, and the page says so. In a region with two sides, both are of one side, the one seen over the longer time, or each says which side it shows.
+**First and latest** puts the ends of the selected timeline side by side. Where no site has a timeline, the page shows the first and latest placed pictures as taken. A region with parts also offers the timelines of its parts. Select an instrument by name to see its own pictures. Use `--modality` with the registered name on the command line.
 
-An open site has a *Time-lapse* button, and *Play* starts it, except with *Two* or *Wide* on, where that steps through the site's days as they stand. It plays and pauses with the space bar, steps with ← and →, and can be dragged along a line true to the calendar, where a dot is a day shown and a tick is a day left out.
+Press a picture to open the site. The space bar pauses and plays, ← and → step through pictures, and the line can be dragged. A dot marks a picture and a tick marks a date left out. *Save as video* uses the selected pictures and transitions. A choice of picture belongs to the numbered view that supplied it. A whole picture opens in the viewer.
 
-**Which picture shows a day** depends on focus, lighting, distance, direction, coverage and how well the picture lines up with the others. A change in the place itself can survive when there is enough unchanged detail around it. A large change can also make the match fail. An obstruction can survive the checks, particularly when it fills the window. Compare the originals, the other pictures of the day and any days left out. A day none of whose pictures will do is left out, and the page and `media timelapse` give its best picture and the reason: blurred; only part of the place; another direction; something over the place; too dark or burnt out; too far away, with fewer than 200 of its own pixels across the window; or, last, too unlike the other days to be lined up with them. A picture that could not be opened is a reason too. Of more than 160 days, one of each stretch is studied, and the others say so.
+**Which picture can be aligned** depends on focus, lighting, distance, direction, coverage, and how well the picture lines up with the others. A change in the place itself can survive when there is enough unchanged detail around it. A large change can also make the match fail. An obstruction can survive the checks, particularly when it fills the window. Compare the originals, the other pictures of the day and any days left out. When none of a day’s pictures qualify for alignment, the strip gives the reason. These include blurred; only part of the place; another direction; something over the place; too dark or burnt out; too far away, with fewer than 200 of its own pixels across the window; or, last, too unlike the other days to be lined up with them. A picture that could not be opened is a reason too. Of more than 160 days, one of each stretch is studied, and the others say so.
 
 **The best frames of a clip** can show a day that would show nothing. A site holds a still or two of each pass of the camera, and a better frame may lie between them. Where none of a day's own pictures is fit to be shown, up to five frames are tried by the same measures in the same window. If the day is still missing, the ranking is repeated without pictures already tried, so a frame near one of them has a chance. Each trial must keep every picture already shown in that window. So a frame never takes the place of a picture, and a time-lapse that gains no day by them stays as it is. Such a frame is no picture of the site's own: the page calls it the best frame of its clip, and *Other pictures of this day* and *Leave this day out* work as ever.
 
@@ -405,7 +404,7 @@ An open site has a *Time-lapse* button, and *Play* starts it, except with *Two* 
 | Leave a day out | *Leave this day out* | `media timelapse SITE --leave-out DAY --why "..."` |
 | Take either back | *Let Collator choose* | `media timelapse SITE --undo DAY --why "..."` |
 
-The latest word on a day counts, and only for the site it was said at, even where another site shows the same wide picture. When sites are joined or parted, a word goes with the pictures it was about: a chosen picture brings it along, and a day stays left out while it has no other picture than those it had then.
+Each numbered view keeps its own answers. Leaving out a date keeps the combined timeline from filling it with a different view. When sites are joined or parted, a word goes with the pictures it was about: a chosen picture brings it along, and a day stays left out while it has no other picture than those it had then.
 
 **A day a site shows by itself is not lost to pictures added by their region.** Many of those from another direction, or of only a part of the place, could otherwise outvote the days there are without them. So a site they were added to is worked out from its own pictures first. Then a choice is made among all of them. Where that would change or leave out a picture the site showed by itself, a second is made in which its own pictures stay, in their own window, and the added ones are measured against them. The free choice is taken only where it keeps every one of those days and shows more days than the second, so a picture a site showed by itself changes only where that shows more days. The window may move a little with what is added, also where every picture stays. Where the second fails, the site's own pictures alone stand in for it, and the other days are listed as left out. Of more than 160 days, those a site shows by itself are studied first. Nothing holds a day against pictures a site gains in any other way: the choice is then made afresh among all of them, and a day that was shown can be left out, with its reason.
 

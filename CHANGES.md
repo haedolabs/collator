@@ -1,5 +1,10 @@
 # Changes
 
+## 1.4.0: one time-lapse per place
+
+- Numbered views of a place play together in date order. Jump to a month, compare the first and latest pictures, or choose *All photos* to see each picture of a date. Each instrument has its own sequence.
+- A fade through dark marks a change of view on the page and in saved videos. Each aligned picture keeps its own crop and light adjustment.
+
 ## 1.3.1: call each picture by its own kind
 
 - A picture taken through an instrument goes by the name it was registered under in Browse, Regions, Matches, time-lapses, and the `media` commands. A kind that an add-on names keeps that name.

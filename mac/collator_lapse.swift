@@ -1344,7 +1344,10 @@ func study(_ data: Data) throws -> [String: Any] {
 // ---------------------------------------------------------------- the film
 
 struct FilmJob: Decodable {
-    struct One: Decodable { let of: Asked, date: String, day: String, at: Double }   // `date` as 2026-05-03; `at`: its place on the time line, 0 to 1
+    struct One: Decodable {
+        let of: Asked, date: String, day: String, at: Double   // `date` as 2026-05-03; `at`: its place on the time line, 0 to 1
+        let change: Bool?
+    }
     let pictures: [One], side: Int, to: String
     let rest: Double, fade: Double, last: Double, rate: Int                         // seconds each stands, fades, and the last one stands
     let note: String, skipped: [Double]
@@ -1422,15 +1425,22 @@ func film(_ data: Data) throws -> [String: Any] {
         return ahead[i]!
     }
     do {
+        func ease(_ t: Double) -> Double { t * t * (3 - 2 * t) }
+        lazy var gray = [UInt8](repeating: 32, count: n * n * 4)
         let rate = Double(job.rate), fades = max(1, Int((job.fade * rate).rounded()))
         for i in 0..<count {
             let here = try pixels(i), final = i == count - 1
             for _ in 0..<max(1, Int(((final ? job.last : job.rest) * rate).rounded())) { try append(here, nil, 0) { words.draw($0, i, i, 0) } }
             if final { break }
-            let next = try pixels(i + 1)
+            let next = try pixels(i + 1), change = job.pictures[i + 1].change == true
             for k in 1...fades {
-                let t = Double(k) / Double(fades + 1), eased = t * t * (3 - 2 * t)
-                try append(here, next, eased) { words.draw($0, i, i + 1, eased) }
+                let t = Double(k) / Double(fades + 1), eased = ease(t)
+                if change {
+                    // Two different windows must never lie on each other. The calendar continues across both halves.
+                    try append(t < 0.5 ? here : next, gray, ease(1 - abs(2 * t - 1))) { words.draw($0, i, i + 1, eased) }
+                } else {
+                    try append(here, next, eased) { words.draw($0, i, i + 1, eased) }
+                }
             }
             ahead[i] = nil
         }

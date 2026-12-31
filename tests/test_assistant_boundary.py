@@ -401,7 +401,8 @@ class Boundary(unittest.TestCase):
                 stand = lambda pictures, side, empty=128: [Path(to).write_bytes(b"a made-up picture") and {"shown": 1.0} for _, to in pictures]  # noqa: E731
                 with patch.object(drawing, "study", simple), patch.object(drawing, "draw", stand):
                     self.assertEqual(json.loads(run(["media", "timelapse", "--prepare", "--json", *w])[1])["prepared"]["made"], 2)
-                    for args in ([], ["--json"], ["--prepare"], ["--json", "--prepare"], ["site-000000000000"], ["site-000000000000", "--json"], ["--subject", "zinnia-bed"]):
+                    for args in ([], ["--json"], ["--prepare"], ["--json", "--prepare"], ["site-000000000000"], ["site-000000000000", "--json"], ["--subject", "zinnia-bed"],
+                                 ["--all-photos", "--json"], ["--all-photos", "--modality", "microscope", "--json"]):
                         code, out = run(["media", "timelapse", *args, *w], True)
                         self.assertEqual(code, 0, out)
                         for name in (whole, *hidden, "2026-05-01", "2026-05-02", "zinnia"):

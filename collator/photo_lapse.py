@@ -621,35 +621,81 @@ def film(ws, site, mark: str, how: str = NORMALIZED) -> dict:
         raise CollatorError(f"A video takes at least {LEAST} pictures.")
     rows = {**standing["stills"], **{view["view"]: view for view in _dated(site)}}
     shown = [(entry, rows[entry["view"]]) for entry in standing["pictures"]]
-    metas = {sid: sources.load_meta(ws, sid) for sid in {parse_view(site["anchor"])[0], *(view["source"] for view in site["views"])}}
+    left = [(entry, rows[entry["view"]]) for entry in standing["left_out"]]
+    ids = {parse_view(site["anchor"])[0], *(view["source"] for view in site["views"])}
+    return _video(ws, site, mark, how, shown, left, ids, standing["window"])
+
+
+def series_film(ws, sites, series, mark, how=NORMALIZED):
+    """Render only a freshly assembled sequence. A stored adjustment belongs to one exact crop and one revision."""
+    photo_sites._person("saves a time-lapse as a video: run it in your own terminal")
+    if not series or series["mark"] != mark or series["behind"]:
+        raise CollatorError("This time-lapse has changed since. Open it again.")
+    if how not in NOTE or len(series["pictures"]) < LEAST:
+        raise CollatorError("Choose a time-lapse with at least two pictures.")
+    by = {s["id"]: s for s in sites if s["id"] in series["members"]}
+    shown, kept = [], {}
+    for row in series["pictures"]:
+        sid, view = row["site"], row["view"]
+        if row["from"] == "lapse":
+            if sid not in kept:
+                standing = _held(ws, by[sid], row["mark"])
+                if standing["behind"]:
+                    raise CollatorError("The time-lapse is being made again.")
+                kept[sid] = {e["view"]: e for e in standing["pictures"]}
+            entry = kept[sid][view]
+        else:
+            fit = row.get("fit")
+            aspects = fit["aspects"] if fit else [photo_fits._aspect(ws, view)] * 2
+            corner, across, down = photo_fits.corners(fit, row.get("window", [0, 0, 1, 1]), aspects)
+            entry = {"view": view, "said": row["said"], "place": {"corner": corner, "across": across, "down": down}, "how": {}}
+        shown.append((entry, row))
+    left = [(row, row) for row in series["left_out"]]
+    ids = {r["source"] for site in by.values() for r in site["views"]} | {row["source"] for _, row in shown + left}
+    return _video(ws, by[series["lead"]], mark, how, shown, left, ids, None)
+
+
+def _video(ws, site, mark, how, shown, omitted, ids, window):
+    metas = {sid: sources.load_meta(ws, sid) for sid in ids}
     closed = {sid for sid, meta in metas.items() if ws.profile.keeps_out(meta["fences"], "export")}
     held = len(closed & {row["source"] for _, row in shown})
     if held:
         raise CollatorError(f"No video is made of these photos and clips, since some are fenced from exports: {held}.")
-    left, originals = [(rows[entry["view"]]["day"], entry["why"]) for entry in standing["left_out"] if parse_view(entry["view"])[0] not in closed], media._Originals(ws)
+    left = [(row["day"], entry["why"]) for entry, row in omitted if row["source"] not in closed]
+    originals = media._Originals(ws)
 
     def number(day):
         return datetime.date.fromisoformat(day).toordinal()
 
-    first, days = number(shown[0][1]["day"]), [number(day) for day in (*(row["day"] for _, row in shown), *(day for day, _ in left))]
+    first, days = shown[0][1]["day"], [number(day) for day in (*(row["day"] for _, row in shown), *(day for day, _ in left))]
+    start, span = min(days), max(days) - min(days)
 
-    def at(day):  # on a line from the first day shown or left out to the last
-        return (number(day) - min(days)) / (max(days) - min(days))
+    def at(day):
+        return (number(day) - start) / span if span else 0.5
 
-    pictures = [{"of": _asked(ws, entry, how, metas, originals), "date": row["day"], "day": f"Day {number(row['day']) - first + 1:,}", "at": at(row["day"])} for entry, row in shown]
-    listed = {"made_by": f"{product_name()} {COLLATOR}", "drawn": how, "note": NOTE[how],
-              **({} if closed else {"name": site["name"]}),  # what names the place may have been said of a closed picture alone
-              **({} if parse_view(site["anchor"])[0] in closed else {"site": site["id"], "anchor": site["anchor"], "window": standing["window"]}),
+    def label(row):
+        if first[:7] == shown[-1][1]["day"][:7]:
+            return f"Day {number(row['day']) - number(first) + 1:,}"
+        day = row["day"]
+        return f"Month {12 * (int(day[:4]) - int(first[:4])) + int(day[5:7]) - int(first[5:7]) + 1}"
+
+    pictures = [{"of": _asked(ws, entry, how, metas, originals), "date": row["day"], "day": label(row), "at": at(row["day"]),
+                 **({"change": True} if row.get("change") else {})} for entry, row in shown]
+    note = NOTE[how] if window else ("Matched views normalized" if how == NORMALIZED else "Original views")
+    listed = {"made_by": f"{product_name()} {COLLATOR}", "drawn": how, "note": note,
+              **({} if closed else {"name": site["name"]}),
+              **({"site": site["id"], "anchor": site["anchor"], "window": window} if window and parse_view(site["anchor"])[0] not in closed else {}),
               "pictures": [{"day": row["day"], "taken": row["when"], "view": row["view"], "sha256": metas[row["source"]]["sha256"], "chosen_by": "a person" if entry["said"] else product_name(),
-                            "place": entry["place"], **({"evened": entry["how"]} if how == NORMALIZED else {})} for entry, row in shown],
-              "days_left_out": [{"day": day, "why": WHY[why]} for day, why in left], "days_fenced_from_exports": len(standing["left_out"]) - len(left)}
+                            "place": entry["place"], **({"evened": entry["how"]} if how == NORMALIZED and entry["how"] else {}),
+                            **({"from": row["from"], "change": bool(row.get("change"))} if not window else {})} for entry, row in shown],
+              "days_left_out": [{"day": day, "why": WHY[why]} for day, why in left], "days_fenced_from_exports": len(omitted) - len(left)}
     skipped, folder, making = [at(day) for day, _ in left], ws.root / "exports", None
     try:
         folder.mkdir(parents=True, exist_ok=True)
         _sweep(folder)
         making = tempfile.mkdtemp(prefix=MAKING, dir=folder)  # the system's writer leaves files of its own beside a video
         made, digest = os.path.join(making, MADE), hashlib.sha256()
-        said = drawing.film(pictures, made, note=NOTE[how], skipped=skipped, **FILM)
+        said = drawing.film(pictures, made, note=note, skipped=skipped, **FILM)
         size = os.path.getsize(made)
         with open(made, "rb") as f:
             while part := f.read(1 << 20):

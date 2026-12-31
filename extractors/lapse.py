@@ -73,6 +73,7 @@ def film(pictures, to, side: int, rest: float, fade: float, last: float, rate: i
     """Write the pictures as a video, each fading into the next: {"seconds", "width", "height", "frames"}. `pictures` are
     dicts: what is asked for (`of`), its `date` as 2026-05-03, the `day` in words, and its place on the line beneath,
     `at`, from 0 to 1, where `skipped` are the places of the days left out. Each stands `rest` seconds, and the last one
-    `last`; a fade takes `fade`. `note` says how the pictures are drawn."""
+    `last`; a fade takes `fade`. A picture marked `change` starts a different window, so the transition passes through
+    gray to keep the two windows from lying over each other. `note` says how the pictures are drawn."""
     return _job("film", {"pictures": pictures, "to": str(to), "side": int(side), "rest": rest, "fade": fade, "last": last, "rate": int(rate),
                          "note": note, "skipped": list(skipped)}, timeout=120 + 20 * len(pictures))

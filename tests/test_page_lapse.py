@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_page_sites
-from collator import CollatorError, hub, page, page_days, page_frames, page_labels, page_lapse, page_sites, photo_auto, photo_lapse, photo_sites, photo_sweeps
+from collator import CollatorError, hub, page, page_days, page_frames, page_labels, page_lapse, page_sites, photo_auto, photo_lapse, photo_series, photo_sites, photo_sweeps
 
 FIRST, SECOND = "site-000000000000", "site-000000000001"
 NAME = "time-lapse-2026-05-06-070809-0a1b2c3d.mp4"
@@ -183,14 +183,33 @@ class LapseTests(unittest.TestCase):
         with self.assertRaisesRegex(CollatorError, "no longer there"):
             page_lapse.one(self.ws, "site-0000000000ff")
 
+    def test_commands_consolidate_the_same_place_and_accept_either_id(self):
+        def read(*args):
+            code, text = test_page_sites.run("media", "timelapse", *args, "-w", str(self.ws.root), "--json")
+            self.assertEqual(code, 0, text)
+            return json.loads(text)
+
+        both, = read()["time_lapses"]
+        self.assertEqual(both["members"], [FIRST, SECOND])
+        self.assertEqual((both["days"], both["first"], both["last"]), (4, "2026-01-02", "2026-03-05"))
+        self.assertEqual(read(SECOND)["mark"], both["mark"])
+        self.assertEqual([r["site"] for r in read(FIRST)["pictures"]], [FIRST, FIRST, SECOND, SECOND])
+        code, text = test_page_sites.run("media", "timelapse", SECOND, "--all-photos", "-w", str(self.ws.root))
+        self.assertEqual(code, 0, text)
+        self.assertIn("5 pictures on 4 of 4 dates", text)
+        self.assertEqual(text.count("one of 2"), 2)
+        self.assertEqual(read(FIRST, "--prepare")["prepared"]["errors"], [])
+
     def test_the_commands_list_time_lapses_and_take_a_persons_word(self):
+        self.engine.places.clear()
         w = ["-w", str(self.ws.root)]
         run = lambda *args: test_page_sites.run("media", "timelapse", *args, *w)  # noqa: E731
         self.lapse.waits.add(SECOND)
         code, out = run()
-        self.assertEqual((code, out), (0, f"  {FIRST}  Door  S01: 2 of 2 day(s) shown, 2026-01-02 to 2026-02-03\n  {SECOND}  Door  S01: 2 day(s), still to be made\n"
+        self.assertEqual((code, out), (0, f"  {FIRST}  Site 1  S01: 2 pictures on 2 of 2 dates, 2026-01-02 to 2026-02-03\n"
+                                          f"  {SECOND}  Site 2  S01: 2 pictures on 2 of 2 dates, 2026-03-04 to 2026-03-05, alignment pending\n"
                                           "Still to be made: 1. Make them with: collator media timelapse --prepare\n"))
-        self.assertEqual([(row["site"], row["ready"]) for row in json.loads(run("--json")[1])["time_lapses"]], [(FIRST, True), (SECOND, False)])
+        self.assertEqual([(row["site"], row["ready"], row["behind"]) for row in json.loads(run("--json")[1])["time_lapses"]], [(FIRST, True, False), (SECOND, True, True)])
         self.assertEqual(json.loads(run("--json", "--subject", "nobody")[1])["time_lapses"], [])
         self.assertIn("No site has dated pictures of several days", run("--subject", "nobody")[1])
         got = json.loads(run("--prepare", "--json")[1])
@@ -198,7 +217,7 @@ class LapseTests(unittest.TestCase):
         self.lapse.behind.add(FIRST)
         self.lapse.broken.add(FIRST)
         out = run(FIRST, "--prepare")[1]
-        self.assertIn("changed since, and it is still to be made again.\n", out)
+        self.assertIn("alignment pending.\n", out)
         self.assertIn(f"  {FIRST} could not be made: The helper stopped.\n", out)
         self.assertEqual(self.lapse.calls[-2:], [("catch_up", [FIRST]), ("of", FIRST)])
         self.assertIn(f"Make them with: collator media timelapse {FIRST} --prepare", run(FIRST)[1])
@@ -230,15 +249,21 @@ class LapseTests(unittest.TestCase):
         found = {"ready": True, "behind": True, "days": 5, "first": "2026-01-02", "last": "2026-01-05",
                  "pictures": [row("2026-01-02", "src-a", 3), row("2026-01-05", "src-b", 1)],
                  "left_out": [row("2026-01-07", "src-c", 2, why="coming", said=True), row("2026-01-08", "src-d", 1, why="blurred"), row("2026-01-09", "src-e", 4, why="part")]}
-        with mock.patch.object(photo_lapse, "of", return_value=found):
+        with mock.patch.object(photo_series, "plan", return_value={**found, "lead": FIRST, "shown": 2}):
             for line in ("2026-01-02  src-a  the best of 3", "2026-01-05  src-b  the only one", "2026-01-08  not shown: blurred; the only one is src-d", "2026-01-09  not shown: shows only part of the place; the best of 4 is src-e",
                          "2026-01-07  not shown: chosen by a person, to be shown once it is lined up; it is src-c"):
                 self.assertIn(f"  {line}\n", run(FIRST)[1])
         self.assertEqual(json.loads(run(FIRST, "--show", self.views[1], "--why", "sharper", "--json")[1]), {"changed": 0, "undo": [], "site": FIRST, "day": "2026-01-02"})
-        self.assertEqual(run(FIRST, "--video")[1], f"Saved: {self.ws.root / 'exports' / NAME} (4 s, 0.0 MB). Beside it, a list of the pictures it was made from.\n")
-        self.assertEqual((self.lapse.calls[-1][0], self.lapse.calls[-1][3]), ("film", "normalized"))
-        self.assertEqual(json.loads(run(FIRST, "--video", "--original", "--json")[1])["name"], NAME)
-        self.assertEqual(self.lapse.calls[-1][3], "original")
+        def film(ws, sites, seq, mark, how):
+            lead = next(s for s in sites if s["id"] == seq["lead"])
+            self.assertEqual(seq["mark"], mark)
+            return self.lapse.film(ws, lead, mark, how)
+        with mock.patch.object(photo_lapse, "series_film", side_effect=film) as render:
+            self.assertEqual(run(FIRST, "--video")[1], f"Saved: {self.ws.root / 'exports' / NAME} (4 s, 0.0 MB). Beside it, a list of the pictures it was made from.\n")
+            self.assertEqual((self.lapse.calls[-1][0], self.lapse.calls[-1][3]), ("film", "normalized"))
+            self.assertEqual(json.loads(run(FIRST, "--video", "--original", "--all-photos", "--json")[1])["name"], NAME)
+            self.assertEqual(self.lapse.calls[-1][3], "original")
+            self.assertEqual(len(render.call_args.args[2]["pictures"]), 3)
         calls = [call for call in self.lapse.calls if call[0] in ("answer", "film")]
         for wrong in (("--video",), (FIRST, "--original"), (FIRST, "--show", self.ids[4], "--why", "x"), (FIRST, "--show", "a photo", "--why", "x"), (FIRST, "--show", self.ids[1]),
                       (FIRST, "--leave-out", "2026-01-02"), (FIRST, "--leave-out", "2026-01-02", "--why", " "), (FIRST, "--leave-out", "", "--why", "x"), (FIRST, "--undo", "", "--why", "x"), (FIRST, "--show", "", "--why", "x"), ("site-0000000000ff",), (SECOND, "--show", self.ids[5], "--why", "no date")):
@@ -511,9 +536,9 @@ class ScriptTests(unittest.TestCase):
             const RG = {at: "hood", side: null}, site = (id, pictures, first, last, more) => ({id, number: +id, kind: "photo", lapse: {ready: true, pictures, first, last}, ...more});
             const all = [site("1", 4, "2026-01-01", "2026-03-01"), site("2", 2, "2010-01-01", "2026-01-01"), site("3", 4, "2026-01-01", "2026-05-01"), site("4", 9, "2000-01-01", "2026-01-01", {kind: "close"}),
               site("5", 1, "2026-01-01", "2026-01-01"), {id: "6", kind: "photo", lapse: {ready: false, pictures: 0, days: 9}}, {id: "7", kind: "photo", lapse: null}], siIn = () => all;
-            JSON.stringify([lpIn({}).map(s => s.id), lpIn({}, true).map(s => s.id), [1, 55, 8954].map(lpApart)])""")
+            JSON.stringify([lpIn({}).map(s => s.id), lpIn({}, true).map(s => s.id), [1, 55, 248, 8954].map(lpApart)])""")
         self.assertEqual((most, longest), (["3", "1", "2", "4"], ["2", "3", "1", "4"]))
-        self.assertEqual([re.sub(r"\D+", " ", text).strip() for text in apart], ["1", "55", "8 954 24 5"])
+        self.assertEqual(apart, ["1 day", "about 2 months", "about 8 months", "about 24.5 years"])
 
     def test_a_refused_picture_has_its_choice_read_again(self):
         """Two pictures refused in turn: what the two readings lead to. Another choice is taken, and a site with no two pictures left is told, also where the first

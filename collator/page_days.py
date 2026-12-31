@@ -1,8 +1,7 @@
 """Every day of a region on the page's Regions tab: one picture for each day that has an ordinary one placed there.
 
 A day is shown by the time-lapse of a site there, by another lined-up picture of a site, or by a whole photo or clip, the
-first of these there is. They stand as small pictures under the region's stage and are never played, since only the pictures
-of one site's time-lapse lie on each other. A day whose picture is not lined up, and a day that shows none, comes with the
+first of these there is. They stand as small pictures under the region's stage. The timeline also takes other pictures of a date. A day whose picture is not lined up, and a day that shows none, comes with the
 reason. Where no site of a region has a time-lapse, the first and the latest of its days stand on the stage as they were
 taken. Nothing of it is recorded: it is worked out from the sites and their time-lapses each time the sites are listed. What
 a fence holds back is left out, as in Browse.
@@ -13,7 +12,7 @@ import base64
 import re
 from datetime import date
 
-from . import CollatorError, clip_stills, media, page_browse, page_lapse, page_sites, photo_fits, photo_lapse, photo_pairs, photo_regions, photo_sites, region_maps
+from . import CollatorError, clip_stills, media, page_browse, page_lapse, page_sites, photo_fits, photo_lapse, photo_pairs, photo_regions, photo_series, photo_sites, region_maps
 
 PICTURE = re.compile(r"/views/whole-(src-[0-9a-f]{12})(?:-([0-9]{1,9}))?")
 STRENGTH = ("said", "with", "label", "seen", "heard", "site", "alike", "near")  # what places a photo, strongest first
@@ -78,7 +77,8 @@ def gathered(ws, sites, metas, state) -> dict:
                 for view in site["views"]:
                     if view["day"]:
                         strip["close"].setdefault(view["day"], {})[view["view"]] = {key: view[key] for key in (*ROW, "modality")}
-    for row in _placed(ws, metas, state):
+    placed = _placed(ws, metas, state)
+    for row in placed:
         for place in row["places"]:
             rank = (STRENGTH.index(place["basis"]) if place["basis"] in STRENGTH else len(STRENGTH), -row["sharp"], row["when"], row["view"])
             shown = {**{key: row[key] for key in ROW}, "side": place["side"], "basis": place["basis"], "narrowed": place.get("narrowed")}
@@ -89,7 +89,7 @@ def gathered(ws, sites, metas, state) -> dict:
                     strip["unfit"].setdefault(row["day"], {**shown, "why": row["why"]})
                 elif row["day"] not in strip["best"] or rank < strip["best"][row["day"]][0]:
                     strip["best"][row["day"]] = (rank, shown)
-    return {"strips": strips, "homes": homes, "sources": frozenset(metas)}
+    return {"strips": strips, "homes": homes, "sources": frozenset(metas), "series": photo_series.gather(placed, state)}
 
 
 def _span(lapse) -> int:
@@ -187,7 +187,14 @@ def every(ws, pool, lapses, numbers, comparing=False) -> list:
             if day not in shown and day not in left:
                 images = sorted(views.values(), key=lambda view: (view["when"], view["view"]))
                 left[day] = {**images[0], "why": "close", "site": None, "views": images}
+        instruments = {}
+        for images in strip["close"].values():
+            for image in images.values():
+                instruments.setdefault(image["modality"], []).append(image)
+        for images in instruments.values():
+            images.sort(key=lambda r: (r["when"], r["view"]))
         out.append({"map": name, "subject": subject, "region": region, "side": side, "said": said,
+                    **({"instruments": instruments} if instruments else {}),
                     "days": [shown[day] for day in sorted(shown)], "left": [left[day] for day in sorted(left)]})
     return out
 
@@ -245,7 +252,7 @@ function dyOpen(rg, v, list) {
 const dySays = d => dyCount(d.pictures.length, "day") + " shown" + (d.pictures.length ? ": " + [d.lined && d.lined.toLocaleString() + " lined up", d.lined < d.pictures.length && (d.pictures.length - d.lined).toLocaleString() + " as taken"].filter(Boolean).join(", ") : "") + (d.left.length ? ". " + d.left.length.toLocaleString() + " not shown" : "");
 // Under the stage: the days of the region's parts, which are listed there and not here, then the region's own days as small pictures, with how many there are of each kind and the reasons.
 function dyFoot(rg) {
-  const box = el("div", "dy"), title = el("h3", "", "A picture for each day"), list = el("div", "dy-list"), strip = el("div", "si-strip"), parts = el("div", "dy-parts"); let data = null, open = false, at = null;
+  const box = el("div", "dy"), title = el("h3", "", "A picture for each day"), list = el("div", "dy-list"), strip = el("div", "si-strip"), parts = el("div", "dy-parts"), instruments = el("div", "dy-parts"); let data = null, open = false, at = null;
   const count = rg.button("dy-count", null, "The days that are not lined up or not shown, and why", () => { open = !open; days(); });
   const site = id => siHere(rg).find(s => s.id === id);
   function row(v) {
@@ -273,7 +280,9 @@ function dyFoot(rg) {
   }
   return {box, draw(place) {
     data = dyDays(rg); if (at !== place) { at = place; open = false; } days(); small(); inside(); const several = data && data.pictures.length > 1;
-    lpLay(box, [...(parts.children.length ? [parts] : []), ...(several ? [title] : []), ...(data && data.days ? [count, list] : []), ...(several ? [strip] : [])]);
+    const groups = Object.entries((dyAt(rg, RG.at, RG.side) || {}).instruments || {}).map(([word, rows]) => [word, rows.filter(v => rg.item(v.source))]).filter(([, rows]) => rows.length);
+    lpRedraw(instruments, groups, () => groups.map(([word, rows]) => rg.button("", word + " · " + lbMany(rows.length, "image"), "Browse " + word + " images", () => siOpen(rg, rows, rows[0]))));
+    lpLay(box, [...(instruments.children.length ? [instruments] : []), ...(parts.children.length ? [parts] : []), ...(several ? [title] : []), ...(data && data.days ? [count, list] : []), ...(several ? [strip] : [])]);
   }};
 }
 """

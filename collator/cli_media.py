@@ -142,7 +142,7 @@ def _placed(place, name):
     return PLACED.get(place["basis"], "as read") + (f", which says {name(narrowed['from'])}, narrowed to this part by a local model's reading of the picture" if narrowed else "")
 
 
-def _sites(ws, subject=None):
+def _sites(ws, subject=None, series=False):
     """The sites this reader is shown, the state they rest on, and how many sources a fence keeps from an assistant."""
     from . import page_sites, photo_regions, photo_sites
 
@@ -151,7 +151,12 @@ def _sites(ws, subject=None):
     if subject:
         metas = {sid: meta for sid, meta in metas.items() if state[sid]["capture"]["subject"] == subject}
     found = photo_sites.index(ws, metas, state)
-    return {**found, "sites": page_sites.narrowed(ws, page_sites.worded(found["sites"], state), metas, state)}, hidden
+    sites = page_sites.narrowed(ws, page_sites.worded(found["sites"], state), metas, state)
+    if series:
+        from . import page_days
+
+        found = {**found, "days": page_days.gathered(ws, sites, metas, {sid: state[sid] for sid in metas})}
+    return {**found, "sites": sites}, hidden
 
 
 def _count_line(site):
@@ -343,11 +348,35 @@ def _made(ws, sites=None):
 
 def _lapse_line(site, lapse):
     head = f"{site['id']}  {site['name']}  {site['subject']}: "
-    if not lapse["ready"]:
-        return head + f"{lapse['days']} day(s), still to be made"
-    shown = len(lapse["pictures"])
-    return head + (f"{shown} of {lapse['days']} day(s) shown" + (f", {_span(lapse['first'], lapse['last'])}" if shown else "")
-                   + ("; pictures or answers changed since, and it is still to be made again" if lapse["behind"] else ""))
+    if lapse.get("modality"):
+        head += lapse["modality"] + " · "
+    shown, n = lapse["shown"], len(lapse["pictures"])
+    count = f"{n} picture{'s' if n != 1 else ''} on {shown} of {lapse['days']} dates"
+    return head + (count + (f", {_span(lapse['first'], lapse['last'])}" if shown else "")
+                   + (", alignment pending" if lapse["behind"] else ""))
+
+
+def _timelines(ws, a, found):
+    """List each place once, or resolve an individual window to its place."""
+    from . import photo_lapse, photo_series
+
+    sites = found["sites"]
+    target = _site(found, a.site) if a.site else None
+    groups = [g for g in photo_series.groups(sites, found["days"])
+              if target is None or any(s["id"] == target["id"] for s in g[0])]
+    needed = {s["id"] for members, _, _ in groups for s in members}
+    selected = [s for s in sites if target is None or s["id"] in needed or s is target]
+    made = _made(ws, selected if a.site or a.subject else None) if a.prepare or a.video else None
+    lapses = {s["id"]: photo_lapse.of(ws, s) for s in selected}
+    by = {s["id"]: s for s in selected}
+    rows = []
+    for group, extra, separate in groups:
+        seq = photo_series.plan(group, extra, lapses, separate, a.all_photos)
+        if seq and (not a.modality or seq["modality"] == a.modality):
+            rows.append((target or by[seq["lead"]], seq))
+    if target and len(rows) > 1:
+        raise CollatorError("Choose the instrument with --modality.")
+    return rows, made
 
 
 def show_lapses(ws, a):
@@ -356,10 +385,8 @@ def show_lapses(ws, a):
 
     if a.video or a.original or any(one is not None for one in (a.show, a.leave_out, a.undo)):
         return say_lapse(ws, a)
-    found, hidden = _sites(ws, a.subject)
-    sites = [_site(found, a.site)] if a.site else found["sites"]
-    made = _made(ws, sites if a.site or a.subject else None) if a.prepare else None
-    rows = [(site, lapse) for site in sites for lapse in [photo_lapse.of(ws, site)] if lapse]
+    found, hidden = _sites(ws, a.subject, series=True)
+    rows, made = _timelines(ws, a, found)
     more = {"fenced": hidden, **({"prepared": made} if made is not None else {})}
     if a.site:
         if not rows:
@@ -370,6 +397,8 @@ def show_lapses(ws, a):
         print(_lapse_line(site, lapse) + ".")
         for row in sorted([*lapse.get("pictures", ()), *lapse.get("left_out", ())], key=lambda row: row["day"]):
             best = "the only one" if row["of"] == 1 else f"the best of {row['of']}"
+            if lapse.get("all_photos") and row["of"] > 1 and "why" not in row:
+                best = f"one of {row['of']}"
             if "why" in row:
                 print(f"  {row['day']}  not shown: {photo_lapse.WHY[row['why']]}" + ("" if row["why"] == "said" else f"; {'it' if row['why'] == 'coming' else best} is {row['view']}"))
             else:
@@ -403,13 +432,15 @@ def say_lapse(ws, a):
         raise CollatorError("Name the site: collator media timelapse SITE. List them with: collator media timelapse")
     if a.original and not a.video:
         raise CollatorError("--original goes with --video.")
-    site = _site(_sites(ws)[0], a.site)
+    found = _sites(ws, a.subject, series=a.video)[0]
+    site = _site(found, a.site)
     if a.video:
-        made = _made(ws, [site])
-        lapse = photo_lapse.of(ws, site)
+        rows, made = _timelines(ws, a, found)
+        lapse = rows[0][1] if rows else None
         if not lapse or not lapse["ready"] or lapse["behind"]:
             raise CollatorError(made.get("waiting") or next((row["reason"] for row in made["errors"]), None) or "There is no time-lapse of that site yet.")
-        out = photo_lapse.film(ws, site, lapse["mark"], photo_lapse.ORIGINAL if a.original else photo_lapse.NORMALIZED)
+        how = photo_lapse.ORIGINAL if a.original else photo_lapse.NORMALIZED
+        out = photo_lapse.series_film(ws, found["sites"], lapse, lapse["mark"], how)
         if not emit(a, out):
             print(f"Saved: {out['path']} ({out['seconds']:.0f} s, {out['bytes'] / 1e6:.1f} MB). Beside it, a list of the pictures it was made from.")
         return
@@ -1153,6 +1184,8 @@ def add_parsers(sub, common, workspace_of, words=()):
     p.add_argument("site", nargs="?", help="a site ID from collator media sites (default: every site seen on several days)")
     p.add_argument("--subject")
     p.add_argument("--prepare", action="store_true", help="first make those still missing; it can be stopped and run again")
+    p.add_argument("--all-photos", action="store_true", help="include all pictures of each date in order")
+    p.add_argument("--modality", help="show only images taken with this instrument")
     does = p.add_mutually_exclusive_group()
     does.add_argument("--show", metavar="PHOTO", help="show this picture for its day: a source ID, or src-...#frame:MILLISECONDS for a moment of a clip")
     does.add_argument("--leave-out", metavar="DAY", help="leave this day out, such as 2026-05-03")
