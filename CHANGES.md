@@ -1,5 +1,11 @@
 # Changes
 
+## 1.5.0: a gallery of aligned time-lapses
+
+- Find every playable sequence in *Media → Time-lapses*. Search by place or subject, filter by instrument, and open a sequence at its full size.
+- Each picture must line up across dates and pass a lighting check. The same rule applies to *All photos*, manual choices, and saved videos. Other pictures stay available in *Browse*.
+- Time-lapses are rebuilt from the originals. The player reports how many pictures qualified.
+
 ## 1.4.0: one time-lapse per place
 
 - Numbered views of a place play together in date order. Jump to a month, compare the first and latest pictures, or choose *All photos* to see each picture of a date. Each instrument has its own sequence.

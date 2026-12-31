@@ -52,6 +52,7 @@ function mediaLinks() {
   if (flags.browse === false) return [];
   const links = [["browse", "Browse"]];
   if (ws.regions) links.push(["regions", STATE.workspace.regions_title || "Regions"]);
+  if (ws.timelapses) links.push(["timelapses", "Time-lapses"]);
   if (ws.labels) links.push(["labels", "Labels"]);
   if (ws.matches && flags.matches !== false) links.push(["matches", "Matches"]);
   if (flags.photos !== false) links.push(["photos", "Choose photo areas"]);

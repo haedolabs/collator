@@ -377,13 +377,15 @@ collator media timelapse site-0f3a9c21d4e7 --all-photos
 collator media timelapse site-0f3a9c21d4e7 --video --original
 ```
 
-**Time-lapse** plays the pictures in date order. Choose a month to jump to its first picture. The calendar shows the full span, including gaps. *One per date* favors a person's choice, then an aligned picture, a site crop, and finally a whole picture. Among equally suitable choices, Collator favors the sequence with fewer changes of view. *All photos* includes the other pictures placed there on those dates. Each mode honors days left out by a person. A clip can contribute a still. A suggested placement alone contributes nothing.
+**Media → Time-lapses** lists every sequence with pictures on at least two dates. Search by place, subject or month, or filter by instrument. Open a preview to play the sequence in date order. Choose a month to jump to its first picture. The calendar shows gaps between dates.
 
-Pictures aligned in the same window fade into each other. A fade through dark marks a change of view. *Site crop* shows a cut from a site's window. *As taken* shows a whole picture. Only *Aligned* pictures have a normalization computed across dates. A change of camera angle or distance can look like a change in the subject. Check the originals.
+*One per date* favors a person's choice among pictures that qualify. Among equally suitable choices, Collator favors the sequence with fewer changes of view. *All photos* includes other qualifying pictures on those dates. Each mode honors days left out by a person. A clip can contribute a still.
+
+Each picture must line up with detail on another date and have enough shared, well-exposed areas to check the lighting correction. A placement or a rough fit can suggest where to look. Only a verified match enters playback, comparison within the time-lapse, or a saved video. Other pictures remain in *Browse*. Pictures in the same window fade into each other. A fade through dark marks a change of view. A change in camera angle or distance can look like a change in the subject. Check the originals.
 
 **First and latest** puts the ends of the selected timeline side by side. Where no site has a timeline, the page shows the first and latest placed pictures as taken. A region with parts also offers the timelines of its parts. Select an instrument by name to see its own pictures. Use `--modality` with the registered name on the command line.
 
-Press a picture to open the site. The space bar pauses and plays, ← and → step through pictures, and the line can be dragged. A dot marks a picture and a tick marks a date left out. *Save as video* uses the selected pictures and transitions. A choice of picture belongs to the numbered view that supplied it. A whole picture opens in the viewer.
+Press a picture to open the site. The space bar pauses and plays, ← and → step through pictures, and the line can be dragged. A dot marks a picture and a tick marks a date left out. *Save as video* uses the selected pictures and transitions. A choice of picture belongs to the numbered view that supplied it.
 
 **Which picture can be aligned** depends on focus, lighting, distance, direction, coverage, and how well the picture lines up with the others. A change in the place itself can survive when there is enough unchanged detail around it. A large change can also make the match fail. An obstruction can survive the checks, particularly when it fills the window. Compare the originals, the other pictures of the day and any days left out. When none of a day’s pictures qualify for alignment, the strip gives the reason. These include blurred; only part of the place; another direction; something over the place; too dark or burnt out; too far away, with fewer than 200 of its own pixels across the window; or, last, too unlike the other days to be lined up with them. A picture that could not be opened is a reason too. Of more than 160 days, one of each stretch is studied, and the others say so.
 
@@ -396,15 +398,15 @@ Press a picture to open the site. The space bar pauses and plays, ← and → st
 - A bend stretches one part of the window and squeezes another, most where a picture was taken at a slant.
 - A change that light could have made cannot always be told from light. Evening can remove almost all of a change in color or brightness over one side of the window, as well as a change over the whole picture. Check *Original* in both the time-lapse and the first and latest pictures. [How much stays](#how-well-and-how-to-tell) was measured.
 
-**A person's word** outranks the choice, whatever is wrong with the picture. It stands in the change log with who gave it and why, and has *Undo* on the page.
+**A person’s choice** takes priority among pictures that qualify. If a chosen picture fails either check, its date is left out. It stands in the change log with who gave it and why, and has *Undo* on the page.
 
 | Word | On the page | From the terminal |
 |---|---|---|
-| Show this picture for its day | the picture, under *Other pictures of this day*, or *Show this day* | `media timelapse SITE --show PHOTO --why "..."` |
+| Show this picture for its day | the picture under *Other pictures of this day* | `media timelapse SITE --show PHOTO --why "..."` |
 | Leave a day out | *Leave this day out* | `media timelapse SITE --leave-out DAY --why "..."` |
 | Take either back | *Let Collator choose* | `media timelapse SITE --undo DAY --why "..."` |
 
-Each numbered view keeps its own answers. Leaving out a date keeps the combined timeline from filling it with a different view. When sites are joined or parted, a word goes with the pictures it was about: a chosen picture brings it along, and a day stays left out while it has no other picture than those it had then.
+Each numbered view keeps its own answers. Leaving out a date keeps the combined timeline from filling it with a different view from the same instrument. At a site with more than one instrument, a choice or omission affects only the instrument being viewed. On the command line, add `--modality NAME` to `--leave-out` or `--undo` at such a site. `--show` can tell the instrument from the picture. When sites are joined or parted, a word goes with the pictures it was about: a chosen picture brings it along, and a day stays left out while it has no other picture than those it had then.
 
 **A day a site shows by itself is not lost to pictures added by their region.** Many of those from another direction, or of only a part of the place, could otherwise outvote the days there are without them. So a site they were added to is worked out from its own pictures first. Then a choice is made among all of them. Where that would change or leave out a picture the site showed by itself, a second is made in which its own pictures stay, in their own window, and the added ones are measured against them. The free choice is taken only where it keeps every one of those days and shows more days than the second, so a picture a site showed by itself changes only where that shows more days. The window may move a little with what is added, also where every picture stays. Where the second fails, the site's own pictures alone stand in for it, and the other days are listed as left out. Of more than 160 days, those a site shows by itself are studied first. Nothing holds a day against pictures a site gains in any other way: the choice is then made afresh among all of them, and a day that was shown can be left out, with its reason.
 

@@ -372,7 +372,7 @@ def _timelines(ws, a, found):
     rows = []
     for group, extra, separate in groups:
         seq = photo_series.plan(group, extra, lapses, separate, a.all_photos)
-        if seq and (not a.modality or seq["modality"] == a.modality):
+        if seq and (target or seq["shown"] >= photo_lapse.LEAST or seq["behind"]) and (not a.modality or seq["modality"] == a.modality):
             rows.append((target or by[seq["lead"]], seq))
     if target and len(rows) > 1:
         raise CollatorError("Choose the instrument with --modality.")
@@ -450,7 +450,7 @@ def say_lapse(ws, a):
         day = next((row["day"] for row in site["views"] if row["view"] == view), None)
         if day is None:
             raise CollatorError("That is not a dated picture of this site. List them with: collator media site " + site["id"])
-    out = photo_lapse.answer(ws, site, day, view, back, why, a.by)
+    out = photo_lapse.answer(ws, site, day, view, back, why, a.by, a.modality)
     now = _site(_sites(ws)[0], site["id"])
     made = _made(ws, [now]) if a.prepare else None
     if not emit(a, {**out, "site": site["id"], "day": day, **({"prepared": made} if made is not None else {})}):
@@ -1184,7 +1184,7 @@ def add_parsers(sub, common, workspace_of, words=()):
     p.add_argument("site", nargs="?", help="a site ID from collator media sites (default: every site seen on several days)")
     p.add_argument("--subject")
     p.add_argument("--prepare", action="store_true", help="first make those still missing; it can be stopped and run again")
-    p.add_argument("--all-photos", action="store_true", help="include all pictures of each date in order")
+    p.add_argument("--all-photos", action="store_true", help="include every aligned, normalized picture of each date in order")
     p.add_argument("--modality", help="show only images taken with this instrument")
     does = p.add_mutually_exclusive_group()
     does.add_argument("--show", metavar="PHOTO", help="show this picture for its day: a source ID, or src-...#frame:MILLISECONDS for a moment of a clip")

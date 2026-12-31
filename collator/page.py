@@ -38,7 +38,7 @@ from . import locators as L
 from . import profile as P
 from . import records as R
 from . import data_sources, media, media_catalog, page_modules, page_navigation, photo_auto, photo_pairs, registry
-from . import page_browse, page_days, page_frames, page_labels, page_lapse, page_pairs, page_photos, page_plugins, page_regions, page_results, page_sites
+from . import page_browse, page_days, page_frames, page_labels, page_lapse, page_pairs, page_photos, page_plugins, page_regions, page_results, page_sites, page_timelapses
 from . import sources as S
 from . import workspace as W
 
@@ -102,7 +102,7 @@ class App:
             "workspace": None if ws is None else {
                 "name": ws.name, "root": str(ws.root), "profile": ws.profile.name,
                 "view": registry.view_id(ws.root),
-                "fences": list(ws.profile.fences), "types": list(ws.profile.record_types), "photos": photos, "labels": True, "matches": True, "regions": True, "sites": True,
+                "fences": list(ws.profile.fences), "types": list(ws.profile.record_types), "photos": photos, "labels": True, "matches": True, "regions": True, "sites": True, "timelapses": True,
                 "modules": page_modules.modules(), "media_menu": media_catalog.navigation(ws) if photos else {},
                 "regions_title": page_regions.title(ws) if photos else None, "results": page_results.names(ws),
             },
@@ -1080,9 +1080,9 @@ def page_html() -> str:
     """The page, its look from theme.py: the face, the tokens, the header, and the color setting."""
     from .mapdraw import PAGE_CSS as MAP_CSS
 
-    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS + page_sites.CSS + page_lapse.CSS + page_days.CSS + page_frames.CSS + page_results.CSS + page_navigation.CSS
+    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS + page_sites.CSS + page_lapse.CSS + page_days.CSS + page_frames.CSS + page_timelapses.CSS + page_results.CSS + page_navigation.CSS
     return (PAGE.replace("__CSS__", css).replace("__BRAND__", theme.brand_html())
-            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS + page_sites.JS + page_lapse.JS + page_days.JS + page_frames.JS + page_results.JS + page_modules.SCRIPT + page_navigation.SCRIPT))
+            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS + page_sites.JS + page_lapse.JS + page_days.JS + page_frames.JS + page_timelapses.JS + page_results.JS + page_modules.SCRIPT + page_navigation.SCRIPT))
 
 
 PAGE = r"""<!doctype html>
@@ -1172,6 +1172,7 @@ function quoteGuide(t) {
   return help;
 }
 function route() {
+  if (route.leave) { route.leave(); route.leave = null; }
   if ($("workspace-menu").open) $("workspace-menu").close();
   const h = (location.hash || "").slice(1); const i = h.indexOf("/");
   const head = i < 0 ? h : h.slice(0, i), rest = i < 0 ? "" : h.slice(i + 1);
@@ -1194,10 +1195,11 @@ function route() {
   if (head === "trace" && rest) return traceView(item);
   if (head === "map" && rest) return scopeView(rest);
   if (head === "issue" && rest) return issueView(item);
-  if (["browse","regions","matches","labels","photos"].includes(head)) {
+  if (["browse","regions","timelapses","matches","labels","photos"].includes(head)) {
     if (!mediaLinks().some(([id]) => id === head)) return unavailable("This media view is unavailable here.");
     if (head === "browse") return browseView();
     if (head === "regions") return regionsView(item);
+    if (head === "timelapses") return timeLapsesView(item);
     if (head === "matches") return matchesView();
     if (head === "labels") return labelsView(item);
     return photosView(item);

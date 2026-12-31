@@ -45,6 +45,7 @@ from .workspace import WorkspaceError, open_workspace
 
 CLOSE, WIDE = "close", "wide"
 VERSION = 1
+MOST_TRIALS = 48  # extra starting positions per site for the time-lapse solver
 SHARP_ENOUGH = 0.40   # an anchor holds at least this much fine detail (extractors/visual.py, `marks`)
 LIKE_SIZED = 2.3      # views whose heights span patches within this factor of each other show one patch
 SHARED = 0.5          # and share at least this much of the smaller one
@@ -123,7 +124,7 @@ def _said_at(word, core) -> bool:
     return 2 * sum(here) + any(here[:1]) > len(here)
 
 
-def _said_days(words, rows) -> dict:
+def _said_days(words, rows, at=None) -> dict:
     """The words that hold for the days of a site with these views, {day: [word]}, the latest first. `words` are all there
     are, as _day_words gives them.
 
@@ -138,7 +139,7 @@ def _said_days(words, rows) -> dict:
         if word["show"] and word["view"] not in here:
             return False
         own = core & here & set(word["of"])
-        return _said_at(word, core) or (word["view"] in own if word["show"] else bool(own) and here <= {*word["of"], *word["among"]})
+        return _said_at(word, core if at is None else at) or (word["view"] in own if word["show"] else bool(own) and here <= {*word["of"], *word["among"]})
 
     for day, here in by_day.items():
         said = {(word["view"], word["change"]): word for sid in {parse_view(view)[0] for view in here} for word in words.get(sid, ()) if word["day"] == day}
@@ -1817,6 +1818,72 @@ def _rests(ws) -> tuple:
     return (*out, photo_fits.Kept(ws).state())
 
 
+def _lapse_trials(sites, views, cards, on_days, charts, *pairs):
+    """Propose starting positions for the time-lapse solver. A trial cannot establish a site match or supply a site crop.
+    A wide picture may already belong to a parent region while its own placement names the more specific place."""
+    held = {}
+    for site in sites:
+        for row in site["views"]:
+            held.setdefault(row["view"], []).append(site["place"] or {})
+    loose = {}
+    for key, v in views.items():
+        if v["kind"] != "photo" or not v["when"]:
+            continue
+        card = cards[v["source"]]
+        if not _eligible(card) or len(card.get("places", ())) != 1:
+            continue
+        place = card["places"][0]
+        if not place.get("region"):
+            continue
+        if key in held:
+            parents = charts[v["map"]].above(place["region"])
+            if any(p.get("region") not in parents or p.get("conflict") or p.get("side") not in (None, place.get("side")) for p in held[key]):
+                continue
+        loose.setdefault(v["pixels"], []).append((v, place))
+    if not loose:
+        return
+    near = {}
+    for found in pairs:
+        for (a, b), f in found.items():
+            if (a not in loose and b not in loose) or not f or f.get("mirror") or f.get("holds") is False:
+                continue
+            if f.get("alike", 0) < .4 or f.get("log_chance", 0) > -5 or not any(f.get("a", ())):
+                continue
+            if a in loose:
+                near.setdefault(b, {})[a] = f
+            if b in loose:
+                near.setdefault(a, {})[b] = {**f, **back(f)}
+
+    def place_of(row, place):
+        return row["map"], row["subject"], place["region"], place.get("side")
+
+    apart = {place_of(s, s["place"]) for s in sites if s["kind"] == "photo" and (s["place"] or {}).get("region") and s["refused"].intersection(held)}
+    for site in sites:
+        place = site["place"] or {}
+        if site["kind"] != "photo" or not place.get("region") or place.get("conflict") or place_of(site, place) in apart:
+            continue
+        options = {}
+        for row in site["views"]:
+            if not row["fit"] and row["view"] != site["anchor"]:
+                continue
+            for pixels, fit in near.get(views[row["view"]]["pixels"], {}).items():
+                for v, there in loose[pixels]:
+                    key = v["view"]
+                    if key in site["refused"] or place_of(v, there) != place_of(site, place):
+                        continue
+                    if key not in options or fit["alike"] > options[key][0]:
+                        onto = chain(fit, row["fit"]) if row["fit"] else fit
+                        options[key] = (fit["alike"], v, onto)
+        trials = []
+        for _, v, fit in sorted(options.values(), key=lambda item: (-item[0], item[1]["view"]))[:MOST_TRIALS]:
+            trials.append({**{k: v[k] for k in ("view", "source", "when", "at_ms", "sharp", "kind")}, "day": v["when"][:10],
+                           "fit": {**fit, "aspects": [v["aspect"], views[site["anchor"]]["aspect"]]}, "core": False, "by_place": True,
+                           "best_of_day": False, "repeats": None, "covers": None})
+        if trials:
+            site["lapse_trials"] = trials
+            site["said_days"] = _days_said(on_days, [*site["views"], *trials])
+
+
 def _index(ws, metas, state) -> dict:
     stamp, rests = _stamp(ws), _rests(ws)
     every = media._state(ws) if state is None else state
@@ -1870,7 +1937,17 @@ def _index(ws, metas, state) -> dict:
                                                                         lambda site: _finish(site, cards, charts[site["map"]], heard)))
     sites += more
     _together(sites, state, likely)
+    _lapse_trials(sites, views, cards, on_days, charts, found, _FOUND[str(ws.root)][6])
     for site in sites:
+        if site["kind"] == "close":
+            instruments = {}
+            for row in site["views"]:
+                row["modality"] = photo_pairs.word(state[row["source"]])
+                instruments.setdefault(row["modality"], []).append(row)
+            if len(instruments) > 1:
+                # The anchor identifies the whole site, but choices belong to a single instrument.
+                at = {row["view"] for row in site["views"] if row["core"]}
+                site["instrument_days"] = {word: _days_said(on_days, rows, at) for word, rows in instruments.items()}
         del site["refused"], site["related"], site["likely"], site["square"]
     held = {row["view"] for site in sites for row in site["views"]}
     lined = {row["view"] for site in sites for row in site["views"] if row["fit"]}
@@ -2003,8 +2080,8 @@ def _by_place(ws, store, sites, raw, views, words, windows, sharp, on_days, near
     return more, len(to_lay) + len(to_part) + unlooked
 
 
-def _days_said(on_days, rows) -> dict:
-    return {day: held[0]["view"] if held[0]["show"] else "out" for day, held in _said_days(on_days, rows).items() if held[0]["show"] is not None}
+def _days_said(on_days, rows, at=None) -> dict:
+    return {day: held[0]["view"] if held[0]["show"] else "out" for day, held in _said_days(on_days, rows, at).items() if held[0]["show"] is not None}
 
 
 def _add_rows(site, rows, views, on_days) -> None:

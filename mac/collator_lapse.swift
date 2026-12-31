@@ -601,7 +601,7 @@ struct StudyJob: Decodable {
         let of: Asked      // the square studied, over this picture
         let day: Int       // days are numbered in order from 0
         let said: Bool     // a person chose it for its day
-        let held: Bool?    // it is to stay shown: the others are measured against such ones alone
+        let held: Bool?    // a reference for the direction, focus, and light of the others
     }
     let pictures: [One]    // in the order they were taken
     let wide: Double       // how much larger the square studied is than the site's own window in its middle
@@ -634,16 +634,23 @@ final class Study {
     static let side = 320, k = 11, patch = 36, reach = 18, nodes = 5, map = 80, held = 160
     let wide: Double, lattice = Lattice(Study.k, Study.side)
     var shots: [Shot], pairs: [(Int, Int)] = [], pulls: [Pull] = [], bends: [[Double]] = [], held = Held(), hidden: [Bool] = []
-    var center = 0, plain: [Bool] = [], unread: [(at: Int, day: Int, why: String)] = [], missed: [Int] = []   // `missed`: every picture that did not open
+    var center = 0, plain: [Bool] = [], excluded: [(at: Int, day: Int, why: String)] = [], missed: [Int] = []   // `missed`: every picture that did not open
     var days: Int { (shots.map(\.day).max() ?? -1) + 1 }
 
     init(_ job: StudyJob) throws {
         wide = job.wide
         let side = Study.side, unit = Float(Double(side) / job.wide / 384), wide = job.wide, days = Set(job.pictures.map(\.day)).sorted()
-        let most = min(8, max(1, Study.held / max(1, days.count)))
+        let groups = Dictionary(grouping: job.pictures.indices) { job.pictures[$0].day }
+        // Reserve room for every date before sharing the remaining places among busier days.
+        var room = max(Study.held, days.count), limits = [Int: Int]()
+        for (i, day) in days.sorted(by: { (groups[$0]!.count, $0) < (groups[$1]!.count, $1) }).enumerated() {
+            let count = min(groups[day]!.count, room / (days.count - i))
+            limits[day] = count
+            room -= count
+        }
         var kept = [Shot]()
-        for day in days {  // all but the best of a day are let go before the next day's are read
-            let of = job.pictures.indices.filter { job.pictures[$0].day == day }
+        for day in days {
+            let of = groups[day]!
             let opened = try several(of.count, at: 4) { n -> Shot? in
                 let one = job.pictures[of[n]]
                 guard let laid = try? laid(one.of, side) else { return nil }
@@ -651,16 +658,54 @@ final class Study {
                 return Shot(at: of[n], day: day, said: one.said || one.held == true, held: one.held == true, asked: one.of, laid: laid, fills: q.fills, sharp: q.sharp, fine: q.fine, light: q.light, bright: q.bright, blown: q.blown)
             }, read = opened.compactMap { $0 }
             missed += of.indices.filter { opened[$0] == nil }.map { of[$0] }
-            if read.isEmpty { unread.append((of[0], day, "unread")) }
-            kept += Study.few(read, most)
+            // Flat views cannot anchor the fit, even when several of them look identical.
+            let detailed = read.filter { $0.fine >= 0.003 }
+            if detailed.isEmpty {
+                if let s = read.first(where: \.said) ?? read.first {
+                    let why = s.fills < 0.6 ? "part" : s.bright < -5 || s.blown > 0.5 ? "dark" : "blurred"
+                    excluded.append((s.at, day, why))
+                } else { excluded.append((of.first { job.pictures[$0].said } ?? of[0], day, "unread")) }
+            }
+            kept += Study.few(detailed, limits[day]!)
+        }
+        guard Set(kept.map(\.day)).count >= 2 else {
+            if let only = kept.first(where: \.said) ?? kept.first { excluded.append((only.at, only.day, "unlike")) }
+            shots = []
+            return
         }
         let looks = try several(kept.count) { look(kept[$0].laid, unit) }
         for n in kept.indices { kept[n].look = looks[n] }
         shots = kept
-        guard !shots.isEmpty else { return }
         pairs = matched()
-        pulls = Study.pulls(try matches(shots.map(\.look), shots.map(\.laid.shown), side, pairs, lattice, size: Study.patch, reach: Study.reach), pairs, side, like: (0.15, 0.35), lead: (0.03, 0.15))
+        var found = try matches(shots.map(\.look), shots.map(\.laid.shown), side, pairs, lattice, size: Study.patch, reach: Study.reach)
+        try wider(&found)
+        pulls = Study.pulls(found, pairs, side, like: (0.15, 0.35), lead: (0.03, 0.15))
         try solve()
+    }
+
+    /// A rough placement can put the same mark outside the first search. Try twice as far on
+    /// a smaller picture. Only a consistent displacement across many patches can replace it.
+    func wider(_ found: inout [[Found]]) throws {
+        let weak = pairs.indices.filter { p in found[p].filter { $0.like > 0.4 && $0.lead > 0.1 }.count < 24 }
+        guard !weak.isEmpty else { return }
+        let side = Study.side / 2
+        func half(_ plane: [Float]) -> [Float] {
+            var out = [Float](repeating: 0, count: side * side)
+            for i in out.indices {
+                let a = 2 * (i / side * Study.side + i % side), b = a + Study.side
+                out[i] = (plane[a] + plane[a + 1] + plane[b] + plane[b + 1]) * 0.25
+            }
+            return out
+        }
+        let wide = try matches(shots.map { $0.look.map(half) }, shots.map { half($0.laid.shown) }, side, weak.map { pairs[$0] }, Lattice(Study.k, side), size: 28, reach: Study.reach)
+        for (p, row) in zip(weak, wide) {
+            let clear = row.filter { $0.like > 0.3 && $0.lead > 0.07 }
+            guard clear.count >= 8 else { continue }
+            let x = Float(median(clear.map { Double($0.x) })), y = Float(median(clear.map { Double($0.y) }))
+            func near(_ f: Found) -> Bool { max(abs(f.x - x), abs(f.y - y)) <= 4 }
+            guard max(abs(x), abs(y)) > 8, clear.filter(near).count >= max(8, clear.count / 2) else { continue }
+            found[p] = row.map { f in near(f) ? Found(x: 2 * f.x, y: 2 * f.y, like: f.like, lead: f.lead) : Found() }
+        }
     }
 
     /// The pictures the others are measured against: those that are to stay, or all where none is.
@@ -669,7 +714,7 @@ final class Study {
     /// How far a picture's light is past that at which it is still shown: above 0, it is too dark, even in its brighter part, or
     /// burnt out over half of it. The place itself may have turned dark or pale over most of the window.
     static func light(_ shots: [Shot]) -> (Shot) -> Double {
-        let least = min(-3.7, median(steer(shots).map(\.bright)) - 1.5)
+        let least = limited(median(steer(shots).map(\.bright)) - 1.5, -5, -3.7)
         return { max(least - $0.bright, 4 * ($0.blown - 0.5)) }
     }
 
@@ -849,8 +894,8 @@ final class Study {
 
     /// The pictures taken from the direction most days have. They are gathered by how alike they are once they lie
     /// together, the two most alike gatherings first, judged by the mean over all pairs between them, so that no single
-    /// chance likeness joins two. A day that would have none among them keeps those that lie with the nearest of them all the
-    /// same: the place may have changed all over. Where pictures are to stay, the direction is that of most of their days.
+    /// chance likeness joins two. Other pictures may still be proved by the nearest dates:
+    /// the place may have changed all over. Where pictures are to stay, the direction is that of most of their days.
     func oneWay() throws -> [Int] {
         let V = shots.count, K = lattice.at.count, high = max(percentile(held.typical, 90), 1e-3)
         let counts = held.typical.map { let v = limited($0 / high, 0, 1); return v * v }, all = counts.reduce(0, +)
@@ -880,9 +925,9 @@ final class Study {
         guard let best = Set(of).max(by: { rank($0) < rank($1) }) else { return [] }
         let mine = shots.indices.filter { of[$0] == best }, held = Set(mine.map { shots[$0].day })
         let lies = try several(V, at: 2) { i -> Bool in
-            guard of[i] != best, held.count > 1, !held.contains(self.shots[i].day) else { return of[i] == best }
+            guard of[i] != best, held.count > 1 else { return of[i] == best }
             func far(_ j: Int) -> (Int, Int) { (abs(self.shots[j].day - self.shots[i].day), j) }
-            let those = [i] + mine.sorted { far($0) < far($1) }.prefix(6), at = those.map { self.taken($0) }
+            let those = [i] + mine.filter { self.shots[$0].day != self.shots[i].day }.sorted { far($0) < far($1) }.prefix(6), at = those.map { self.taken($0) }
             let looks = zip(those, at).map { n, at in self.shots[n].look.map { moved($0, Study.side, at.x, at.y) } }
             return try inPlace(looks, at.map(\.shown), Study.side, places: 9, size: 90, reach: 14, off: 2) > 0.3
         }
@@ -987,7 +1032,7 @@ final class Study {
     }
 
     /// The best picture of each day in the window, and why a day has none that is fit to be shown.
-    func choose(_ box: [Double]) -> (shown: [Int], left: [(at: Int, why: String)]) {
+    func choose(_ box: [Double]) -> (shown: [Int], alternates: [Int], left: [(at: Int, why: String)]) {
         let V = shots.count, K = lattice.at.count
         let inside = (0..<K).filter { lattice.x[$0] > box[0] && lattice.x[$0] < box[0] + box[2] && lattice.y[$0] > box[1] && lattice.y[$0] < box[1] + box[2] }
         let those = Study.steer(shots), sharp = median(those.map(\.sharp)), usualLight = median(those.map(\.light)), blur = Study.blur(shots), light = Study.light(shots), far = apart(box)[center]
@@ -1008,10 +1053,10 @@ final class Study {
             return v.isEmpty ? 0 : mean(v)
         }
         let here = Set(shots.map(\.day)).sorted(), of = here.map { d in shots.indices.filter { shots[$0].day == d } }
-        func fit(_ i: Int) -> Bool { shots[i].said || !wrong[i].contains { $0.1 > 0 } }
+        func fit(_ i: Int) -> Bool { !wrong[i].contains { $0.1 > 0 } }
         /// Of a day's pictures the one a person chose, or the best of those fit to be shown, or else the one that comes nearest.
         func best(_ those: [Int], _ value: (Int) -> Double) -> Int {
-            if let said = those.first(where: { shots[$0].said }) { return said }
+            if let said = those.first(where: { shots[$0].said && fit($0) }) { return said }
             let from = those.contains(where: fit) ? those.filter(fit) : those
             return from.reduce(from[0]) { value($1) > value($0) ? $1 : $0 }
         }
@@ -1022,7 +1067,8 @@ final class Study {
                 pick[n] = best(of[n]) { i in worth[i] + 2 * others.map { alike(i, $0.0) * $0.1 }.reduce(0, +) / all }
             }
         }
-        return (pick.filter(fit), pick.filter { !fit($0) }.map { i in (i, wrong[i].reduce(wrong[i][0]) { $1.1 > $0.1 ? $1 : $0 }.0) })
+        let others = shots.indices.filter { fit($0) && !pick.contains($0) }
+        return (pick.filter(fit), others, pick.filter { !fit($0) }.map { i in (i, wrong[i].reduce(wrong[i][0]) { $1.1 > $0.1 ? $1 : $0 }.0) })
     }
 }
 
@@ -1147,13 +1193,17 @@ func patchLight(_ light: [[Float]], _ shown: [Float], _ side: Int, _ places: Lat
     }
 }
 
+func usableLight(_ patch: (stops: [Double], seen: Double)) -> Bool {
+    patch.seen > 0.9 && patch.stops.min()! > -8.5 && patch.stops.max()! < -0.03
+}
+
 /// Smooth stops for each channel of each picture, at 4 x 4 nodes, from the patches every pair shares, solved together.
 /// Light makes a place darker or lighter, and bluer or yellower: lamps and daylight differ along that one line of color.
 /// What leaves the line, redder or greener, is a change of the place. So it is evened by a level and a slope over the whole
 /// square alone, and a part that turned redder stays so. The rest is evened at every node, a patch counting less the
 /// further it left the line.
-func evenly(_ lit: [[(stops: [Double], seen: Double)]], _ pairs: [(Int, Int)], _ places: Lattice) throws -> [[Double]] {
-    let good = lit.map { $0.map { $0.seen > 0.9 && $0.stops.min()! > -8.5 && $0.stops.max()! < -0.03 } }
+func evenly(_ lit: [[(stops: [Double], seen: Double)]], _ pairs: [(Int, Int)], _ places: Lattice, protectChanges: Bool = false) throws -> [[Double]] {
+    let good = lit.map { $0.map(usableLight) }
     let shared = pairs.map { i, j in places.at.indices.filter { good[i][$0] && good[j][$0] } }
     /// The surfaces, at n x n nodes, that bring together what each picture's patches say, and how far apart that leaves them.
     func together(_ of: [[[Double]]], _ n: Int, _ count: [[Double]]? = nil) throws -> (nodes: [[Double]], apart: [[Double]]) {
@@ -1161,7 +1211,8 @@ func evenly(_ lit: [[(stops: [Double], seen: Double)]], _ pairs: [(Int, Int)], _
         let pulls = pairs.indices.map { p in
             Pull(first: pairs[p].0, second: pairs[p].1, places: shared[p], by: shared[p].map { k in zip(of[pairs[p].0][k], of[pairs[p].1][k]).map(-) }, weight: count?[p] ?? shared[p].map { _ in 1 })
         }
-        guard let nodes = joint(lit.count, pulls, B, stiffness(n), weight: 1e-2, scales: [1, 0.7, 0.5, 0.35, 0.25, 0.2, 0.2, 0.2], parts: parts) else { throw LapseError.unsolved }
+        let stiffnessWeight = protectChanges && n == 4 ? 0.06 : 0.01
+        guard let nodes = joint(lit.count, pulls, B, stiffness(n), weight: stiffnessWeight, scales: [1, 0.7, 0.5, 0.35, 0.25, 0.2, 0.2, 0.2], parts: parts) else { throw LapseError.unsolved }
         let given = nodes.map { applied(B, $0, parts) }
         return (nodes, pulls.map { pull in pull.places.indices.map { n in pull.by[n][0] + given[pull.first][pull.places[n] * parts] - given[pull.second][pull.places[n] * parts] } })
     }
@@ -1169,7 +1220,28 @@ func evenly(_ lit: [[(stops: [Double], seen: Double)]], _ pairs: [(Int, Int)], _
     let (u, v) = (0.566, 0.824), c = (0..<4).map { Double($0) / 3 }
     func color(_ s: [Double]) -> (off: Double, along: Double) { (v * (s[0] - s[1]) + u * (s[2] - s[1]), v * (s[2] - s[1]) - u * (s[0] - s[1])) }
     let off = try together(lit.map { $0.map { [color($0.stops).off] } }, 2), steady = basis(2, c.flatMap { _ in c }, c.flatMap { y in c.map { _ in y } })
-    let rest = try together(lit.map { $0.map { [$0.stops.reduce(0, +) / 3, color($0.stops).along] } }, 4, off.apart.map { $0.map { 1 / pow(1 + $0 * $0 / 0.01, 2) } })
+    let level = lit.map { $0.map { [$0.stops.reduce(0, +) / 3, color($0.stops).along] } }
+    var weight = off.apart.map { $0.map { 1 / pow(1 + $0 * $0 / 0.01, 2) } }
+    if protectChanges {
+        // A local change of brightness can have no tint. Measure it against a broad gradient before
+        // fitting the finer light surface, so it cannot steer that surface toward itself.
+        for (p, (i, j)) in pairs.enumerated() where !shared[p].isEmpty {
+            let gap = shared[p].map { k in level[i][k][0] - level[j][k][0] }
+            let center = median(gap)
+            for k in gap.indices {
+                let d = gap[k] - center
+                weight[p][k] /= pow(1 + d * d, 2)
+            }
+        }
+        let slope = try together(level, 2, weight)
+        for p in weight.indices {
+            for k in weight[p].indices {
+                let d = slope.apart[p][k]
+                weight[p][k] /= pow(1 + d * d / 0.0225, 2)
+            }
+        }
+    }
+    let rest = try together(level, 4, weight)
     return lit.indices.map { i in
         let left = applied(steady, off.nodes[i], 1)
         return left.indices.flatMap { q -> [Double] in
@@ -1209,48 +1281,62 @@ func inPlace(_ looks: [[[Float]]], _ shown: [[Float]], _ side: Int, places: Int,
     return parts.isEmpty ? 0 : Double(parts.filter { hypotf($0.x, $0.y) <= off && $0.lead >= lead }.count) / Double(parts.count)
 }
 
-/// The chosen pictures drawn as bent so far, their patches matched again finer, and solved together again, the average bend
-/// held at zero so that the window stays where it is. Gives the bends, how alike each is to the others in the end, and those
-/// that do not lie with them, the least alike first: all of them where no two lie together.
-func refined(_ of: [Asked], _ start: [[Double]]) throws -> (bends: [[Double]], alike: [Double], astray: [Int]) {
-    let side = 384, plan = [(size: 56, reach: 16, k: 11), (size: 44, reach: 10, k: 13)], rounds = plan.count, n = Study.nodes, N = n * n, V = of.count, c = (0..<n).map { Double($0) / Double(n - 1) }, nx = c.flatMap { _ in c }, ny = c.flatMap { v in c.map { _ in v } }
-    let every = (1..<V).flatMap { apart in (0..<(V - apart)).map { ($0, $0 + apart) } }   // the nearest first: of most places they meet
-    /// How the pictures lie together as bent so.
-    func judged(_ h: [[Double]], _ laidOut: [Laid], _ looks: [[[Float]]]) throws -> (bends: [[Double]], alike: [Double], astray: [Int]) {
-        let (size, _, k) = plan[rounds - 1], places = Lattice(k, side), half = size / 2
-        let each = try several(places.at.count) { p -> [Double] in
-            let (cx, cy) = places.at[p], xs = max(0, cx - half)..<min(side, cx + half), ys = max(0, cy - half)..<min(side, cy + half)
-            let F = (0..<V).map { v in (0..<3).flatMap { c in ys.flatMap { y in xs.map { looks[v][c][y * side + $0] } } } }
-            let see = (0..<V).map { v in ys.reduce(Float(0)) { s, y in s + xs.reduce(Float(0)) { $0 + laidOut[v].shown[y * side + $1] } } > 0.9 * Float(xs.count * ys.count) }
-            let e = F.map { vDSP.sumOfSquares($0) }
-            return (0..<V).map { i in see[i] ? top((0..<V).filter { $0 != i && see[$0] }.map { Double(vDSP.dot(F[i], F[$0]) / (e[i] * e[$0] + 1e-3).squareRoot()) }) : .nan }
-        }
-        let alike = (0..<V).map { v -> Double in let m = mean(known(each.map { $0[v] })); return m.isNaN ? 0 : m }
-        // Of two pictures of one place, changed all over or not, enough large parts of one are found in the other where they
-        // lie, and plainly there rather than anywhere else.
-        func meet(_ i: Int, _ j: Int) throws -> Bool {
-            try [[i, j], [j, i]].contains { those in
-                try inPlace(those.map { looks[$0] }, those.map { laidOut[$0].shown }, side, places: 9, size: 90, reach: 16, off: 1.5, lead: 0.02) >= 0.13
+/// Keep a single connected set. A stack of near copies from one day must not outweigh more dates.
+func connected(_ days: [Int], _ pairs: [(Int, Int)], _ references: Set<Int>) -> Set<Int> {
+    var group = Array(days.indices)
+    for (i, j) in pairs where group[i] != group[j] {
+        let to = min(group[i], group[j]), from = max(group[i], group[j])
+        for k in group.indices where group[k] == from { group[k] = to }
+    }
+    func rank(_ members: [Int]) -> (Int, Int, Int, Int) {
+        let held = Set(members.filter { references.contains($0) }.map { days[$0] })
+        return (held.count, Set(members.map { days[$0] }).count, members.count, -members[0])
+    }
+    let sets = Dictionary(grouping: days.indices) { group[$0] }
+    let confirmed = sets.values.filter { Set($0.map { days[$0] }).count >= 2 }
+    guard let best = confirmed.max(by: { rank($0) < rank($1) }) else { return [] }
+    return Set(best)
+}
+
+/// Refit progressively smaller patches in the chosen window, keeping the mean bend at zero.
+/// Then verify where larger patches actually land, independently of the fit's own score.
+func refined(_ of: [Asked], _ start: [[Double]], _ days: [Int]) throws -> (bends: [[Double]], alike: [Double], links: [(Int, Int)]) {
+    let side = 384, plan = [(size: 56, reach: 16, k: 11), (size: 44, reach: 10, k: 13), (size: 38, reach: 7, k: 15)]
+    let n = Study.nodes, N = n * n, V = of.count, c = (0..<n).map { Double($0) / Double(n - 1) }, nx = c.flatMap { _ in c }, ny = c.flatMap { v in c.map { _ in v } }
+    let every = (1..<V).flatMap { apart in (0..<(V - apart)).map { ($0, $0 + apart) } }
+    func judged(_ h: [[Double]], _ laidOut: [Laid], _ looks: [[[Float]]], _ pairs: [(Int, Int)]) throws -> (bends: [[Double]], alike: [Double], links: [(Int, Int)]) {
+        let checks = pairs.filter { days[$0.0] != days[$0.1] }
+        let places = Lattice(9, side)
+        let found = try matches(looks, laidOut.map(\.shown), side, checks, places, size: 90, reach: 16)
+        var alike = [Double](repeating: 0, count: V), links = [(Int, Int)]()
+        for ((i, j), row) in zip(checks, found) {
+            let seen = row.filter { $0.like > -1 }.count
+            let hits = row.indices.filter { k in
+                let f = row[k]
+                return f.like > 0.12 && f.lead >= 0.02 && hypotf(f.x, f.y) <= 1.5
             }
+            let score = Double(hits.count) / Double(max(1, seen))
+            guard hits.count >= 8, score >= 0.20 else { continue }
+            // Patches clustered at a single detail tell little about the rest of the window.
+            let x = hits.map { places.x[$0] }, y = hits.map { places.y[$0] }
+            guard x.max()! - x.min()! > 0.3, y.max()! - y.min()! > 0.3 else { continue }
+            links.append((i, j))
+            alike[i] = max(alike[i], score)
+            alike[j] = max(alike[j], score)
         }
-        guard try every.contains(where: meet) else { return (h, alike, Array(0..<V)) }
-        let little = (0..<V).filter { alike[$0] < 0.4 * median(alike) }.sorted { (alike[$0], $0) < (alike[$1], $1) }
-        return (h, alike, try little.filter { v in
-            let those = [v] + (0..<V).filter { $0 != v }.sorted { (abs($0 - v), $0) < (abs($1 - v), $1) }.prefix(6)
-            return try inPlace(those.map { looks[$0] }, those.map { laidOut[$0].shown }, side, places: 11, size: 56, reach: 16, off: 1.5) < 0.07
-        })
+        return (h, alike, links)
     }
     func pictured(_ h: [[Double]]) throws -> (laidOut: [Laid], looks: [[[Float]]]) {
         let laidOut = try several(V, at: 6) { try laid(boxed(of[$0], [0, 0, 1], h[$0]), side) }
         return (laidOut, try several(V) { look(laidOut[$0], 1) })
     }
-    func matched(_ pairs: [(Int, Int)]) throws -> (bends: [[Double]], alike: [Double], astray: [Int]) {
+    func matched(_ pairs: [(Int, Int)]) throws -> (bends: [[Double]], alike: [Double], links: [(Int, Int)]) {
         var h = start
         for (size, reach, k) in plan {
             let places = Lattice(k, side), (laidOut, looks) = try pictured(h)
             let pulls = Study.pulls(try matches(looks, laidOut.map(\.shown), side, pairs, places, size: size, reach: reach), pairs, side, like: (0.12, 0.35), lead: (0.03, 0.12))
             // Nothing to pull by leaves the bends as they are. Whether two lie together is asked all the same.
-            guard !pulls.isEmpty else { return try judged(h, laidOut, looks) }
+            guard !pulls.isEmpty else { return try judged(h, laidOut, looks, pairs) }
             guard let more = joint(V, pulls, basis(n, places.x, places.y), stiffness(n), weight: 2e-3, scales: [0.03, 0.02, 0.012, 0.008, 0.006, 0.005, 0.005], parts: 2, from: h) else { throw LapseError.unsolved }
             // What is added goes on top of what was there: taken from where the new bend says, and there from where the old one did.
             let new = (0..<V).map { v -> [Double] in
@@ -1262,13 +1348,17 @@ func refined(_ of: [Asked], _ start: [[Double]]) throws -> (bends: [[Double]], a
             h = new.map { zip(applied(back, $0), usual).map(-) }
         }
         let (laidOut, looks) = try pictured(h)
-        return try judged(h, laidOut, looks)
+        return try judged(h, laidOut, looks, pairs)
     }
     // Of many pictures, those far apart are not all matched with each other. Where none is then found to lie with another,
     // two that were not matched may still do so, as with days between them that a person chose: every pair is matched.
-    let near = every.filter { $1 - $0 <= 6 || ($0 + $1) % 3 == 0 }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+    let near = every.filter { i, j in
+        // Every view in a long burst needs a chance to meet a picture from another date.
+        let nextDay = days[i] != days[j] && (days[i + 1] == days[j] || days[j - 1] == days[i])
+        return nextDay || j - i <= 6 || (i + j) % 3 == 0
+    }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
     let found = try matched(near)
-    return found.astray.count == V && near.count < every.count ? try matched(every) : found
+    return found.links.isEmpty && near.count < every.count ? try matched(every) : found
 }
 
 /// The time-lapse of a site: the window, the picture of each day, and how each is bent and lit.
@@ -1277,10 +1367,10 @@ func study(_ data: Data) throws -> [String: Any] {
     guard job.wide >= 1, job.wide <= 3, !job.pictures.isEmpty, job.pictures.count <= 5000, job.pictures.allSatisfy({ $0.day >= 0 && $0.day < 5000 }),
           job.box.map({ $0.count == 3 && $0.allSatisfy(\.isFinite) && $0[2] > 0.05 && $0[2] <= 1 }) ?? true else { throw LapseError.arguments }
     let s = try Study(job), own = (1 - 1 / job.wide) / 2
-    var left = s.unread, box = job.box ?? [own, own, 1 / job.wide], shown = [Int]()
+    var left = s.excluded, box = job.box ?? [own, own, 1 / job.wide], shown = [Int](), preferred = [Int]()
     if !s.shots.isEmpty {
         try s.weigh()
-        // Pictures of one day alone do not say which direction is the usual one, and what a person chose stays.
+        // One day alone cannot establish the usual direction. Every candidate is checked again after fitting.
         let before = s.shots, gathered = try s.oneWay(), several = Set(gathered.map { before[$0].day }).count > 1
         let way = before.indices.filter { !several || gathered.contains($0) || before[$0].said }, held = Set(way.map { before[$0].day })
         let blur = Study.blur(before), light = Study.light(before)
@@ -1295,48 +1385,85 @@ func study(_ data: Data) throws -> [String: Any] {
         s.cover()
         if job.box == nil, let found = s.window() { box = found }
         let chosen = s.choose(box)
-        shown = chosen.shown
+        preferred = chosen.shown
+        shown = (preferred + chosen.alternates).sorted()
         left += chosen.left.map { (s.shots[$0.at].at, s.shots[$0.at].day, $0.why) }
-        if !shown.isEmpty, job.box == nil { box = trimmed(shown.map { (s.shots[$0].asked, s.bend($0)) }, box) }
+        if !shown.isEmpty, job.box == nil { box = trimmed(preferred.map { (s.shots[$0].asked, s.bend($0)) }, box) }
     }
-    let unbent = [Double](repeating: 0, count: Study.nodes * Study.nodes * 2)
-    var bends = [[Double]](repeating: unbent, count: shown.count), alike = [Double]()
-    while shown.count > 1 {
+    var bends = [[Double]](), stops = [[Double]](), alike = [Double]()
+    func restrict(_ keep: Set<Int>, _ why: String) {
+        let kept = shown.indices.filter { keep.contains($0) }.map { shown[$0] }
+        let days = Set(kept.map { s.shots[$0].day })
+        for i in preferred where shown.contains(i) && !days.contains(s.shots[i].day) {
+            left.append((s.shots[i].at, s.shots[i].day, why))
+        }
+        preferred = preferred.filter { kept.contains($0) }
+        var picked = Set(preferred.map { s.shots[$0].day })
+        for i in kept where picked.insert(s.shots[i].day).inserted { preferred.append(i) }
+        shown = kept
+    }
+    while !shown.isEmpty {
+        let days = shown.map { s.shots[$0].day }
+        guard Set(days).count > 1 else { restrict([], "unlike"); break }
         let start = shown.map { within(s.bends[$0], box) }, usual = start[0].indices.map { q in start.map { $0[q] }.reduce(0, +) / Double(start.count) }
-        let astray: [Int]
-        (bends, alike, astray) = try refined(shown.map { boxed(s.shots[$0].asked, box, nil) }, start.map { zip($0, usual).map(-) })
-        // What does not lie with the rest is left out and said so, and the rest are solved without it. Where no two lie
-        // together nothing says which of them shows the place: those that are to stay do, or else the best one, beside those a person chose.
-        let loose = astray.filter { !s.shots[shown[$0]].said }, stay = shown.contains { s.shots[$0].held }, best = stay ? nil : loose.max { s.shots[shown[$0]].worth < s.shots[shown[$1]].worth }
-        let out = astray.count < shown.count ? Array(loose.prefix(min(shown.count - 2, max(1, shown.count / 4)))) : loose.filter { $0 != best }
-        guard !out.isEmpty else { break }
-        left += out.map { (s.shots[shown[$0]].at, s.shots[shown[$0]].day, "unlike") }
-        shown = shown.indices.filter { !out.contains($0) }.map { shown[$0] }
-        if shown.count < 2 { (bends, alike) = (shown.map { _ in unbent }, []) }
-    }
-    var stops = [[Double]](repeating: [Double](repeating: 0, count: 48), count: shown.count)
-    if shown.count > 1 {
         let asked = shown.map { boxed(s.shots[$0].asked, box, nil) }
+        let fit = try refined(asked, start.map { zip($0, usual).map(-) }, days)
+        let together = Set(fit.links.flatMap { [$0, $1] })
+        if together.count < shown.count { restrict(together, "unlike"); continue }
+        (bends, alike) = (fit.bends, fit.alike)
+        var at = box
         if job.box == nil {
-            let again = trimmed(zip(asked, bends).map { ($0, grid($1)) }, [0, 0, 1])   // the finer bends may reach past an edge
-            if again[2] < 1 { bends = bends.map { within($0, again) }; box = [box[0] + again[0] * box[2], box[1] + again[1] * box[2], box[2] * again[2]] }
+            let again = trimmed(zip(asked, bends).map { ($0, grid($1)) }, [0, 0, 1])
+            if again[2] < 1 {
+                bends = bends.map { within($0, again) }
+                at = [box[0] + again[0] * box[2], box[1] + again[1] * box[2], box[2] * again[2]]
+            }
         }
-        let side = 384, wells = Lattice(16, side), those = shown.map { s.shots[$0].asked }, how = bends, at = box
+        let side = 384, wells = Lattice(16, side), those = shown.map { s.shots[$0].asked }, how = bends, finalBox = at
         let lit = try several(shown.count, at: 6) { n -> [(stops: [Double], seen: Double)] in
-            let p = try laid(boxed(those[n], at, how[n]), side)
-            return patchLight([p.r, p.g, p.b].map { $0.map { toLinear[Int($0 * 4096)] } }, p.shown, side, wells, 30)
+            let p = try laid(boxed(those[n], finalBox, how[n]), side)
+            guard vDSP.sum(p.shown) >= 0.955 * Float(side * side) else { return [] }
+            return patchLight([p.r, p.g, p.b].map { $0.map { toLinear[Int($0 * 4096)] } }, p.shown, side, wells, 12)
         }
-        let pairs = shown.indices.flatMap { i in ((i + 1)..<max(shown.count, i + 1)).map { (i, $0) } }
-        stops = try evenly(lit, pairs, wells)
+        let complete = Set(lit.indices.filter { !lit[$0].isEmpty })
+        if complete.count < shown.count { restrict(complete, "part"); continue }
+        stops = try evenly(lit, fit.links, wells, protectChanges: true)
+        // A smooth solution exists even with no useful observations. Require the corrected light
+        // to agree over a substantial, distributed part of the same pairs that proved the geometry.
+        let B = basis(4, wells.x, wells.y), gains = stops.map { applied(B, $0, 3) }
+        let good = lit.map { $0.map(usableLight) }
+        let safe = stops.map { $0.allSatisfy { $0.isFinite && abs($0) <= 8 } }
+        let pairs = fit.links.filter { i, j in
+            guard safe[i], safe[j] else { return false }
+            var count = 0, quadrants = Set<Int>()
+            for k in wells.at.indices where good[i][k] && good[j][k] {
+                let agrees = (0..<3).allSatisfy { c in
+                    let a = lit[i][k].stops[c] + gains[i][k * 3 + c]
+                    let b = lit[j][k].stops[c] + gains[j][k * 3 + c]
+                    return abs(a - b) < 0.35
+                }
+                if agrees {
+                    count += 1
+                    quadrants.insert((wells.x[k] < 0.5 ? 0 : 1) + (wells.y[k] < 0.5 ? 0 : 2))
+                }
+            }
+            return count >= wells.at.count / 4 && quadrants.count >= 3
+        }
+        let even = connected(days, pairs, Set(shown.indices.filter { s.shots[shown[$0]].held }))
+        if even.count < shown.count { restrict(even, pairs.count == fit.links.count ? "unlike" : "dark"); continue }
+        box = at
+        break
     }
     func said(_ v: [Double], _ places: Double) -> [Double] { v.map { ($0 * places).rounded() / places } }
+    func picture(_ n: Int) -> [String: Any] {
+        let N = Study.nodes * Study.nodes, b = said(bends[n], 1e6), l = said(stops[n], 1e4)
+        return ["at": s.shots[shown[n]].at, "alike": alike[n],
+                "bend": ["n": Study.nodes, "x": (0..<N).map { b[$0 * 2] }, "y": (0..<N).map { b[$0 * 2 + 1] }] as [String: Any],
+                "light": ["n": 4, "r": (0..<16).map { l[$0 * 3] }, "g": (0..<16).map { l[$0 * 3 + 1] }, "b": (0..<16).map { l[$0 * 3 + 2] }] as [String: Any]]
+    }
     return ["box": box,
-            "pictures": shown.indices.map { n -> [String: Any] in
-                let N = Study.nodes * Study.nodes, b = said(bends[n], 1e6), l = said(stops[n], 1e4)
-                return ["at": s.shots[shown[n]].at, "alike": n < alike.count ? alike[n] : 1,
-                        "bend": ["n": Study.nodes, "x": (0..<N).map { b[$0 * 2] }, "y": (0..<N).map { b[$0 * 2 + 1] }] as [String: Any],
-                        "light": ["n": 4, "r": (0..<16).map { l[$0 * 3] }, "g": (0..<16).map { l[$0 * 3 + 1] }, "b": (0..<16).map { l[$0 * 3 + 2] }] as [String: Any]]
-            },
+            "pictures": shown.indices.filter { preferred.contains(shown[$0]) }.map(picture),
+            "alternates": shown.indices.filter { !preferred.contains(shown[$0]) }.map(picture),
             "left_out": left.sorted { $0.day < $1.day }.map { ["at": $0.at, "why": $0.why] as [String: Any] },
             "missed": s.missed]
 }

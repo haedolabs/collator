@@ -49,14 +49,16 @@ class Lapse:
             return None
         if site["id"] in self.waits:
             return {"ready": False, "days": len(by)}
-        shown, left = [], []
+        shown, left, alternates = [], [], []
         for day, views in sorted(by.items()):
             word = self.said.get((site["anchor"], day), "none")
             view = next((v for v in views if v["view"] == word), views[0])
             row = {**{key: view[key] for key in ("view", "source", "at_ms", "kind", "when", "day")}, "of": len(views), "frame": False, "said": word != "none"}
+            if word:
+                alternates.extend({**row, **v, "said": False} for v in views if v is not view)
             shown.append(row) if word else left.append({**row, "why": self.why.get((site["anchor"], day), "said")})
         return {"ready": True, "behind": site["id"] in self.behind, "mark": self.mark(site), "window": site["window"]["close"], "days": len(by),
-                "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "left_out": left}
+                "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "alternates": alternates, "left_out": left}
 
     def mark(self, site):
         return hashlib.sha256(json.dumps([site["id"], sorted((day, view) for (anchor, day), view in self.said.items() if anchor == site["anchor"])], default=str).encode()).hexdigest()[:12]
@@ -88,7 +90,7 @@ class Lapse:
                 self.behind.discard(one)
         return {"made": len(todo) - len(errors), "of": len(todo), "errors": errors}
 
-    def answer(self, ws, site, day, view=None, take_back=False, why=None, by=None):
+    def answer(self, ws, site, day, view=None, take_back=False, why=None, by=None, modality=None):
         if not photo_lapse.DAY.fullmatch(day):
             raise CollatorError("Name a day as 2026-05-03.")
         self.calls.append(("answer", site["anchor"], day, view, take_back, why))
@@ -207,9 +209,9 @@ class LapseTests(unittest.TestCase):
         self.lapse.waits.add(SECOND)
         code, out = run()
         self.assertEqual((code, out), (0, f"  {FIRST}  Site 1  S01: 2 pictures on 2 of 2 dates, 2026-01-02 to 2026-02-03\n"
-                                          f"  {SECOND}  Site 2  S01: 2 pictures on 2 of 2 dates, 2026-03-04 to 2026-03-05, alignment pending\n"
+                                          f"  {SECOND}  Site 2  S01: 0 pictures on 0 of 2 dates, alignment pending\n"
                                           "Still to be made: 1. Make them with: collator media timelapse --prepare\n"))
-        self.assertEqual([(row["site"], row["ready"], row["behind"]) for row in json.loads(run("--json")[1])["time_lapses"]], [(FIRST, True, False), (SECOND, True, True)])
+        self.assertEqual([(row["site"], row["ready"], row["behind"]) for row in json.loads(run("--json")[1])["time_lapses"]], [(FIRST, True, False), (SECOND, False, True)])
         self.assertEqual(json.loads(run("--json", "--subject", "nobody")[1])["time_lapses"], [])
         self.assertIn("No site has dated pictures of several days", run("--subject", "nobody")[1])
         got = json.loads(run("--prepare", "--json")[1])

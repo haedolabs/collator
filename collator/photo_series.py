@@ -37,7 +37,7 @@ def _instruments(site):
         yield site
         return
     for word in site.get("modalities") or ("microscope",):
-        yield {**site, "modality": word, "views": [v for v in site["views"] if v.get("modality", "microscope") == word]}
+        yield {**photo_lapse.for_instrument(site, word), "modality": word, "views": [v for v in site["views"] if v.get("modality", "microscope") == word]}
 
 
 def groups(sites, pool, confirmed=False):
@@ -116,65 +116,57 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
     members = sorted(group, key=rank)
     lead = members[0]
     choices, left, held, waiting = defaultdict(list), {}, {}, []
-    excluded = set()
-    assigned = {v["view"] for v in extra}
+    candidates = {row["view"]: row for row in extra}
+    offered, pending, omissions = set(candidates), set(), {}
     for site in members:
         sid = site["id"]
         lapse = lapses.get(sid)
+        # A clip may supply a better frame from the same source. Use one source list for pending, omitted and shown dates.
+        visible = [*site["views"], *(v for v in site.get("lapse_trials", ()) if v["view"] in offered)]
+        allowed = {v["source"] for v in visible}
         if lapse and (not lapse["ready"] or lapse.get("behind")):
             waiting.append(sid)
-        mixed = len(site.get("modalities", {})) > 1
-        allowed = {v["view"] for v in site["views"]}
-        if lapse and lapse["ready"]:
-            for row in lapse["pictures"]:
-                if mixed and row["view"] not in allowed:
+            pending.update(v["day"] for v in visible)
+        instrument_days = {v["day"] for v in visible} if site.get("modality") else None
+        for day, word in site.get("said_days", {}).items():
+            if word == photo_lapse.OUT and (instrument_days is None or day in instrument_days):
+                omissions.setdefault(day, sid)
+        for view in visible:
+            if view["day"] and not view.get("repeats"):
+                candidates.setdefault(view["view"], view)
+        if not lapse or not lapse["ready"]:
+            continue
+        for row in lapse["left_out"]:
+            if row["source"] not in allowed:
+                continue
+            one = {**row, "site": sid}
+            if row["said"]:
+                held.setdefault(row["day"], one)
+            left.setdefault(row["day"], one)
+        for key in ("pictures", "alternates"):
+            for row in lapse.get(key, ()):
+                if row["source"] not in allowed:
                     continue
-                choices[row["day"]].append({**row, "site": sid, "mark": lapse["mark"], "from": "lapse"})
-            for row in lapse["left_out"]:
-                if mixed and row["view"] not in allowed:
-                    continue
-                one = {**row, "site": sid}
-                # Never substitute another view for a person's choice that is pending or unreadable.
-                if row["said"]:
-                    held.setdefault(row["day"], one)
-                if row["why"] in ("lost", "unread"):
-                    excluded.add(row["view"])
-                left.setdefault(row["day"], one)
-        for view in site["views"]:
-            if not view["day"] or view.get("repeats"):
-                continue
-            day = view["day"]
-            word = site.get("said_days", {}).get(day)
-            if word == photo_lapse.OUT:
-                held.setdefault(day, {**{k: view[k] for k in FIELDS}, "site": sid, "why": "said", "said": True, "of": 1})
-                continue
-            # A clip supplies a representative still, not every frame from the scan.
-            if view["kind"] == "still" and view["view"] not in assigned and not view.get("best_of_day") and word != view["view"]:
-                continue
-            if not view["fit"] and view["view"] != site["anchor"]:
-                if view["view"] not in assigned:
-                    choices[day].append({**{k: view[k] for k in FIELDS}, "site": None, "from": "whole", "said": False,
-                                         "sharp": view.get("sharp") or 0, "frame": False})
-                continue
-            choices[day].append({**{k: view[k] for k in FIELDS}, "site": sid, "from": "site",
-                                 "fit": view["fit"], "window": site["window"]["close"], "best": bool(view.get("best_of_day")),
-                                 "sharp": view.get("sharp") or 0, "said": word == view["view"], "frame": False})
-    for row in extra:
-        choices[row["day"]].append({**row, "from": "whole", "site": None, "said": False, "frame": False})
+                choices[row["day"]].append({**row, "site": sid, "mark": lapse["mark"], "from": "lapse", "preferred": key == "pictures"})
+
+    # Placement can account for a missing date, but cannot establish a crop or light correction.
+    for row in candidates.values():
+        day = row["day"]
+        if day in omissions:
+            held.setdefault(day, {**{k: row[k] for k in FIELDS}, "site": omissions[day], "why": "said", "said": True, "of": 1})
+        elif day and day not in choices and day not in left:
+            left[day] = {**{k: row[k] for k in FIELDS}, "site": None, "why": "new" if day in pending else "unaligned", "said": False, "of": 1}
 
     def quality(row):
-        return (not row["said"], {"lapse": 0, "site": 1, "whole": 2}[row["from"]])
+        return not row["said"], not row["preferred"]
 
     left.update(held)
     options, photos = [], []
     for day, rows in sorted(choices.items()):
         if day in held:
             continue
-        rows = [r for r in rows if r["from"] == "lapse" or r["view"] not in excluded]
-        if not rows:
-            continue
-        rows.sort(key=lambda r: (quality(r), not r.get("best"), -r.get("sharp", 0)))
-        # A refined frame, a site still and a whole view can represent the same clip.
+        rows.sort(key=quality)
+        # Several windows can select a still from the same clip.
         distinct = {}
         for r in rows:
             distinct.setdefault(r["source"], r)
@@ -185,14 +177,17 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
         left.pop(day, None)
     if len(options) + len(left) < 2:
         return None
-    shown = photos if all_photos else _choose(options)
+    shown = photos if all_photos and len(options) >= photo_lapse.LEAST else _choose(options)
+    for row in shown:
+        del row["preferred"]
     for before, after in zip(shown, shown[1:]):
-        if not before["site"] or _window(before) != _window(after):
+        if _window(before) != _window(after):
             after["change"] = True
     ids = [s["id"] for s in members]
     missed = [left[d] for d in sorted(left)]
     mark = photo_lapse._digest([ids, shown, missed, all_photos])[:12]
-    return {"lead": lead["id"], "modality": lead.get("modality"), "members": ids, "separate": separate, "ready": True, "behind": bool(waiting), "waiting": waiting,
+    considered = len({r["source"] for r in candidates.values() if r["day"]} | {r["source"] for r in photos})
+    return {"considered": considered, "lead": lead["id"], "modality": lead.get("modality"), "members": ids, "separate": separate, "ready": not waiting or len(options) >= photo_lapse.LEAST, "behind": bool(waiting), "waiting": waiting,
             "mark": mark, "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "days": len(options) + len(left), "shown": len(options),
             "pictures": shown, "left_out": missed, "total": len(photos), "all_photos": all_photos}
 
@@ -204,8 +199,10 @@ def summaries(sites, pool, lapses, confirmed=False):
     for members, photos, separate in groups(sites, pool, confirmed):
         made = plan(members, photos, lapses, separate)
         if made:
-            brief = {k: made[k] for k in ("lead", "modality", "separate", "mark", "ready", "behind", "days", "shown", "total", "first", "last")}
+            brief = {k: made[k] for k in ("lead", "modality", "separate", "mark", "ready", "behind", "days", "shown", "total", "considered", "first", "last")}
             brief["pictures"] = len(made["pictures"])
+            if brief["pictures"] >= photo_lapse.LEAST:
+                brief["preview"] = {key: made["pictures"][0][key] for key in ("site", "view", "mark", "from")}
             for sid in made["members"]:
                 out[sid].append(brief)
     return out

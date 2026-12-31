@@ -237,14 +237,15 @@ class StudyTests(unittest.TestCase):
         pictures = [(square, day, False) for day, square in enumerate([*good, spoiled["blurred"]])] + [(short, 9, False), (spoiled["dark"], 9, False)]
         self.assertEqual(drawing.study(pictures, 1.3, [0.12, 0.12, 0.76])["left_out"], [{"at": 10, "why": "part"}])
 
-    def test_a_picture_a_person_chose_is_shown_whatever_is_wrong_with_it(self):
+    def test_a_picture_a_person_chose_must_also_pass_the_checks(self):
         draw = random.Random(4)
         world, dark = self.panel.save(self.file(".png"), rust=14), self.panel.save(self.file(".png"), rust=14, stops=-3)
         pictures = [(self.shot(world, draw)[1], day, False) for day in range(5)]
         pictures.insert(3, (self.shot(dark, draw)[1], 2, True))
         pictures.append((self.shot(world, draw, middle=complex(MIDDLE + 150, MIDDLE))[1], 5, True))
         found = drawing.study(pictures, 1.3)
-        self.assertEqual(([one["at"] for one in found["pictures"]], found["left_out"]), ([0, 1, 3, 4, 5, 6], []))
+        self.assertEqual(([one["at"] for one in found["pictures"]], found["left_out"]), ([0, 1, 2, 4, 5], [{"at": 6, "why": "part"}]))
+        self.assertEqual(found["alternates"], [])
 
     def test_a_day_most_of_it_turned_dark_or_pale_is_shown(self):
         """The light of a picture is judged by the whole of it, so what the place itself turned is not taken for the dark, nor
@@ -285,9 +286,8 @@ class StudyTests(unittest.TestCase):
         found = drawing.study(pictures, 1.3)
         self.assertEqual(([one["at"] for one in found["pictures"]], [one["at"] for one in found["left_out"]]), ([0, 1, 2, 4, 5], [3]))
 
-    def test_where_no_two_days_lie_together_the_best_picture_stays(self):
-        """Pictures of other places, or laid wrong by their marks, would play as a change of the place. Nothing tells which of
-        them shows it, so the days a person says are shown stay beside the best of the others."""
+    def test_where_no_two_days_lie_together_nothing_plays(self):
+        """A choice expresses preference, never evidence that two photographs line up."""
         draw, worlds = random.Random(11), [panel.save(self.file(".png")) for panel in (self.panel, Painted(41), Painted(42))]
         here, elsewhere = (self.shot(world, draw)[1] for world in worlds[:2])
         partly = self.shot(worlds[2], draw, middle=complex(MIDDLE + 125, MIDDLE), step=460)[1]
@@ -302,28 +302,24 @@ class StudyTests(unittest.TestCase):
 
         for name, other in {"another place": elsewhere, "laid beside it": beside}.items():
             with self.subTest(name):
-                alone, found = shown(here, other)
-                self.assertEqual((len(alone), [row["why"] for row in found["left_out"]]), (1, ["unlike"]))
-                self.assertEqual({v for axis in "xy" for v in found["pictures"][0]["bend"][axis]}, {0}, "nothing bends a picture that is shown alone")
-                for said in ((0,), (1,), (0, 1)):
-                    self.assertEqual(shown(here, other, said=said)[0], [0, 1])
-        self.assertEqual((shown(here, partly)[0], shown(partly, here)[0]), ([0], [1]), "the one that shows more of the window")
-        self.assertEqual(len(shown(here, elsewhere, partly)[0]), 1)
-        self.assertEqual(shown(here, elsewhere, partly, said=(1, 2))[0], [0, 1, 2])
+                for said in ((), (0,), (1,), (0, 1)):
+                    alone, found = shown(here, other, said=said)
+                    self.assertEqual((alone, [row["why"] for row in found["left_out"]]), ([], ["unlike", "unlike"]))
+        self.assertEqual((shown(here, partly)[0], shown(partly, here)[0]), ([], []))
+        self.assertEqual(shown(here, elsewhere, partly)[0], [])
+        self.assertEqual(shown(here, elsewhere, partly, said=(1, 2))[0], [])
         again = self.shot(worlds[0], draw)[1]
         self.assertEqual(shown(here, elsewhere, again)[0], [0, 2], "two that lie together outvote a third")
         between = [asked(Shot(MIDDLE, MIDDLE, 400, 0, 900), self.shot(world, draw, middle=complex(x, y), step=400)[1]["path"]) for world in worlds[1:] for x in (210, 690) for y in (210, 690)]
-        self.assertEqual(shown(here, *between, again, said=range(1, 9))[0], list(range(10)), "however far apart the two are")
         # Pictures far apart are not all matched with each other at first, and those that show nothing give nothing to match by.
         blank = self.panel.save(self.file(".png"), bare=2 * MIDDLE)
         nothing = [self.shot(blank, draw)[1] for _ in range(9)]
         for name, days, most in (("of other places", between, 8), ("that show nothing", nothing, 9)):
             for many in range(6, most + 1):
                 with self.subTest(name, between=many):
-                    found = shown(here, *days[:many], again, said=range(1, many + 1))[1]
-                    self.assertNotIn("unlike", [row["why"] for row in found["left_out"]], "the two lie together, whatever was chosen between them")
-        self.assertEqual(shown(here, *nothing[:6], again, said=range(1, 7))[0], list(range(8)))
-        self.assertEqual(len(shown(*between)[0]), 1, "of many days no two of which lie together, one")
+                    kept, _ = shown(here, *days[:many], again, said=range(1, many + 1))
+                    self.assertEqual(kept, [0, many + 1], "the two lie together, whatever was chosen between them")
+        self.assertEqual(shown(*between)[0], [])
 
     def test_of_two_days_both_are_shown_whatever_changed(self):
         for n, change in enumerate(({}, {"rust": 46}, {"rust": 150, "left": (.1, .1, .1)}, {"bare": 105}, {"pits": 700}, {"pits": 1100})):
@@ -640,7 +636,8 @@ class FramesTests(unittest.TestCase):
                "frames": [[0, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.44, 1.0], [300, 1.0, 0, 0, 0, 0.9, "still", 0.96, 1.0]]}
         with mock.patch.object(photo_frames, "best", self.rank), mock.patch.object(photo_frames, "of", return_value={"days": [{"day": still["day"], "passes": [one]}]}):
             self.assertEqual(self.made(), ([self.views[0]["view"], better], []))
-            self.assertEqual(self.made(words={still["day"]: own}), ([self.views[0]["view"], own], []))
+            self.assertEqual(self.made(words={still["day"]: own}), ([], [(self.views[0]["view"], "unlike"), (own, "small")]),
+                             "choosing the undersized still cannot bypass the checks")
 
     def test_a_frame_that_would_hide_a_good_one_is_not_tried_after_the_day_is_shown(self):
         self.clip(1, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
@@ -689,11 +686,19 @@ class FramesTests(unittest.TestCase):
 
     def test_a_day_whose_still_is_from_too_far_away_is_shown_by_a_better_frame(self):
         far = self.clip(1, 1, Shot(MIDDLE, MIDDLE, 860, 0, 400))
-        self.assertEqual(self.made(), ([self.views[0]["view"]], [(far, "small")]))
+        self.assertEqual(self.made(), ([], [(self.views[0]["view"], "unlike"), (far, "small")]))
         whole = self.frame(1, 500, 1, Shot(MIDDLE + 5, MIDDLE - 5, 440))
         shown, left = self.made()
         self.assertEqual((shown, left), ([self.views[0]["view"], whole], []), "two days, one pass, one frame")
         self.assertEqual((list(self.kept["stills"]), self.kept["from"]), ([whole], [row["view"] for row in self.views]))
+
+    def test_a_replacement_frame_keeps_the_reference_of_its_clip(self):
+        self.clip(1, 1, Shot(MIDDLE, MIDDLE, 860, 0, 400))
+        for row in self.views:
+            row["modality"] = "lens"
+        whole = self.frame(1, 500, 1, Shot(MIDDLE + 5, MIDDLE - 5, 440))
+        self.assertEqual(self.made(), ([self.views[0]["view"], whole], []))
+        self.assertEqual(self.kept["stills"][whole]["modality"], "lens")
 
     def test_a_day_is_shown_by_a_photo_where_it_has_one(self):
         photo = self.view("src-00000000000b#image", 1, Shot(MIDDLE + 20, MIDDLE, 520, 8, 700), kind="photo")
@@ -733,6 +738,17 @@ class FramesTests(unittest.TestCase):
         self.assertIn(still, self.made()[0], "a better frame of a day that is shown")
         self.assertEqual(self.kept, before)
 
+    def test_a_replacement_frame_keeps_each_other_days_representative_and_alternate(self):
+        self.photo(2, 2, Shot(MIDDLE - 42, MIDDLE + 7, 433, 2.5))
+        self.photo(3, 2, Shot(MIDDLE + 20, MIDDLE - 65, 401, 8))
+        self.clip(1, 1, Shot(MIDDLE, MIDDLE, 860, 0, 400))
+        before = self.made()[0]
+        other = [row["view"] for row in self.kept["alternates"]]
+        self.assertEqual(len(other), 1)
+        new = self.frame(1, 500, 1, Shot(MIDDLE - 39, MIDDLE - 40, 490, -.7))
+        self.assertEqual(self.made(), ([before[0], new, before[1]], []))
+        self.assertEqual([row["view"] for row in self.kept["alternates"]], other)
+
     def test_a_day_that_is_gained_changes_no_other_picture_and_not_the_window(self):
         # Two stills of one day show the place about as well, each cut on another side. Which of them is shown, and which
         # window holds what all days share, would both come out otherwise with the frame among the pictures compared.
@@ -753,18 +769,18 @@ class FramesTests(unittest.TestCase):
         study = photo_lapse._studied
 
         def losing(of):
-            def studied(views, asked, box=None):
-                found = study(views, asked, box)
+            def studied(views, asked, box=None, **kwargs):
+                found = study(views, asked, box, **kwargs)
                 if of in [view["view"] for view in views]:
                     found[1].pop(self.views[0]["day"], None)
                 return found
             return mock.patch.object(photo_lapse, "_studied", studied)
 
         with losing(new[0]):
-            self.assertEqual(self.made()[0], [before[0][0], new[1]], "only the frames that cost nothing are taken")
+            self.assertEqual(self.made()[0], [self.views[0]["view"], new[1]], "only the frames that cost nothing are taken")
         with losing(new[0]), mock.patch.object(photo_lapse, "TRIES", 1):
             self.assertEqual(self.made(), before)
-        self.assertEqual(self.made()[0], [before[0][0], *new])
+        self.assertEqual(self.made()[0], [self.views[0]["view"], *new])
 
     def test_frames_that_cannot_be_studied_or_opened_take_nothing_away(self):
         self.clip(1, 1, Shot(MIDDLE, MIDDLE, 860, 0, 400))
@@ -899,6 +915,59 @@ class LapseTests(SiteTests):
         self.assertEqual(self.of(), before, "what was made before is there at once")
         last = [json.loads(line) for line in self.ws.records_log.read_text().splitlines()][-1]
         self.assertEqual((last["op"], last["action"]), ("media", "site"))
+
+    def test_same_day_choices_and_omissions_are_independent_per_instrument(self):
+        self.quick()
+        names = {**media.addons.modalities(), "lens": "microscope"}
+        day = "2026-03-01"
+        with mock.patch.object(media.addons, "modalities", return_value=names):
+            views = []
+            for i in range(8):
+                shot = Shot(MIDDLE + i * 4, MIDDLE + i, 331 + i * 5, (i - 2) * 4)
+                word = "microscope" if i % 4 < 2 else "lens"
+                views.append(self.photo(i // 4, shot, f"2026-03-{1 + i // 4:02d}T09:0{i}:00", modality=word) + "#image")
+            photo_sites.catch_up(self.ws)
+
+            def choices():
+                photo_lapse.work_out(self.ws, self.site())
+                return {p["view"] for p in self.of()["pictures"] if p["day"] == day and p["said"]}
+
+            choices()
+            leave = photo_lapse.answer(self.ws, self.site(), day, modality="microscope")
+            immediate = self.of()
+            self.assertTrue(immediate["ready"])
+            self.assertFalse(immediate["behind"])
+            self.assertEqual([p["day"] for p in immediate["left_out"]], [day])
+            photo_lapse.put_back(self.ws, leave["undo"])
+            self.assertEqual(len(self.of()["pictures"]), 4)
+
+            photo_lapse.answer(self.ws, self.site(), day, views[1])
+            photo_lapse.answer(self.ws, self.site(), day, views[3])
+            self.assertEqual(choices(), {views[1], views[3]})
+            self.assertEqual(photo_lapse.follow(self.ws, self.site(), views[3], views[2])["changed"], 0)
+            self.assertEqual(choices(), {views[1], views[3]})
+            with self.assertRaisesRegex(CollatorError, "instrument"):
+                photo_lapse.answer(self.ws, self.site(), day)
+            with self.assertRaisesRegex(CollatorError, "instrument"):
+                photo_lapse.answer(self.ws, self.site(), day, views[3], modality="microscope")
+            change = photo_lapse.answer(self.ws, self.site(), day, modality="microscope")
+            self.assertEqual(choices(), {views[3]})
+            self.assertEqual([p["why"] for p in self.of()["left_out"] if p["day"] == day], ["said"])
+            photo_lapse.put_back(self.ws, change["undo"])
+            self.assertEqual(choices(), {views[1], views[3]})
+            photo_lapse.answer(self.ws, self.site(), day, take_back=True, modality="lens")
+            self.assertEqual(choices(), {views[1]})
+
+            # A different instrument still has an answer but no longer has a fit.
+            mixed = self.site()
+            aligned = next(v["modality"] for v in mixed["views"] if v["view"] == mixed["anchor"])
+            other, chosen = ("lens", views[1]) if aligned == "microscope" else ("microscope", views[3])
+            photo_lapse.answer(self.ws, mixed, day, chosen)
+            photo_lapse.answer(self.ws, self.site(), day, modality=other)
+            mixed = self.site()
+            mixed["views"] = [dict(v, fit=None) if v["modality"] == other else v for v in mixed["views"]]
+            photo_lapse.work_out(self.ws, mixed)
+            self.assertEqual([p["view"] for p in photo_lapse.of(self.ws, mixed)["pictures"] if p["said"]], [chosen])
 
     def test_a_person_leaves_a_day_out_and_puts_it_back(self):
         self.quick()

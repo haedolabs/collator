@@ -11,7 +11,7 @@ same photo, bent a little so that what the pictures share stays put, and its lig
 window, so a part of the picture is never reshaped or recolored by itself; what that costs is said in docs/MEDIA.md.
 
 All of it is worked out by the helper from the pictures themselves (extractors/lapse.py) and kept in the workspace's
-cache, never in its log. A person's word outranks it: this picture for that day, or that day left out. Such a word is a
+cache, never in its log. A person can prefer one qualifying picture or leave a day out. Such a word is a
 record in the change log, with the site's other answers (photo_sites._said).
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ WIDE = 1.3   # the window to show is looked for in one this many times as large 
 SIDE = 800   # pixels across the pictures drawn ahead of being asked for
 WHY = {"blurred": "blurred", "part": "shows only part of the place", "turned": "taken from another direction", "hidden": "something covers the place",
        "dark": "too dark or burnt out", "small": "taken from too far away", "unlike": "too unlike the other days", "unread": "its pictures could not be read",
-       "lost": "the picture chosen for it could not be read", "near": "a day close to it was looked at instead", "new": "not looked at yet", "coming": "chosen by a person, to be shown once it is lined up", "said": "left out by a person"}
+       "lost": "the chosen picture could not be used", "unaligned": "no picture could be aligned and normalized", "near": "a day close to it was looked at instead", "new": "not looked at yet", "coming": "chosen by a person, to be shown once it is lined up", "said": "left out by a person"}
 OUT = "out"  # the word for a day left out
 SAID = {"shown": "the picture to show for that day of the time-lapse, chosen by a person", "out": "that day left out of the time-lapse by a person",
         "back": "a person's word on that day of the time-lapse taken back", "undo": "an answer on the time-lapse undone"}
@@ -153,7 +153,7 @@ class Kept:
 
 # ---------------------------------------------------------------- a person's words
 
-def answer(ws, site, day: str, view=None, take_back: bool = False, why=None, by=None) -> dict:
+def answer(ws, site, day: str, view=None, take_back: bool = False, why=None, by=None, modality=None) -> dict:
     """A person's word on a day of the time-lapse of a site, one of photo_sites.index's: show this `view` for it; or, with
     none, leave the day out; or `take_back` what was said of it. It takes the place of what was said there before, and
     changes no other site. Returns {"changed": n, "undo": steps}, the steps being what `put_back` takes."""
@@ -162,34 +162,51 @@ def answer(ws, site, day: str, view=None, take_back: bool = False, why=None, by=
         raise CollatorError("Name a day as 2026-05-03.")
     if take_back and view is not None:
         raise CollatorError("Choose a picture or take the word back, not both.")
-    if not take_back and not any(row["day"] == day and view in (None, row["view"]) for row in _dated(site)):
+    instruments = {row.get("modality") for row in site["views"]}
+    if view and not modality:
+        modality = next((row.get("modality") for row in site["views"] if row["view"] == view), None)
+    if modality is not None and not isinstance(modality, str):
+        raise CollatorError("Choose the instrument for this time-lapse.")
+    if (modality and modality not in instruments) or (not modality and len(instruments) > 1):
+        raise CollatorError("Choose the instrument for this time-lapse.")
+    if modality and view and not any(row["view"] == view and row.get("modality") == modality for row in site["views"]):
+        raise CollatorError("Choose a picture from this instrument.")
+    if not take_back and not any(row["day"] == day and view in (None, row["view"]) and (not modality or row.get("modality") == modality)
+                                 for row in _dated(site)):
         raise CollatorError("That is not a picture of that day lined up with this site." if view else "This site has no picture of that day.")
-    return _say(ws, site, day, view, take_back, records._why(why or SAID["back" if take_back else "shown" if view else "out"]), by)
+    return _say(ws, site, day, view, take_back, records._why(why or SAID["back" if take_back else "shown" if view else "out"]), by, modality)
 
 
 def follow(ws, site, was: str, view: str, why=None, by=None) -> dict:
     """The word on the day that `was` was to show, if there is one, goes over to `view`: another moment of the same clip,
     put in its place. It may still have to be lined up."""
     photo_sites._person("chooses the pictures of a time-lapse: run it in your own terminal")
+    source, before = parse_view(was)
+    target, after = parse_view(view)
+    if source != target or before is None or after is None:
+        return {"changed": 0, "undo": []}
     day = next((day for day, word in site["said_days"].items() if word == was), None)
     if day is None or not any((row["view"], row["day"]) == (view, day) for row in site["views"]):
         return {"changed": 0, "undo": []}
     return _say(ws, site, day, view, False, records._why(why or SAID["shown"]), by)
 
 
-def _say(ws, site, day, view, take_back, why, by) -> dict:
-    there, core = [row for row in site["views"] if row["day"] == day], {row["view"] for row in site["views"] if row["core"]}
+def _say(ws, site, day, view, take_back, why, by, modality=None) -> dict:
+    members = [row for row in _members(site) if not modality or row.get("modality") == modality]
+    there = [row for row in members if row["day"] == day]
+    core = {row["view"] for row in site["views"] if row["core"]}
     with ws.writing():
         ws = open_workspace(ws.root)
         state = media._state(ws)
         if view is not None and (state[parse_view(photo_sites._asked(ws, state, [view])[0])[0]]["capture"]["captured_at"] or "")[:10] != day:
             raise CollatorError("That picture was not taken on that day.")
-        held, show = photo_sites._said_days(photo_sites._day_words(state), site["views"]).get(day, []), None if take_back else view is not None
+        held, show = photo_sites._said_days(photo_sites._day_words(state), members, core).get(day, []), None if take_back else view is not None
         if (held[0]["show"], held[0]["show"] and held[0]["view"]) == (show, show and view) if held else show is None:
             return {"changed": 0, "undo": []}
         # A word said of this site alone goes. Two sites that were one, or that a picture went between, may both follow
         # one word: it stays for the other, and a later one outranks it here.
-        own = [word for word in held if photo_sites._said_at(word, core) and core.issuperset(word["of"])]
+        local = {row["view"] for row in members if row["core"]}
+        own = [word for word in held if photo_sites._said_at(word, core) and local.issuperset(word["of"])]
         changes = [(word["view"], LAPSE, str(word["change"]), None) for word in own]
         if show is not None or len(own) < len(held):
             stands = view or max(there, key=lambda row: (row["core"], bool(row["fit"]) or row["view"] == site["anchor"], _clear(row)))["view"]
@@ -237,9 +254,14 @@ def _recorded(ws, state, changes, anchor, why, by) -> dict:
 
 # ---------------------------------------------------------------- the time-lapse of a site
 
+def _members(site):
+    """Candidate crops are for the time-lapse alone. They never become matches on the site."""
+    return [*site["views"], *site.get("lapse_trials", ())]
+
+
 def _dated(site) -> list:
     """The views a day can be shown by, oldest first: dated, lined up with the anchor, and no copy of another."""
-    return sorted((view for view in site["views"] if view["day"] and not view["repeats"] and (view["fit"] or view["view"] == site["anchor"])),
+    return sorted((view for view in _members(site) if view["day"] and not view["repeats"] and (view["fit"] or view["view"] == site["anchor"])),
                   key=lambda view: (view["when"], view["view"]))
 
 
@@ -270,13 +292,20 @@ def _asked_of(site) -> str:
     site's own window, and the pictures a person chose. A day a person left out is only taken away from what was found,
     unless there are more days than are studied, where another is looked at in its place."""
     views = _dated(site)
-    rows = [[view["view"], view["when"], [[round(v, 6) for v in view["fit"][key]] for key in ("a", "b")] + [bool(view["fit"].get("mirror"))] if view["fit"] else None,
+    rows = [[view["view"], view["when"], view.get("modality"), [[round(v, 6) for v in view["fit"][key]] for key in ("a", "b")] + [bool(view["fit"].get("mirror"))] if view["fit"] else None,
              *(["by its place"] if view.get("by_place") else [])] for view in views]
     window, by_day = [site["window"][photo_sites.CLOSE], site["window"]["set_by"] == "person"], _by_day(views)
     words = _words(site, by_day)
     chosen = _chosen(words)
     frames = any(view.get("kind") == "still" and view["day"] not in chosen and view["fit"] and not view["fit"].get("mirror") for view in views)
-    return _digest([drawing.METHOD, WIDE, MOST, site["anchor"], window, rows, sorted((words if len(by_day) > MOST else chosen).items()),
+    decisions = sorted((words if len(by_day) > MOST else chosen).items())
+    if site.get("instrument_days"):
+        decisions = {}
+        for name, group in _by_instrument(views).items():
+            days = _by_day(group)
+            said = _words(for_instrument(site, name), days)
+            decisions[name] = said if len(days) > MOST else _chosen(said)
+    return _digest([drawing.METHOD, WIDE, MOST, site["anchor"], window, rows, decisions,
                     *([["frames", photo_frames.BEST_APART_MS, TRIES]] if frames else [])])[:24]
 
 
@@ -285,10 +314,29 @@ def _filed(ws, site) -> str:
     return _digest([_asked_of(site), photo_frames.mark(ws, site)])[:24]
 
 
+def _adjusted(how):
+    """Both measured grids are required, including when the comparison view is requested."""
+    for name, n, axes in (("bend", 5, "xy"), ("light", 4, "rgb")):
+        grid = how.get(name) if isinstance(how, dict) else None
+        if not isinstance(grid, dict) or type(grid.get("n")) is not int or grid["n"] != n:
+            return False
+        for axis in axes:
+            values = grid.get(axis)
+            if not isinstance(values, list) or len(values) != n * n or not all(type(x) in (int, float) and abs(x) < 64 for x in values):
+                return False
+    return True
+
+
 def _saved(text):
-    """A missing frame list leaves the pictures of a time-lapse without their sources. Make it again."""
-    found = json.loads(text)
-    return found if isinstance(found.get("stills"), dict) else None
+    try:
+        found = json.loads(text)
+        if not isinstance(found.get("stills"), dict):
+            return None
+        if any(not _adjusted(row.get("how")) for row in (*found["pictures"], *found.get("alternates", ()))):
+            return None
+        return found
+    except (AttributeError, TypeError, KeyError, ValueError, OverflowError):
+        return None
 
 
 def _standing(ws, site):
@@ -301,27 +349,43 @@ def _standing(ws, site):
     now = next((_saved(text) for one, text in kept if one == asked), None)
     if now is not None:
         found = now
+    elif any(view.get("modality") for view in views):
+        # After an instrument correction even a prior match of the same views can use the wrong reference.
+        return None
     else:
         chosen = _chosen(words).items()
-        found = max((one for _, text in kept if (one := _saved(text)) is not None and rows.keys() >= set(one["from"])),
+        found = max((one for _, text in kept if (one := _saved(text)) is not None
+                     and one.get("ordinary") and rows.keys() >= set(one["from"])),
                     key=lambda one: (-len(one["chosen"].items() ^ chosen), len(one["from"])), default=None)
     if found is None:
         return None
     rows = {**found["stills"], **rows}
-    shown = {rows[entry["view"]]["day"]: entry for entry in found["pictures"]}
-    left = {rows[entry["view"]]["day"]: entry for entry in found["left_out"]}
+
+    def slot(row):
+        return row["day"], row.get("modality") or ""
+
+    slots = {}
+    for view in views:
+        slots.setdefault(slot(view), []).append(view)
+    shown = {slot(rows[entry["view"]]): entry for entry in found["pictures"]}
+    left = {slot(rows[entry["view"]]): entry for entry in found["left_out"]}
     out = {"behind": now is None, "of": found["mark"], "window": found["window"], "stills": found["stills"], "pictures": [], "left_out": []}
-    for day in sorted(by_day):
-        entry, word = shown.get(day), words.get(day)
+    for key in sorted(slots):
+        entry = shown.get(key)
+        word = site.get("instrument_days", {}).get(key[1], words).get(key[0])
+        if word and word != OUT and (word not in rows or slot(rows[word]) != key):
+            word = None
         if entry and word != OUT:
             out["pictures"].append({**entry, "said": word == entry["view"]})
             continue
-        entry = entry or left.get(day) or {"view": max(by_day[day], key=_clear)["view"], "why": "new"}
+        entry = entry or left.get(key) or {"view": max(slots[key], key=_clear)["view"], "why": "new"}
         if word == OUT:
             entry = {"view": entry["view"], "why": "said"}
         elif word and now is None:
             entry = {"view": word, "why": "coming"}
         out["left_out"].append({**entry, "said": word is not None})
+    shown_days = {slot(rows[p["view"]]) for p in out["pictures"]}
+    out["alternates"] = [{**entry, "said": False} for entry in found.get("alternates", ()) if slot(rows[entry["view"]]) in shown_days]
     out["mark"] = _digest([found["mark"], [entry["view"] for entry in out["pictures"]]])[:12]
     return out
 
@@ -360,8 +424,9 @@ def of(ws, site) -> dict:
         return {**{key: view[key] for key in ("view", "source", "at_ms", "kind", "when", "day")}, "of": len(by_day[view["day"]]) + frame, "frame": frame, **{key: entry[key] for key in ("said", *more)}}
 
     shown, left = [row(entry) for entry in standing["pictures"]], [row(entry, "why") for entry in standing["left_out"]]
+    alternates = [row(entry) for entry in standing["alternates"]]
     return {"ready": True, "behind": standing["behind"], "mark": standing["mark"], "window": standing["window"], "days": len(by_day),
-            "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "left_out": left}
+            "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "alternates": alternates, "left_out": left}
 
 
 def _held(ws, site, mark) -> dict:
@@ -397,7 +462,8 @@ def _laid(asked, box) -> dict:
 def _stills(ws, site, day, views, tried=None) -> list:
     """The best frames of a day's clips that are not among the site's own views, as far as they are known. Each is of a clip
     that the site has a view of that day from, so that whoever is shown the site may see it."""
-    own, clips = {view["view"] for view in views}, {view["source"] for view in views if view["kind"] == "still"}
+    instruments = {v["source"]: v.get("modality") for v in views if v["kind"] == "still"}
+    own, clips = {view["view"] for view in views}, set(instruments)
     if not clips:
         return []
     if tried is not None:
@@ -406,17 +472,27 @@ def _stills(ws, site, day, views, tried=None) -> list:
         best = photo_frames.best(ws, site, day) if tried is None else photo_frames.best(ws, site, day, clips=clips, tried=own)
     except (CollatorError, OSError):  # the day is shown by its own views
         return []
-    return [{key: one[key] for key in ("view", "source", "at_ms", "kind", "when", "day", "fit")} for one in best if one["view"] not in own and one["source"] in clips]
+    return [{**{key: one[key] for key in ("view", "source", "at_ms", "kind", "when", "day", "fit")},
+             **({"modality": word} if (word := instruments[one["source"]]) else {})}
+            for one in best if one["view"] not in own and one["source"] in clips]
 
 
 def _studied(views, asked, box=None, stay=()) -> tuple:
     """What the helper finds for these views, `asked` of it by name, with the window that is given in `box`, and those that
     are to `stay` shown: (the square to show, {day: (view, how it is evened)}, {day: (view, why it is not
-    shown)}, those that did not open)."""
+    shown)}, those that did not open, other qualified pictures in that window)."""
     order = {day: n for n, day in enumerate(sorted({view["day"] for view in views}))}
     found = drawing.study([(asked[view["view"]][0], order[view["day"]], asked[view["view"]][1], *([True] if view["view"] in stay else [])) for view in views], WIDE, box)
-    return (found["box"], {views[one["at"]]["day"]: (views[one["at"]], {"bend": one["bend"], "light": one["light"]}) for one in found["pictures"]},
-            {views[one["at"]]["day"]: (views[one["at"]], one["why"]) for one in found["left_out"]}, [views[at]["view"] for at in found["missed"]])
+
+    def adjusted(rows):
+        for one in rows:
+            if _adjusted(one):
+                yield views[one["at"]], {"bend": one["bend"], "light": one["light"]}
+
+    best = {view["day"]: (view, how) for view, how in adjusted(found["pictures"])}
+    others = [(view, how) for view, how in adjusted(found.get("alternates", ())) if view["day"] in best and view["kind"] != "still"]
+    return (found["box"], best, {views[one["at"]]["day"]: (views[one["at"]], one["why"]) for one in found["left_out"]},
+            [views[at]["view"] for at in found["missed"]], others)
 
 
 def _when(view) -> tuple:
@@ -432,6 +508,41 @@ def work_out(ws, site) -> dict:
     A site that views were added to by their place is worked out without these first. A day it shows by itself is shown
     still, and by the same picture, except where another choice shows more days."""
     views, filed = _dated(site), _filed(ws, site)
+    instruments = _by_instrument(views) or {None: []}
+    # Only a shared window must stay fixed across independent instrument fits.
+    shared = len(instruments) > 1
+    parts = [_solve(ws, for_instrument(site, name), group, shared) for name, group in instruments.items()]
+    if shared:
+        out = {key: [entry for part in parts for entry in part[key]] for key in ("pictures", "left_out", "alternates", "missed")}
+        out.update(window=site["window"][photo_sites.CLOSE], stills={k: v for part in parts for k, v in part["stills"].items()})
+    else:
+        out = parts[0]
+    if out["missed"]:
+        _TRIED[str(ws.cache_dir), filed] = time.monotonic()
+    out.update(mark=_digest([drawing.METHOD, {key: out[key] for key in ("window", "pictures", "left_out", "alternates")}])[:12],
+               chosen=_chosen(_words(site, _by_day(views))))
+    out["ordinary"] = not any(instruments)
+    out["from"] = [view["view"] for view in views]
+    Kept(ws).add(site["anchor"], filed, out)
+    _draw_ahead(ws, site)
+    return out
+
+
+def _by_instrument(views):
+    instruments = {}
+    for view in views:
+        instruments.setdefault(view.get("modality"), []).append(view)
+    return instruments
+
+
+def for_instrument(site, name):
+    """Keep the site's window and anchor, with only this instrument's choices."""
+    if "instrument_days" not in site:
+        return site
+    return {**site, "said_days": site["instrument_days"].get(name, {})}
+
+
+def _solve(ws, site, views, fixed=False):
     by_day, originals = _by_day(views), media._Originals(ws)
     words = _words(site, by_day)
     chosen, metas = _chosen(words), {sid: sources.load_meta(ws, sid) for sid in {view["source"] for view in views}}
@@ -466,7 +577,7 @@ def work_out(ws, site) -> dict:
 
         those, more = [view for view in views if view["day"] in studied], [view for view in stay if view["view"] not in {row["view"] for row in views}]
         those, held = opened(sorted([*those, *more], key=_when) if more else those), {"stay": {view["view"] for view in stay}} if stay else {}
-        box, pictures, why, unread = _studied(those, asked, box, **held) if those else (_OWN, {}, {}, [])
+        box, pictures, why, unread, others = _studied(those, asked, box, **held) if those else (_OWN, {}, {}, [], [])
         note(unread)
         # What is shown stays as it is, in its window. Only for a day that shows nothing are the best frames of its clips tried,
         # beside the pictures shown, and they are taken where each of those is shown still. A day a person left out is tried too:
@@ -483,25 +594,34 @@ def work_out(ws, site) -> dict:
                 days, groups = list(frames), min(len(frames), TRIES - 1)
                 todo += [{day: frames[day] for day in days[n::groups]} for n in range(groups)]
             for n, those in enumerate(todo):
-                beside = sorted([*(view for view, _ in pictures.values()), *(view for some in those.values() for view in some)], key=_when)
+                # With no confirmed pair yet, the original view still has to agree with a replacement frame.
+                reference = [view for view, reason in why.values() if reason == "unlike" and view["day"] not in those] if not pictures else []
+                beside = sorted([*reference, *(view for view, _ in pictures.values()), *(view for view, _ in others),
+                                 *(view for some in those.values() for view in some)], key=_when)
                 try:
-                    _, tried, _, unread = _studied(beside, asked, box, **held)
+                    keep = held or ({"stay": {v["view"] for v in reference}} if reference else {})
+                    # An alternate must not displace a day's representative while adding a frame to another day.
+                    pins = {v["view"]: (asked[v["view"]][0], True) for v, _ in pictures.values()} if others else {}
+                    _, tried, _, unread, more_pictures = _studied(beside, {**asked, **pins}, box, **keep)
                 except CollatorError:  # what was found without them stands
                     continue
                 note(unread)
+                if len(tried) < LEAST or (reference and not any(view["day"] in tried for view in reference)):
+                    continue
                 if len(tried) > len(pictures) and all(day in tried and tried[day][0]["view"] == view["view"] for day, (view, _) in pictures.items()):
-                    pictures = tried
+                    pictures, others = tried, more_pictures
                     if not n:
                         break
         taken = {day: (view, how, _laid(asked[view["view"]][0], box)) for day, (view, how) in pictures.items()}
-        return photo_sites._box((wide[0] + box[0] * wide[2], wide[1] + box[1] * wide[2], box[2] * wide[2]), aspect), taken, why, studied
+        alternates = [{"view": v["view"], "how": how, "place": _laid(asked[v["view"]][0], box)} for v, how in others]
+        return photo_sites._box((wide[0] + box[0] * wide[2], wide[1] + box[1] * wide[2], box[2] * wide[2]), aspect), taken, why, studied, alternates
 
-    close, box = site["window"][photo_sites.CLOSE], _OWN if site["window"]["set_by"] == "person" else None
+    close, box = site["window"][photo_sites.CLOSE], _OWN if fixed or site["window"]["set_by"] == "person" else None
     own, first, shown = [view for view in views if not view.get("by_place")], None, {}
     if len(own) < len(views) and len(_by_day(own)) >= LEAST:
         first = made(own, close, box)
         shown = {day: view for day, (view, _, _) in first[1].items() if chosen.get(day, view["view"]) == view["view"]}
-    window, taken, why, studied = free = made(views, close, box, shown=shown)
+    window, taken, why, studied, alternates = free = made(views, close, box, shown=shown)
 
     def lost(taken):
         return any(day not in taken and view["view"] not in missed for day, view in shown.items())
@@ -511,32 +631,29 @@ def work_out(ws, site) -> dict:
 
     if any((day not in taken or taken[day][0]["view"] != view["view"]) and view["view"] not in missed for day, view in shown.items()):
         try:
-            window, taken, why, studied = made(views, first[0], _OWN, [view for view in shown.values() if view["view"] not in missed], shown)
+            window, taken, why, studied, alternates = made(views, first[0], _OWN, [view for view in shown.values() if view["view"] not in missed], shown)
         except CollatorError:
             taken = {}
         if lost(taken):  # its own, and nothing else
-            window, taken = first[0], {day: first[1][day] for day in shown}
+            window, taken, alternates = first[0], {day: first[1][day] for day in shown}, first[4]
             why = {day: (view, "unlike") for day in by_day if day not in taken for view in [max(by_day[day], key=_clear)]} | {day: said for day, said in free[2].items() if day not in taken}
             studied = set(by_day)
         if not lost(free[1]) and count(free[1]) > count(taken):
-            window, taken, why, studied = free
+            window, taken, why, studied, alternates = free
     why = {day: said for day, said in why.items() if day not in taken}  # each with a view of the site's own
-    if missed:
-        _TRIED[str(ws.cache_dir), filed] = time.monotonic()
     stills = {view["view"]: view for view, *_ in taken.values() if view["view"] not in {row["view"] for row in views}}
     pictures = {day: {"view": view["view"], "place": place, "how": how} for day, (view, how, place) in taken.items()}
     why = {day: {"view": view["view"], "why": reason} for day, (view, reason) in why.items()}
     for day in by_day:
         if day in chosen and pictures.get(day, {}).get("view") != chosen[day]:  # never another one in its place, with nothing said
             pictures.pop(day, None)
-            why[day] = {"view": chosen[day], "why": "lost"}
+            if why.get(day, {}).get("view") != chosen[day]:
+                why[day] = {"view": chosen[day], "why": "lost"}
         elif day not in pictures and day not in why:
             why[day] = {"view": max(by_day[day], key=_clear)["view"], "why": "unread" if day in studied else "near"}
-    out = {"window": window, "pictures": [pictures[day] for day in sorted(pictures)], "left_out": [why[day] for day in sorted(why)]}
-    out = {"mark": _digest([drawing.METHOD, out])[:12], **out, "stills": stills, "from": [view["view"] for view in views], "chosen": chosen, "missed": missed}
-    Kept(ws).add(site["anchor"], filed, out)
-    _draw_ahead(ws, site)
-    return out
+    accepted = {v["view"] for v in views if v["day"] in pictures}
+    return {"window": window, "pictures": [pictures[day] for day in sorted(pictures)], "left_out": [why[day] for day in sorted(why)],
+            "alternates": [r for r in alternates if r["view"] in accepted], "stills": stills, "missed": missed}
 
 
 def _draw_ahead(ws, site):
@@ -590,7 +707,7 @@ def picture(ws, site, mark: str, view: str, how: str = NORMALIZED, side: int = S
     if how not in NOTE:
         raise CollatorError("A time-lapse is shown as original or normalized.")
     standing = _held(ws, site, mark)
-    entry = next((entry for entry in standing["pictures"] if entry["view"] == view), None)
+    entry = next((entry for entry in (*standing["pictures"], *standing.get("alternates", ())) if entry["view"] == view), None)
     if entry is None:
         raise CollatorError("not found")
     side = max(16, min(2160, int(side)))
@@ -614,6 +731,8 @@ def film(ws, site, mark: str, how: str = NORMALIZED) -> dict:
     photo_sites._person("saves a time-lapse as a video: run it in your own terminal")
     if how not in NOTE:
         raise CollatorError("A time-lapse is shown as original or normalized.")
+    if len({v.get("modality") for v in site["views"]}) > 1:
+        raise CollatorError("Choose the instrument for this time-lapse.")
     standing = _held(ws, site, mark)
     if standing["behind"]:
         raise CollatorError("This time-lapse is still to be made again, since its pictures or a choice changed. Save it after that.")
@@ -622,7 +741,7 @@ def film(ws, site, mark: str, how: str = NORMALIZED) -> dict:
     rows = {**standing["stills"], **{view["view"]: view for view in _dated(site)}}
     shown = [(entry, rows[entry["view"]]) for entry in standing["pictures"]]
     left = [(entry, rows[entry["view"]]) for entry in standing["left_out"]]
-    ids = {parse_view(site["anchor"])[0], *(view["source"] for view in site["views"])}
+    ids = {parse_view(site["anchor"])[0], *(view["source"] for view in _members(site))}
     return _video(ws, site, mark, how, shown, left, ids, standing["window"])
 
 
@@ -631,24 +750,23 @@ def series_film(ws, sites, series, mark, how=NORMALIZED):
     photo_sites._person("saves a time-lapse as a video: run it in your own terminal")
     if not series or series["mark"] != mark or series["behind"]:
         raise CollatorError("This time-lapse has changed since. Open it again.")
-    if how not in NOTE or len(series["pictures"]) < LEAST:
+    if how not in NOTE or len({row["day"] for row in series["pictures"]}) < LEAST:
         raise CollatorError("Choose a time-lapse with at least two pictures.")
     by = {s["id"]: s for s in sites if s["id"] in series["members"]}
     shown, kept = [], {}
     for row in series["pictures"]:
         sid, view = row["site"], row["view"]
-        if row["from"] == "lapse":
-            if sid not in kept:
-                standing = _held(ws, by[sid], row["mark"])
-                if standing["behind"]:
-                    raise CollatorError("The time-lapse is being made again.")
-                kept[sid] = {e["view"]: e for e in standing["pictures"]}
-            entry = kept[sid][view]
-        else:
-            fit = row.get("fit")
-            aspects = fit["aspects"] if fit else [photo_fits._aspect(ws, view)] * 2
-            corner, across, down = photo_fits.corners(fit, row.get("window", [0, 0, 1, 1]), aspects)
-            entry = {"view": view, "said": row["said"], "place": {"corner": corner, "across": across, "down": down}, "how": {}}
+        if row["from"] != "lapse" or sid not in by or row["source"] != parse_view(view)[0]:
+            raise CollatorError("Only aligned, normalized pictures can be saved.")
+        if sid not in kept:
+            standing = _held(ws, by[sid], row["mark"])
+            if standing["behind"]:
+                raise CollatorError("The time-lapse is being made again.")
+            kept[sid] = row["mark"], {e["view"]: e for e in (*standing["pictures"], *standing.get("alternates", ()))}
+        revision, entries = kept[sid]
+        entry = entries.get(view)
+        if revision != row["mark"] or not entry or not _adjusted(entry.get("how")):
+            raise CollatorError("The time-lapse has changed since. Open it again.")
         shown.append((entry, row))
     left = [(row, row) for row in series["left_out"]]
     ids = {r["source"] for site in by.values() for r in site["views"]} | {row["source"] for _, row in shown + left}

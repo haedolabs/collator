@@ -21,7 +21,7 @@ from collator import CollatorError
 from . import mac
 
 SOURCE = mac.SOURCE.with_name("collator_lapse.swift")
-METHOD = 5   # how the helper chooses, lines up, and draws; another number makes every time-lapse again
+METHOD = 6   # how the helper chooses, lines up, and draws; another number makes every time-lapse again
 EMPTY = 128  # the tone of what a view does not show
 
 
@@ -48,14 +48,15 @@ def study(pictures, wide: float, box=None) -> dict:
     """Choose a picture for each day, and work out how each is bent and lit so that what they share stays put.
 
     `pictures` are (what is asked for, day, whether a person chose it), in the order they were taken; the days are
-    numbered from 0. One that is to stay has True after these: it is shown whatever is wrong with it, and the others are
-    measured against such ones alone, for their direction, light, and focus. The window asked for is `wide` times as
+    numbered from 0. A reference picture has True after these. Preferences and references must pass the
+    same tests of alignment and lighting as every other picture. The window asked for is `wide` times as
     large as the place's own, which lies in its middle. The one to show is looked for inside it, unless it is given:
     `box` is its left, top, and side, as shares of the window asked for. The reply:
 
         {"box": [left, top, side],
          "pictures": [{"at": which of `pictures`, "alike": how much it is like the others where they lie together, 0 to 1,
                        "bend": {...}, "light": {...}}],     # one a day, in order
+         "alternates": [other pictures of those dates, with the same fields and the same window],
          "left_out": [{"at": which, "why": "blurred" | "part" | "turned" | "hidden" | "dark" | "small" | "unlike" | "unread"}],
          "missed": [which, …]}     # those that did not open"""
     return _job("study", {"wide": wide, "box": box, "pictures": [{"of": asked, "day": day, "said": bool(said), **({"held": True} if any(held) else {})}
