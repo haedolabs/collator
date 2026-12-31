@@ -163,24 +163,24 @@ def _narrowest(chart, places) -> list:
     return [p for p in places if not any(p["region"] in chart.above(q["region"]) and p["side"] in (None, q["side"]) for q in places)]
 
 
-def _shared(chart, some, others) -> list:
-    """Where two photos' places agree: on those both have, else on the nearest region that holds a place of each. The one
-    region that holds every other says nothing, and a side is kept where both have it."""
-    also = {(p["region"], p["side"]) for p in others}
-    exact = [p for p in some if (p["region"], p["side"]) in also]
+def _shared(chart, groups) -> list:
+    """Keep exact places common to all the donors, else their narrowest shared regions. An exact place shared by
+    only the first two must not rule out a wider one they share with the rest."""
+    exact = set.intersection(*({(p["region"], p["side"]) for p in some} for some in groups))
     if exact:
-        return exact
-    out = []
-    for p in some:
-        for q in others:
-            lines = [(place["region"], *chart.above(place["region"])) for place in (p, q)]
-            region = next((r for r in lines[0] if r in lines[1]), None)
-            if region is None or chart.whole(region):
-                continue
-            found = {"region": region, "side": p["side"] if p["side"] == q["side"] and chart.sided(region) else None}
-            if found not in out:
-                out.append(found)
-    return _narrowest(chart, out)
+        return [p for p in groups[0] if (p["region"], p["side"]) in exact]
+    shared = None
+    for some in groups:
+        places = {}
+        for p in some:
+            for region in (p["region"], *chart.above(p["region"])):
+                if not chart.whole(region):
+                    places[region, None] = None
+                    if p["side"] and chart.sided(region):
+                        places[region, p["side"]] = None
+        shared = list(places) if shared is None else [key for key in shared if key in places]
+    sided = {region for region, side in shared if side}
+    return _narrowest(chart, [{"region": r, "side": side} for r, side in shared if side or r not in sided])
 
 
 def _place(item, chart, region, side, basis, source=None):
@@ -363,18 +363,21 @@ def _together(state, charts, cards):
             lines.setdefault((cards[sid]["map"], item["capture"]["subject"]), []).append((wall, sid))
     for rows in lines.values():
         rows.sort()
-        placed = [n for n, (_, sid) in enumerate(rows) if cards[sid]["places"] and not cards[sid]["apart"]]
-        for n, (wall, sid) in enumerate(rows):
-            at = bisect_left(placed, n)
-            if at < len(placed) and placed[at] == n or cards[sid]["apart"]:
+        by_time = {}
+        for wall, sid in rows:
+            if cards[sid]["places"] and not cards[sid]["apart"]:
+                by_time.setdefault(wall, []).append(sid)
+        times = list(by_time)
+        for wall, sid in rows:
+            if cards[sid]["places"] or cards[sid]["apart"]:
                 continue
-            near = [rows[p][1] for p in (*placed[max(0, at - 1):at], *placed[at:at + 1])
-                    if abs((rows[p][0] - wall).total_seconds()) <= TOGETHER]
+            at = bisect_left(times, wall)
+            # A camera may stamp several different shots with the same second. Their identifiers give no order.
+            near = [other for stamp in times[max(0, at - 1):bisect_right(times, wall) + 1]
+                    if abs((stamp - wall).total_seconds()) <= TOGETHER for other in by_time[stamp]]
             if not near:
                 continue
-            places = cards[near[0]]["places"]
-            if len(near) == 2:
-                places = _shared(charts[cards[sid]["map"]], places, cards[near[1]]["places"])
+            places = _shared(charts[cards[sid]["map"]], [cards[other]["places"] for other in near])
             _lend(state, charts, cards[sid], sid, near[0], places, "near")
 
 
@@ -405,8 +408,7 @@ def _paired(ws, state, charts, cards, within):
                 _lend(state, charts, card, sid, photo, cards[photo]["places"], "with")
                 break
     for group in photo_pairs.suggest(ws, within, state)["groups"]:
-        # The likeliest photo of the subject itself: one of what was taken from it says where only if it is placed.
-        photo = next((row["id"] for row in group["photos"] if cards[row["id"]]["places"] or not cards[row["id"]]["apart"]), None)
+        photo = next((row["id"] for row in group["photos"] if not cards[row["id"]]["apart"]), None)
         for sid in group["images"] if photo else ():
             if not cards[sid]["places"] and not cards[sid]["apart"] and cards[photo]["map"] == cards[sid]["map"]:
                 _lend(state, charts, cards[sid], sid, photo, cards[photo]["places"], "near")
@@ -424,9 +426,7 @@ def _agreed(chart, rows, placed):
     lent = [(distance, some) for other, distance in rows if (some := placed(other))][:ALIKE]
     if len(lent) < ALIKE or lent[-1][0] > ALIKE_WITHIN:
         return [], None
-    places = [{"region": region, "side": None} for region in dict.fromkeys(p["region"] for p in lent[0][1])]
-    for _, some in lent[1:]:
-        places = _shared(chart, places, [{"region": p["region"], "side": None} for p in some])
+    places = _shared(chart, [[{"region": r, "side": None} for r in dict.fromkeys(p["region"] for p in some)] for _, some in lent])
     return [p for p in places if not chart.whole(p["region"])], lent[-1][0]
 
 
@@ -473,7 +473,7 @@ def _alike(ws, state, charts, cards, metas, again):
                 break
     for sid, rows in near.items():
         card, read = cards.get(sid), again.get(sid)
-        if card is None or card["places"] or card["kind"] != "photo" or card["map"] == FREE or read is None:
+        if card is None or any(p["basis"] != "near" for p in card["places"]) or card["kind"] != "photo" or card["map"] == FREE or read is None:
             continue
         chart = charts[card["map"]]
         lent = {other: places for other, _ in rows if other in cards and _of_it(again, other) and (places := [p for p in cards[other]["places"] if p["basis"] in OWN])}
@@ -483,10 +483,11 @@ def _alike(ws, state, charts, cards, metas, again):
         places = [{**place, "like": like, "sure": round(1 - distance ** 2 / 2, 2)}
                   for region in dict.fromkeys(borne_out(chart, [p["region"] for p in agreed], read))
                   if (place := _place(state[sid], chart, region, None, "alike", like[0]))]
-        if places:
+        # A look names no side and may agree only on a wider place. Keep the more precise time reading in either case.
+        if places and all(not old["side"] and any(p["region"] in chart.under(old["region"]) for p in places) for old in card["places"]):
             card["places"] = _narrowest(chart, places)
             card.pop("offers", None)
-    return len(kept), pairs, _lenders(cards, near, again)
+    return len(near), pairs, _lenders(cards, near, again)
 
 
 def _offered(*some) -> list:
@@ -549,7 +550,7 @@ def _loose(state, cards, pairs) -> list:
 
 
 def visible(ws, state=None) -> tuple:
-    """(the metas of the captures this reader is shown, by source; how many are kept from an assistant)"""
+    """The captures on the map for this reader and the count kept from an assistant by a fence."""
     state = media._state(ws) if state is None else state
     metas, hidden = {}, 0
     for meta in sources.list_sources(ws):
@@ -557,7 +558,7 @@ def visible(ws, state=None) -> tuple:
             continue
         if media._hidden(ws, meta):
             hidden += 1
-        else:
+        elif not state[meta["id"]].get("mistake"):
             metas[meta["id"]] = meta
     return metas, hidden
 
@@ -830,7 +831,7 @@ def evaluate(ws, within=photo_pairs.WITHIN, subject=None) -> dict:
     out = {"asked": 0, "none_near": 0, "same_day": tally(), "another_day": tally(), "undated": tally(), "side_same": 0, "side_other": 0, "fenced": hidden, "agreed": tally(),
            "by_distance": [{"up_to": step, **tally()} for step in (0.2, 0.3, 0.4, 0.5, 0.6, None)]}
     for sid, rows in near.items():
-        if not own.get(sid):
+        if not rows or not own.get(sid):
             continue
         out["asked"] += 1
         if (chart := charts.get(cards[sid]["map"])) is not None:

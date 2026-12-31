@@ -1,14 +1,16 @@
 """The best moments of invented clips: a scene of colored patches filmed in and out of focus, cut, panned, and turned."""
+import json
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from collator import CollatorError, clip_stills, media, sources, workspace
+from collator import CollatorError, clip_stills, media, photo_frames, sources, workspace
 from extractors import visual
 from _helpers import TempCache
 
@@ -217,10 +219,46 @@ class ClipTests(unittest.TestCase):
             self.assertEqual((len(found["rows"]), found["width"], found["height"]), (90, *size))
             sharp = [row[0] for row in found["rows"] if sum(row[4:]) / 9 > 0.5 * found["best"]]
             self.assertTrue(sharp and all(1000 <= at <= 2034 for at in sharp), sharp)
-            for damage in (lambda f: f.unlink(), lambda f: f.write_bytes(b"no numbers")):
+            for damage in (lambda f: f.unlink(), lambda f: f.write_bytes(b"no numbers"),
+                           lambda f: f.write_bytes(zlib.compress(b'{"width":720,"height":720,"best":1,"rows":[null]}'))):
                 damage(clip_stills._frames_file(self.ws, meta))
                 self.assertEqual(clip_stills.frames(self.ws, sid, meta), found)
             self.assertEqual(clip_stills.on_file(self.ws, {sid: meta}), {sid: scan})
+
+    def test_a_scan_needs_its_duration_and_frame_count_even_when_the_tracks_can_be_read(self):
+        (sid, meta), = self.take(self.focus).items()
+        scan = clip_stills.scan(self.ws, sid, meta)
+        path = clip_stills._folder(self.ws) / (clip_stills._name(meta) + ".json")
+        for key in ("duration_ms", "frames"):
+            with self.subTest(key=key):
+                path.write_text(json.dumps({k: v for k, v in scan.items() if k != key}))
+                self.assertEqual(clip_stills.on_file(self.ws, {sid: meta}), {})
+                self.assertEqual(clip_stills.scan(self.ws, sid, meta), scan)
+        empty = {"duration_ms": 0, "frames": 1, "tracks": []}
+        path.write_text(json.dumps(empty))
+        self.assertEqual(clip_stills.on_file(self.ws, {sid: meta}), {sid: empty})
+
+    def test_a_pass_reads_the_clip_again_if_the_saved_times_run_backwards(self):
+        (sid, meta), = self.take(self.focus).items()
+        clip_stills.scan(self.ws, sid, meta)
+        one = {"source": sid, "from_ms": 500, "to_ms": 1500}
+        expected = photo_frames.moments(self.ws, one)
+        self.assertTrue(expected and all(500 <= ms <= 1500 for ms in expected))
+        found = clip_stills.frames(self.ws, sid, meta)
+        found["rows"] = [found["rows"][60], found["rows"][30]]
+        path = clip_stills._frames_file(self.ws, meta)
+        path.write_bytes(zlib.compress(json.dumps(found).encode()))
+        self.assertEqual(photo_frames.moments(self.ws, one), expected)
+        with patch.object(visual, "scan", side_effect=AssertionError("read again")):
+            self.assertEqual(photo_frames.moments(self.ws, one), expected)
+
+    def test_a_fresh_read_with_reversed_times_is_refused_before_it_is_kept(self):
+        (sid, meta), = self.take(self.focus).items()
+        raw = {"frames": [row(2000), row(1000)], "width": 640, "height": 480, "duration_ms": 3000}
+        with patch.object(visual, "scan", return_value=raw), self.assertRaisesRegex(CollatorError, "order"):
+            clip_stills.scan(self.ws, sid, meta)
+        self.assertEqual(clip_stills.on_file(self.ws, {sid: meta}), {})
+        self.assertFalse(clip_stills._frames_file(self.ws, meta).exists())
 
     def test_a_clip_that_gives_no_frames_when_it_is_read_again_is_refused(self):
         (sid, meta), = self.take(self.focus).items()

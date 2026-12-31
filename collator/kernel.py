@@ -37,6 +37,7 @@ from checks.quote import describe
 from . import CollatorError
 from . import index as I
 from . import records as R
+from . import store
 from . import verify as V
 from .locators import LocatorError
 from .locators import parse as parse_locator
@@ -233,14 +234,14 @@ def _find(ws, args: dict, boundary) -> Outcome:
     problems: List[dict] = []
     query = _text_arg(args, "query")
     limit = _limit(args, "limit", 20, MAX_FIND, problems)
-    metas = [m for m in list_sources(ws) if not m.get("superseded_by")]
+    viewer = bool(ws.profile.view_key)
+    metas = [m for m in list_sources(ws) if not m.get("superseded_by")] if viewer or len(bs) > 1 else []
     extra_hidden = [m for m in metas
                     if not ws.profile.keeps_out(m["fences"], "index")
                     and not _labels_kept_out(ws, m["fences"], primary)
                     and _labels_kept_out(ws, m["fences"], bs)]
     only = ([m["id"] for m in metas if not ws.profile.keeps_out(m["fences"], "index")
              and not _labels_kept_out(ws, m["fences"], bs)] if extra_hidden else None)
-    viewer = bool(ws.profile.view_key)
     if viewer:
         # The store marks what the workspace's own fences keep from an assistant, which is not what is open to this
         # viewer: search exactly the sources this viewer may read, by words alone, and count the rest from their labels.
@@ -342,7 +343,7 @@ def _record(ws, args: dict, boundary) -> Outcome:
     primary = _primary(bs)
     who = _who(bs)
     rid = _text_arg(args, "id")
-    rec = R.replay(ws).get(rid)
+    rec = store.get_record(ws, rid)
     if rec is None:
         raise Refused("unavailable", f"No record {rid}.")
     if _record_kept_out(ws, rec, bs):
@@ -357,7 +358,9 @@ def _record(ws, args: dict, boundary) -> Outcome:
         evidence.append({"n": n, "quote": quote, "withheld": quote is None, "at": None if quote is None else ev["at"],
                          "result": None if quote is None else ev["check"].get("result"), "summary": None if quote is None else summary})
     raw_history = R.history(ws, rec["id"])
-    with R.LogFences(ws, R.read_log(ws)) as lf:
+    # Proposal decisions share their proposal's address. A statement may cite items at another address.
+    context = R.read_log(ws) if any(e.get("statement") for e in raw_history) else raw_history
+    with R.LogFences(ws, context) as lf:
         history = [e for e in raw_history if not _labels_kept_out(ws, lf.of_entry(e), bs)]
     history_withheld = len(raw_history) - len(history)
     hist_lines = [f"change {e['seq']} {e['at']} {e['by']} {e['op']}: {e['why']}" for e in history]
@@ -425,8 +428,6 @@ def _trace(ws, args: dict, boundary) -> Outcome:
     problems = [_problem("truncated", f"{', '.join(sorted(cut))}: more than {MAX_LIST} entries; the rest are not in this answer.")] if cut else []
     addrs = [item] + list(data.get("made_from") or [])
     if RL.kind_of(item) == "record":
-        from . import store
-
         rec = store.get_record(ws, item) or {}
         addrs += [ev["at"] for ev in rec.get("evidence", []) if not fenced(ws, ev["at"].split("#")[0], bs)]
     withheld_counts = {"receipts": int(t.get("receipts_withheld") or 0)}
@@ -547,7 +548,7 @@ def _verify_claims(ws, args: dict, boundary) -> Outcome:
         raise Refused("invalid_argument", "given must be a list of at most 200 address strings.")
     sentences = V.answer(ws, answer, given, for_assistant=True)
     marks = {k: sum(s["mark"] == k for s in sentences) for k in V.MARKS}
-    records = None
+    records = R._Lookup(ws, respect_ai=True)
     given_visible = []
     for address in given:
         base = address.partition("#")[0]
@@ -560,10 +561,7 @@ def _verify_claims(ws, args: dict, boundary) -> Outcome:
             if not _held(ws, meta, boundary):
                 given_visible.append(address)
             continue
-        if records is None:
-            records = R.replay(ws)
-        rec = records.get(address)
-        if rec is not None and not R.kept_out(ws, rec, boundary):
+        if address in records:
             given_visible.append(address)
     provenance = []
     for sentence in sentences:
@@ -578,12 +576,8 @@ def _verify_claims(ws, args: dict, boundary) -> Outcome:
                         continue
                     if not _held(ws, meta, boundary):
                         provenance.append(address)
-                else:
-                    if records is None:
-                        records = R.replay(ws)
-                    rec = records.get(citation["item"])
-                    if rec is not None and not R.kept_out(ws, rec, boundary):
-                        provenance.append(address)
+                elif citation["item"] in records:
+                    provenance.append(address)
     lines = []
     for sentence in sentences:
         lines.append(f"{sentence['mark']}: {sentence['text']}")

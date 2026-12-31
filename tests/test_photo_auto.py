@@ -401,6 +401,32 @@ class AutoTests(unittest.TestCase):
                       "To look through them: collator media auto", said)
         self.assertNotIn("0 photo(s)", said)
 
+    def test_a_clip_that_failed_to_open_waits_for_another_explicit_run(self):
+        sid = self.footage()
+        with mock.patch.object(visual, "scan", side_effect=CollatorError("The clip could not be read.")):
+            self.assertEqual([row["source_id"] for row in photo_sites.catch_up(self.ws)["errors"]], [sid])
+        self.assertFalse(self.scanned(sid))
+        photo_fits.Kept(self.ws).settle(["clip:" + photo_regions.visible(self.ws)[0][sid]["sha256"]])
+        with mock.patch.object(visual, "scan", wraps=visual.scan) as scan:
+            photo_sites.catch_up(self.ws, clips=False)
+            scan.assert_not_called()
+            left = photo_auto.new_clips(self.ws)
+            photo_sites.catch_up(self.ws)
+            photo_sites.catch_up(self.ws)
+            self.assertEqual((left, scan.call_count, self.scanned(sid), photo_auto.new_clips(self.ws)), (1, 1, True, 0))
+
+    def test_a_clip_that_never_opens_starts_no_run_on_a_visit(self):
+        sid = self.footage()
+        with mock.patch.object(visual, "scan", side_effect=CollatorError("The clip could not be read.")) as scan:
+            for n in (1, 2):
+                photo_auto.finish(self.ws)
+                self.assertFalse(photo_auto.asked(self.ws))
+                self.assertEqual(self.visits(), 0)
+                self.assertFalse(page_sites.listing(self.ws)["run"]["running"])
+                self.assertEqual(scan.call_count, n)
+            self.assertEqual(photo_auto.new_clips(self.ws), 1)
+            self.assertFalse(self.scanned(sid))
+
     def test_a_damaged_scan_of_a_clip_counts_as_none(self):
         sid = self.footage()
         meta = photo_regions.visible(self.ws)[0][sid]
@@ -408,10 +434,14 @@ class AutoTests(unittest.TestCase):
         file = folder / (clip_stills._name(meta) + ".json")
         self.addCleanup(folder.chmod, 0o700)
         for name, damage in (("garbage", lambda: file.write_bytes(os.urandom(400))), ("no object", lambda: file.write_text("[1, 2]")),
-                             ("no tracks", lambda: file.write_text('{"tracks": 3}')), ("closed", lambda: file.chmod(0)),
+                             ("empty track", lambda: file.write_text('{"duration_ms": 200, "frames": 6, "tracks": [null]}')),
+                             ("missing stills", lambda: file.write_text('{"duration_ms": 200, "frames": 6, "tracks": [{"track": 0}]}')),
+                             ("missing time", lambda: file.write_text('{"duration_ms": 200, "frames": 6, "tracks": [{"track": 0, "from_ms": 0, "to_ms": 200, "stills": [{}]}]}')),
+                             ("no tracks", lambda: file.write_text('{"duration_ms": 200, "frames": 6, "tracks": 3}')), ("closed", lambda: file.chmod(0)),
                              ("a folder", lambda: (file.chmod(0o600), file.unlink(), file.mkdir())), ("its folder closed", lambda: folder.chmod(0))):
             damage()
             with self.subTest(name):
+                self.assertEqual(clip_stills.on_file(self.ws, {sid: meta}), {})
                 self.assertEqual(photo_auto.new_clips(self.ws), 1)
                 for command in (("status",), ("media", "auto", "--status")):
                     code, text = self.command(*command)
@@ -1018,6 +1048,23 @@ class AutoTests(unittest.TestCase):
             self.assertEqual(photo_auto.waiting(self.ws), {"looks": 0, "sites": 0, "readings": 0, "frames": 0, "lapses": 0})
             file.write_text(json.dumps({"never": left, "mark": [], "left": left}))
             self.assertEqual(photo_auto.waiting(self.ws), {"looks": 0, "sites": 1, "readings": 0, "frames": 0, "lapses": 0})
+
+    def test_a_change_to_the_reader_invalidates_what_was_counted_as_ready(self):
+        from collator import photo_frames, photo_joins, photo_lay, photo_seen
+
+        self.photo(1)
+        self.hub()
+        photo_auto.finish(self.ws)
+        self.assertFalse(any(photo_auto.waiting(self.ws).values()))
+        for module, name, step in ((photo_looks, "METHOD", "looks"), (photo_seen, "PROMPT", "readings"), (photo_fits, "METHOD", "sites")):
+            with self.subTest(reader=module.__name__), mock.patch.object(module, name, "another"):
+                self.assertEqual(photo_auto.waiting(self.ws)[step], 1)
+        mark = photo_auto._mark(self.ws, "person")
+        for module in (clip_stills, photo_frames, photo_lay, photo_joins):
+            with self.subTest(reader=module.__name__), mock.patch.object(module, "METHOD", "another"):
+                self.assertNotEqual(photo_auto._mark(self.ws, "person"), mark)
+        with mock.patch.object(photo_frames, "ENOUGH_MS", 2500):
+            self.assertNotEqual(photo_auto._mark(self.ws, "person"), mark)
 
     def test_what_was_kept_without_all_that_is_counted_is_worked_out_again(self):
         self.photo(1)

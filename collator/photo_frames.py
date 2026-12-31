@@ -22,6 +22,7 @@ the sites as they stand would give, however they grew. The page waits for that o
 from __future__ import annotations
 
 import bisect
+import contextvars
 import hashlib
 import itertools
 import json
@@ -29,7 +30,8 @@ import math
 import sqlite3
 import tempfile
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from datetime import date
 from pathlib import Path
@@ -41,6 +43,7 @@ from .rules import assistant_mode
 from .workspace import open_workspace
 
 METHOD = f"frames-4-{photo_fits.METHOD}"
+MEETINGS = "meet-3"   # how the passes to check between days are selected
 MARKS = "rests-1"     # what the mark of a pass is made of (`_rests_on`)
 ALONE = "frames"      # the lock of the work
 STEP_MS = 100         # one frame is lined up for each stretch of a clip this long, the sharpest of those fit for it
@@ -75,6 +78,7 @@ GRID_MS = 100         # two passes are set beside each other at this pace
 MOST_GRID = 90        # in at most this many steps each, so a long one is compared more coarsely
 NEAR = 0.25           # two moments show the same spot when their middles are nearer than this, in heights of the closer view
 GOES_ON = 0.3         # two passes travel together when they go at least this far, in windows, over the same spots
+ENOUGH_MS = 4000     # of shared travel before the fit alone decides which pass to put beside another
 LEAST_MS = 800        # and for at least this long
 BORNE = 0.5           # and with something other than their neighbors to bear both out in at least this share of the moments
 MEET_DAYS = 10        # frames of passes this many days apart at most are fitted to each other where the two are said to meet
@@ -802,7 +806,9 @@ def _says(times, rows, at, laid, bearing=()):
         part = (times[n] - at) / (times[n] - times[n - 1])
     move = _between(_move(row), _move(rows[n - 1]), part) if part else _move(row)
     fade = min(1.0, (min(at - times[0], times[-1] - at) + 1) / FADE_MS)
-    by = STILL if row[6] == CODES[STILL] else VIEW if row[6] == CODES[VIEW] and not bearing.isdisjoint(row[8]) else FRAMES
+    by = FRAMES
+    if not part:
+        by = STILL if row[6] == CODES[STILL] else VIEW if row[6] == CODES[VIEW] and not bearing.isdisjoint(row[8]) else FRAMES
     return _then(move, laid[0]), row[5] * laid[1], by, fade, None if part or row[7] is None else row[7] * abs(laid[0][0])
 
 
@@ -949,9 +955,10 @@ def moments(ws, one) -> list:
 
 # ---------------------------------------------------------------- a day's best frames
 
-def best(ws, site, day, most=5) -> list:
+def best(ws, site, day, most=5, *, clips=None, tried=()) -> list:
     """The best frames of a day's passes over a place, none within BEST_APART_MS of another of its pass. The still that the
-    site itself shows for the day comes first, then the others, best first. Each is a view as the site's own are, with
+    site itself shows for the day comes first, then the others, best first. For a missing day, only the named `clips`
+    and frames not yet `tried` may compete for those places. Each is a view as the site's own are, with
 
         "straight"   how near the middle of the picture the place lies, where a lens and a curved subject turn it away least
         "pixels"     how many of the frame's own lie across the close window
@@ -963,13 +970,18 @@ def best(ws, site, day, most=5) -> list:
     square, _ = _square(site)
     centre, side = complex(square[0] + square[2] / 2, square[1] + square[2] / 2), square[2]
     rows, passes = [], next((held["passes"] for held in found["days"] if held["day"] == day), ()) if found else ()
-    clearest = max((fine for one in passes for fine in one["fine"]), default=0.0) or 1.0
+
+    def eligible(one, row):
+        return (row[BY] != FRAMES and (clips is None or one["source"] in clips)
+                and (not tried or view_key(one["source"], row[AT]) not in tried))
+
+    clearest = max((fine for one in passes for row, fine in zip(one["frames"], one["fine"]) if eligible(one, row)), default=0.0) or 1.0
     shown = next((row for row in site["views"] if row["day"] == day and row["best_of_day"]), None)
     photo = next((row["view"] for row in sorted(site["views"], key=lambda row: (not row["best_of_day"], row["view"])) if row["day"] == day and row["fit"] and row["kind"] != "still"), None)
     for one in passes:
         aspect = one["aspects"][0]
         for row, fine in zip(one["frames"], one["fine"]):
-            if row[BY] == FRAMES:
+            if not eligible(one, row):
                 continue
             a, b = _undone(_move(row))
             off = abs(a * centre + b - complex(aspect / 2, 0.5)) / (math.hypot(aspect, 1) / 2)
@@ -990,7 +1002,8 @@ def best(ws, site, day, most=5) -> list:
 
 
 def _plainer(row, own) -> bool:
-    return (row["fine"] >= PLAINER * own["fine"] and all(row[key] >= much * own[key] for key, much in (("sharp", 1), ("covers", 0.98), ("pixels", 0.95), ("straight", 0.9))))
+    return (row["fine"] > own["fine"] and row["fine"] >= PLAINER * own["fine"] and row["sure"] >= own["sure"]
+            and all(row[key] >= much * own[key] for key, much in (("sharp", 1), ("covers", 0.98), ("pixels", 0.95), ("straight", 0.9))))
 
 
 # ---------------------------------------------------------------- two days side by side
@@ -1005,8 +1018,10 @@ def _paced(one) -> list:
         at = first + (last - first) * k / (count - 1)
         while n < len(rows) - 2 and rows[n + 1][AT] <= at:
             n += 1
-        a, b = _between(_move(rows[n]), _move(rows[n + 1]), min(1.0, max(0.0, (at - rows[n][AT]) / (rows[n + 1][AT] - rows[n][AT]))))
-        out.append((at, a * complex(aspect / 2, 0.5) + b, abs(a), rows[n][BY] != FRAMES or rows[n + 1][BY] != FRAMES))
+        part = min(1.0, max(0.0, (at - rows[n][AT]) / (rows[n + 1][AT] - rows[n][AT])))
+        a, b = _between(_move(rows[n]), _move(rows[n + 1]), part)
+        borne = (part < 1 and rows[n][BY] != FRAMES) or (part > 0 and rows[n + 1][BY] != FRAMES)
+        out.append((at, a * complex(aspect / 2, 0.5) + b, abs(a), borne))
     return out
 
 
@@ -1072,10 +1087,18 @@ def _paired(one, two, side, met=()) -> dict:
         path, share = _borne_part(path, here, ordered)
         if len(path) < 3 or share < BORNE:
             continue
-        points = [here[i] for i, _ in path]
-        goes = min(_reach([point[1] for point in points], side), _reach([ordered[j][1] for _, j in path], side))
-        if goes >= GOES_ON and points[-1][0] - points[0][0] >= LEAST_MS:
-            found.append((score, way, [(here[i], ordered[j]) for i, j in path], goes, share))
+        matched = [(here[i], ordered[j]) for i, j in path]
+        if any(abs(matched[-1][k][0] - matched[0][k][0]) < LEAST_MS for k in (0, 1)):
+            continue
+        left, right = zip(*((p[1], q[1]) for p, q in matched))
+        goes = min(_reach(left, side), _reach(right, side))
+        if goes < GOES_ON or sorted(abs(p - q) for p, q in zip(left, right))[len(path) // 2] > side:
+            continue
+        # Two passes can stay close while crossing. Their movements about their respective middles must agree too.
+        a, b = sum(left) / len(path), sum(right) / len(path)
+        motion = sum((p - a) * (q - b).conjugate() for p, q in zip(left, right))
+        if motion.real > 0.5 * abs(motion) + 1e-12 * side ** 2:
+            found.append((score, way, matched, goes, share))
     pair = {"first": one["id"], "second": two["id"], "way": 0, "moments": [], "from_ms": one["from_ms"], "to_ms": one["to_ms"],
             "other_from_ms": two["from_ms"], "other_to_ms": two["to_ms"], "apart": None, "travel": 0.0, "met": 0}
     held = min(one["worth"], two["worth"])
@@ -1110,6 +1133,17 @@ def _evened(path, way) -> list:
     return out
 
 
+def duration(pair) -> int:
+    """Shared travel in the first pass, to the nearest tenth of a second as shown on the page, in milliseconds."""
+    times = pair["moments"]
+    return round(times[-1][0] - times[0][0], -2) if pair["way"] and len(times) > 1 else 0
+
+
+def _preference(pair) -> tuple:
+    """A short but strong fit must not hide the longer pair the player would choose."""
+    return min(ENOUGH_MS, duration(pair)), pair["worth"], pair["second"]
+
+
 def together(ws, site, day, other, met=None) -> list:
     """How the passes of two days over a place go together, best first. Every pass of `day` is there with the one of `other`
     that goes with it best:
@@ -1127,11 +1161,16 @@ def together(ws, site, day, other, met=None) -> list:
     found = of(ws, site) or {"days": []}
     by = {held["day"]: held["passes"] for held in found["days"]}
     square, _ = _square(site)
-    out, met = [], _met(ws, site) if met is None else met
+    out, reserve = [], []
+    met = _met(ws, site) if met is None else met
     for one in by.get(day, ()):
         rows = [_paired(one, two, square[2], _said_of(one, two, met, square)) for two in by.get(other, ()) if two["id"] != one["id"]]
         if rows:
             out.append(max(rows, key=lambda row: (row["way"] != 0, row["worth"], row["second"])))
+            reserve.append(max(rows, key=_preference))
+    # A second choice can rescue a short pair of days, but must not displace a strong match that already lasts.
+    if not any(duration(pair) >= ENOUGH_MS for pair in out):
+        out = reserve
     return sorted(out, key=lambda row: (row["way"] == 0, -row["worth"], row["first"]))
 
 
@@ -1291,12 +1330,20 @@ def _days_between(one, two) -> int:
     return abs((date.fromisoformat(two) - date.fromisoformat(one)).days)
 
 
+def meeting_key() -> list:
+    """The choice of which frames to compare across days, independent of the alignment of each pass."""
+    return [MEETINGS, ENOUGH_MS, MEET_DAYS, MEETS]
+
+
 def _state_of(ws, site) -> str:
     """What the passes of a site and where they lie rest on, as one name."""
     kept = Kept(ws).all()
     held = [[row["view"], row["when"], row["fit"], row["best_of_day"]] for row in site["views"] if row["fit"]]
     passes = [[*key, hashlib.sha256((kept.get(key) or "").encode()).hexdigest()] for key in sorted(_asked(ws, [site]))]
-    return hashlib.sha256(json.dumps([METHOD, site["anchor"], site["window"][photo_sites.CLOSE], held, passes], sort_keys=True).encode()).hexdigest()
+    state = [METHOD, site["anchor"], site["window"][photo_sites.CLOSE], held, passes]
+    if _near(site):
+        state.append(meeting_key())
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
 def mark(ws, site) -> str:
@@ -1307,7 +1354,7 @@ def mark(ws, site) -> str:
 
 
 class _Lining:
-    """The reading of clips that lines passes up, one after another; the frames of the last clip are kept for its next pass."""
+    """Read clips and save passes in order, keeping the last clip's frames for its next pass."""
 
     def __init__(self, ws):
         self.ws, self.store = open_workspace(ws.root), Kept(ws)
@@ -1316,12 +1363,16 @@ class _Lining:
 
     def __call__(self, key, sid, how):
         """Line one pass up and keep it. False where its clip is no longer open to this reader."""
+        return self.prepare(key, sid, how)()
+
+    def prepare(self, key, sid, how, pool=None):
+        """Only the alignment runs in a worker. The caller reads the clip once and keeps each result in turn."""
         (clip, first, last), (stills, here, bounds) = key, how
         if sid in self.broken:
             raise self.broken[sid]
         meta = sources.load_meta(self.ws, sid)
         if not photo_looks.open_to(self.ws, meta):
-            return False
+            return lambda: False
         if self.read[0] != sid:
             try:
                 self.read = (sid, clip_stills.frames(self.ws, sid, meta, self.originals))
@@ -1331,11 +1382,18 @@ class _Lining:
         frames, asked = self.read[1], {}
         around = {at: _around(self.ws, self.fits, some, view_key(sid, at), self.metas, asked) for at, some in here.items()}
         rests = _rests_on(self.ws, self.fits, sid, how, self.metas, {}, asked)
-        found = line_up(self.originals.get(sid, meta), frames["rows"], *reach(frames["rows"], first, last, *bounds), sorted(stills), frames["best"], around)
-        if not self.whole:
-            self._with_earlier(found, key, here)
-        self.store.add(clip, first, last, {**found, "best": frames["best"], "height": frames["height"]}, rests)
-        return True
+        args = (self.originals.get(sid, meta), frames["rows"], *reach(frames["rows"], first, last, *bounds),
+                sorted(stills), frames["best"], around)
+        future = pool.submit(contextvars.copy_context().run, line_up, *args) if pool else None
+
+        def finish():
+            found = future.result() if future else line_up(*args)
+            if not self.whole:
+                self._with_earlier(found, key, here)
+            self.store.add(clip, first, last, {**found, "best": frames["best"], "height": frames["height"]}, rests)
+            return True
+
+        return finish
 
     def meet(self, site, state):
         """Fit frames of a site's passes of near days to each other where the two are said to show one spot, and keep it.
@@ -1436,8 +1494,8 @@ def _meet(wanted, asks, original) -> list:
 
 def catch_up(ws, progress=None, sites=None, stop=None) -> dict:
     """Line up every pass still missing, for the sites this reader is shown or these of them, and then again those that
-    their sites as they are now would put otherwise. It can be stopped and run again: each pass is kept as it is done,
-    `progress(done, of)` is told, and `stop()` is asked before each. {"made": n, "of": n, "errors": [{"source_id",
+    their sites as they are now would put otherwise. Passes are saved in order, telling `progress(done, of)` after each.
+    When `stop()` asks, unsaved passes are left for the next run. {"made": n, "of": n, "errors": [{"source_id",
     "reason"}]}, with "waiting" where another run is at it."""
     every = sites is None
     sites, told = photo_sites.index(ws)["sites"] if every else sites, progress or (lambda done, of: None)
@@ -1454,15 +1512,7 @@ def catch_up(ws, progress=None, sites=None, stop=None) -> dict:
         with ws.alone(ALONE):
             visual.ready()
             one = _Lining(ws)
-            for n, (key, sid, how) in enumerate(todo, 1):
-                if stop and stop():
-                    out["gave_way"] = True
-                    break
-                try:
-                    out["made"] += one(key, sid, how)
-                except (CollatorError, OSError) as e:
-                    out["errors"].append({"source_id": sid, "reason": str(e)})
-                told(n, len(todo))
+            _align(one, todo, out, told, stop)
             if "gave_way" not in out:
                 failed = {}
                 if _meet_all(ws, one, sites, stop, failed):
@@ -1473,6 +1523,38 @@ def catch_up(ws, progress=None, sites=None, stop=None) -> dict:
     except CollatorError as e:
         out["waiting"] = str(e)
     return out
+
+
+def _align(one, todo, out, told, stop):
+    """Keep at most one pass per worker in flight, including results waiting for an earlier pass."""
+    workers = min(len(todo), parallel.at_once("FRAME_WORKERS", 2 if parallel.cores() >= 4 else 1, 4))
+    pool = ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+    pending = deque()
+    rows = iter(todo)
+    try:
+        for n, (_, sid, _) in enumerate(todo, 1):
+            if stop and stop():
+                out["gave_way"] = True
+                return
+            for index, row in enumerate(itertools.islice(rows, workers - len(pending))):
+                if index and stop and stop():
+                    out["gave_way"] = True
+                    return
+                try:
+                    pending.append(one.prepare(*row, pool=pool))
+                except (CollatorError, OSError) as e:
+                    pending.append(e)
+            finish = pending.popleft()
+            try:
+                if isinstance(finish, Exception):
+                    raise finish
+                out["made"] += finish()
+            except (CollatorError, OSError) as e:
+                out["errors"].append({"source_id": sid, "reason": str(e)})
+            told(n, len(todo))
+    finally:
+        if pool:
+            pool.shutdown(cancel_futures=True)
 
 
 def _meet_all(ws, one, sites, stop, failed) -> bool:

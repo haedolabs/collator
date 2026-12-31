@@ -15,9 +15,11 @@ Collator is a private evidence engine. It takes in a pile of records, keeps ever
 <a href="docs/shots/check.webp"><img src="docs/shots/check.webp" width="49%" alt="The page: a draft checked against the record, with what to fix before it leaves"></a>
 </p>
 
-Example data, in version 0.58.1.
+Example data, in version 1.0.0.
 
-**Status:** everything below is built and tested. Until version 1.0, commands can change between versions; [CHANGES.md](CHANGES.md) lists what did.
+**Collator 1.0** keeps documented commands, JSON fields, and workspace formats compatible throughout 1.x. See [what stays compatible](docs/COMPATIBILITY.md) and [what changed](CHANGES.md).
+
+**Getting started.** [Check a draft or verify a research record](docs/FIRST-STEPS.md) with made-up material. Before working with your own records, [make and verify a backup](docs/BACKUPS.md).
 
 **To see it work,** run `examples/reincarnation-research/demo.sh`, a researcher's re-analysis of a published archive, on made-up records. [The examples page](examples/README.md) says what each step shows. The concept is in [docs/CONCEPT.md](docs/CONCEPT.md), and the structure in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -25,7 +27,8 @@ Example data, in version 0.58.1.
 
 - **Takes in files and folders:** PDFs, scans and photos (read by OCR on the Mac), Word files, email (single messages and whole mailboxes, with their attachments), text, tables, and JSON data files. A typed PDF page that shows a picture, such as a pasted screenshot, is read by OCR as well, and the court profile reads every typed page both ways.
 - **Keeps each file unchanged.** It is copied in, made read-only, and fingerprinted. Adding the same file twice adds it once.
-- **Installs packages per workspace.** The [package language](docs/PACKAGES.md) declares visual labels, datasets, reports, and fences in local JSON. A report on a table can be checked against the printed originals, entry by entry, in both directions. [Document formats](docs/FORMATS.md) add versioned table maps, native-text layouts, and candidate-only format suggestions. None is active by default. The packages and code for one field of work are kept apart, in [add-ons](docs/ADDONS.md) that you add yourself. [Three are published](docs/ADDONS.md#published-add-ons), each in a repository of its own.
+- **Backs up a workspace locally.** Keep the originals, records, drafts, receipts, and private settings together. Check the copy against a fingerprint saved separately and restore it into a new folder. The backup is unencrypted. Keep it on protected storage.
+- **Installs packages per workspace.** The [package language](docs/PACKAGES.md) declares visual labels, datasets, reports, and fences in local JSON. A report on a table can be checked against the printed originals, entry by entry, in both directions. [Document formats](docs/FORMATS.md) add versioned table maps, native-text layouts, and candidate-only format suggestions. None is active by default. The packages and code for one field of work are kept apart, in [add-ons](docs/ADDONS.md) that you add yourself. Each [published add-on](docs/ADDONS.md#published-add-ons) has its own repository.
 - **Finds a detail again in photos and video frames.** A local vision model labels visible regions and details for any subject, and a person reviews them. In a wide photo, a person first chooses which parts are read, from boxes the model suggests and ones they draw. From one marked detail, Collator proposes where it appears in the subject's other captures, including wide views where nobody marked it; a person links what they find to be the same. The page groups photos by the labels a person chooses and renames, and suggests which photo each microscope image goes with, by when they were taken. Pictures of one place are lined up day by day, and a place seen on enough days plays as a time-lapse, one picture a day, each fading into the next. A comparison app can read the dated observations as JSON. Optional workspace packages supply specialized labels and categories. [Media commands, packages, and data format](docs/MEDIA.md).
 - **Says what it could not read.** Every file carries a coverage record: read, partly read, not read, or failed, with the reason.
 - **Finds things with their exact place:** the file, page, and line, or the message, the table cell, or the data path. Records are searched too and listed first, a word in what a record or row is (a fact's statement, a deadline's what) counting more than one in its notes, and a search can be kept to one kind, such as deadlines.
@@ -84,11 +87,13 @@ bin/collator workspaces add ~/Cases/example  # register an existing workspace
 bin/collator workspaces list --json          # names, profiles, and folder paths
 ```
 
+The workspace menu follows the selected engine. **Media** groups the tools for registered photos and clips. **Results** opens saved pages. **Modules** lists the add-ons the engine can use, with help for their Terminal commands. Use **More** for the full list on a small screen and for Trace, Issues, Timeline, Ask, and reading status.
+
 **Data sources** opens read-only reference editions. Browse an edition on its own, or attach it to a workspace to search it alongside that workspace’s records. **Plugins** lists optional packages and shows which ones are installed in the selected workspace; availability does not activate a package.
 
 `bin/collator data-sources add <edition-folder>` registers a reference manifest. `data-sources list --json` lists the editions, `data-sources attach <collection@edition> -w <workspace>` selects one, and `data-sources search <words> -w <workspace>` searches the selections. The local catalog remembers selections per workspace folder. The edition keeps its original files; search results identify the edition, entry, and source fingerprint. Existing citations and receipts continue to use the originals they cite.
 
-**Check a draft** compares its citations with the attached entries. It shows the cited passage and flags a missing pinpoint or conflicting wording. Choose an entry on the page, or pass `--cite-edition 'CITATION=collection@edition:entry#edition_sha256'` and `--draft-sha256 HASH` to `check`. The same paper keeps the choice on recheck. A capture date does not establish when a rule applies.
+**More → Check a draft** compares its citations with the attached entries. It shows the cited passage and flags a missing pinpoint or conflicting wording. Choose an entry on the page, or pass `--cite-edition 'CITATION=collection@edition:entry#edition_sha256'` and `--draft-sha256 HASH` to `check`. The same paper keeps the choice on recheck. A capture date does not establish when a rule applies.
 
 An edition’s `manifest.json` has `format: 1`, a `collection` ID, an `edition` ID, and an `items` list. Each item names its `citation` or `title`, its `original`, and its UTF-8 `text`. Both files have a relative `path` and a full `sha256`; they can be the same file. `name` and `scope` describe the collection in the catalog.
 

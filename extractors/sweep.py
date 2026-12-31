@@ -24,7 +24,7 @@ from collator import CollatorError
 from . import mac
 
 SOURCE = mac.SOURCE.with_name("collator_sweep.swift")
-METHOD = 1   # how the helper draws; another number makes every video again
+METHOD = 3   # how the helper draws; another number makes every video again
 EMPTY = 128  # the tone of what a clip does not show
 GAP = 8      # pixels between two sides
 QUALITY = 0.8  # bits for each pixel of a picture

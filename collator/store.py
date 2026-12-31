@@ -31,10 +31,10 @@ try:
 except ImportError:  # not on Windows: a rebuild is then kept to one at a time within a process only
     fcntl = None
 
-from . import VERSION, textfmt
+from . import VERSION, media_catalog, textfmt
 from .workspace import Workspace, cache_unwritable
 
-SCHEMA = "17-row-fences-survive-a-new-import"  # raise it whenever a rebuild would hold something different
+SCHEMA = "19-media-catalog"  # raise it whenever a rebuild would hold something different
 CHUNK = {"doc": 40, "json": 40, "message": 200}
 READABLE = ("read", "partial")
 
@@ -65,15 +65,79 @@ create table confirms(seq integer primary key);
 create table judged(rule text, type text, src text, dst text, verdict text, data text, primary key(rule, type, src, dst));
 create table rule_conf(rule text primary key, data text);
 """
+TABLES += media_catalog.TABLES
 
 
 def journal_path(ws: Workspace):
     return ws.sources_dir / "journal.jsonl"
 
 
-def note_source(ws: Workspace, source_id: str, why: str) -> None:
+def _pending_meta(ws):
+    return ws.sources_dir / ".pending-meta"
+
+
+@contextmanager
+def source_update(ws: Workspace):
+    """Keep a reader recovering an interrupted replacement apart from an active writer."""
+    from .locators import SOURCE_ID_RE
+    from .workspace import WorkspaceError
+
+    marker = _pending_meta(ws)
+    with _exclusive(str(ws.root / ".source-write.lock")):
+        if marker.exists():
+            from . import rules
+
+            pending = marker.read_text(encoding="utf-8")
+            sid, _, why = pending.partition(" ")
+            if SOURCE_ID_RE.fullmatch(sid):
+                if (ws.sources_dir / sid / "meta.json").exists():
+                    repair_journal_tail(ws)
+                    note_source(ws, sid, why or "recovered", recovered=True)
+            elif pending.startswith("fences "):
+                from .sources import _recover_fences
+
+                _recover_fences(ws, pending)
+            else:
+                raise WorkspaceError("The pending source change cannot be read.")
+            rules.write_source_settings(ws)
+            marker.unlink()
+        yield marker
+
+
+def recover_source(ws: Workspace) -> None:
+    """Settle an interrupted source replacement before reading or copying the workspace."""
+    if _pending_meta(ws).exists():
+        with source_update(ws):
+            pass
+
+
+def journal_torn(ws: Workspace) -> bool:
+    """Whether the journal stops partway through its last line."""
+    path = journal_path(ws)
+    size = _size(path)
+    if not size:
+        return False
+    with path.open("rb") as journal:
+        journal.seek(size - 1)
+        return journal.read(1) != b"\n"
+
+
+def repair_journal_tail(ws: Workspace) -> None:
+    """Clear a partial append immediately before journaling the recovered change."""
+    from .records import _last_line
+
+    path = journal_path(ws)
+    size = _size(path)
+    if journal_torn(ws):
+        _repair_journal(ws, size, size - len(_last_line(path)))
+
+
+def note_source(ws: Workspace, source_id: str, why: str, *, recovered: bool = False) -> None:
     """One complete, durable line in the sources journal, read by the store's next sync."""
-    data = (json.dumps({"id": source_id, "why": why}, separators=(",", ":")) + "\n").encode("utf-8")
+    entry = {"id": source_id, "why": why}
+    if recovered:
+        entry["recovered"] = True
+    data = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
     fd = os.open(str(journal_path(ws)), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         if fcntl is not None:
@@ -258,20 +322,17 @@ def _line_before(path, offset: int) -> Optional[bytes]:
 # ---------------------------------------------------------------- the sync
 
 
-_REBUILDING: Dict[str, threading.Lock] = {}
+_LOCKS: Dict[str, threading.Lock] = {}
 _GUARD = threading.Lock()
 
 
 @contextmanager
-def _one_rebuild(ws: Workspace):
-    """One rebuild of a store at a time: among the threads of a process (the page answers several requests
-    at once), and among processes (the page's service and a command in a terminal)."""
-    path = str(ws.index_path) + ".lock"
+def _exclusive(path: str):
+    """Serialize a short operation among threads and processes sharing the same path."""
     with _GUARD:
-        lock = _REBUILDING.setdefault(path, threading.Lock())
+        lock = _LOCKS.setdefault(path, threading.Lock())
     with lock:
-        ws.cache_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
@@ -293,8 +354,11 @@ def _stale(ws: Workspace, info: dict, con, *, verify_prefix: bool = False, check
     joff, loff = int(info.get("journal_offset", 0)), int(info.get("log_offset", 0))
     if jsize < joff or lsize < loff or bool(loff and _line_hash(_line_before(ws.records_log, loff) or b"") != info.get("log_tail")):
         return True
-    if jsize > joff and _journal_prefix(ws, joff, jsize)[1] != jsize:
-        return True
+    if jsize > joff:
+        changes, valid_end = _journal_prefix(ws, joff, jsize)
+        # An interrupted change may also have fenced records that cite this source.
+        if valid_end != jsize or any(e.get("recovered") or e.get("why") == "fenced" for e in changes):
+            return True
     mtime_changed = int(info.get("log_mtime_ns", -1)) != _mtime_ns(ws.records_log)
     if lsize == loff and mtime_changed:
         return True  # a same-length earlier edit; ordinary appends verify the full prefix below
@@ -325,7 +389,6 @@ def _stale(ws: Workspace, info: dict, con, *, verify_prefix: bool = False, check
         from .sources import load_meta
         from .tables import reference_key
 
-        changes = _journal_changes(ws, joff, jsize)
         for sid in {e["id"] for e in changes if e.get("why") in ("added", "named")}:
             meta = load_meta(ws, sid)
             names = [sid, meta["sha256"], meta["original_name"], *meta.get("also_named", ()), *meta.get("also_from", ())]
@@ -335,7 +398,8 @@ def _stale(ws: Workspace, info: dict, con, *, verify_prefix: bool = False, check
 
 
 def _rebuild_if_stale(ws: Workspace) -> bool:
-    with _one_rebuild(ws):
+    ws.cache_dir.mkdir(parents=True, exist_ok=True)
+    with _exclusive(str(ws.index_path) + ".lock"):
         check = connect(ws)
         try:
             still = _stale(ws, _info(check), check, verify_prefix=True)
@@ -351,6 +415,7 @@ def sync(ws: Workspace, *, verify_prefix: bool = False) -> bool:
     missing, out of step, or made for another schema, profile, or workspace, one rebuild at a time: a
     caller that waited for another's rebuild finds the store made and does not make it again. Returns
     True if it rebuilt."""
+    recover_source(ws)
     con = connect(ws)
     try:
         info = _info(con)
@@ -364,13 +429,15 @@ def sync(ws: Workspace, *, verify_prefix: bool = False) -> bool:
             return False
         con.execute("begin immediate")
         info = _info(con)  # another process may have synced or dropped the store first
+        # Apply only journal bytes covered by the stale check, even if a writer appends during it.
+        jsize = _size(journal_path(ws))
         hasher_box = []
         if _stale(ws, info, con, verify_prefix=True, _hasher_out=hasher_box):
             con.rollback()
             con.close()
             con = None
             return _rebuild_if_stale(ws)
-        jsize, lsize = _size(journal_path(ws)), _size(ws.records_log)
+        lsize = _size(ws.records_log)
         joff, loff = int(info.get("journal_offset", 0)), int(info.get("log_offset", 0))
         if jsize == joff and lsize == loff:
             con.rollback()
@@ -397,6 +464,7 @@ def rebuild(ws: Workspace) -> int:
     new one. Returns how many sources are searchable."""
     from .sources import read_json
 
+    recover_source(ws)
     con = connect(ws)
     try:
         con.execute("begin immediate")
@@ -474,10 +542,6 @@ def _journal_prefix(ws, start: int, end: int):
         entries.append(entry)
         offset += len(raw)
     return entries, offset
-
-
-def _journal_changes(ws, start, end):
-    yield from _journal_prefix(ws, start, end)[0]
 
 
 def _repair_journal(ws, expected_size: int, valid_size: int) -> None:
@@ -670,7 +734,7 @@ def _apply_log(con, ws, start: int, state, hasher=None) -> None:
 REL_OPS = ("relate", "unrelate", "confirm")
 # Changes the store does not apply: a basis rule, a statement made to an audience and its marks, and an audience
 # declared. Each is read from the log by its address, through log_index (collator/basis.py, collator/statements.py).
-LOG_ONLY_OPS = ("basis", "said", "said_mark", "audience", "lead_policy", "media", "package", "package_table", "package_originals", "document_edition",
+LOG_ONLY_OPS = ("basis", "said", "said_mark", "audience", "lead_policy", "package", "package_table", "package_originals", "document_edition",
                 "proposal", "proposal_decision", "candidate_feedback")
 
 
@@ -705,6 +769,9 @@ def _apply_entry(con, ws, e: dict, state) -> None:
         return  # the policy lives in workspace.json; the log keeps who changed it, and why
     if e["op"] == "table_rules":
         return  # a table's rules are read from the log when a table is checked (tablerules.py)
+    if e["op"] == "media":
+        media_catalog.apply(con, e)
+        return
     if e["op"] in LOG_ONLY_OPS:
         return  # read from the log through log_index by their address (basis:…, said:…, audience:…)
     if e["op"] == "confirm_quote":

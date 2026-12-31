@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from . import photo_fits, photo_joins, photo_lay, photo_regions, photo_sites, region_maps
+from . import media, photo_fits, photo_joins, photo_lay, photo_regions, photo_sites, region_maps, sources
 from .photo_fits import carry, chain
 from .rules import assistant_mode
 
@@ -73,9 +73,11 @@ class Named:
         return [view for view, mark in self.marks.items() if not any(some.get(view) == mark for some in compared) and next(self.beside(view), None) is not None]
 
 
-def reader(ws) -> str:
-    """Whose comparisons these are: everybody's, but for an assistant that some photos are closed to."""
-    return "assistant" if assistant_mode() and photo_regions.visible(ws)[1] else ""
+def _closed(ws, metas, state=None) -> str:
+    """An assistant's comparison covers only the captures then visible. Opening one fence can add pairs even with others closed."""
+    absent = (media._state(ws) if state is None else state).keys() - metas.keys()
+    closed = sorted(meta["id"] for meta in sources.list_sources(ws) if meta["id"] in absent and not meta.get("superseded_by")) if absent else []
+    return hashlib.sha256(json.dumps(closed).encode()).hexdigest()[:16] + ":" if closed else ""
 
 
 def _charts(ws) -> dict:
@@ -94,29 +96,33 @@ def waiting(ws, views, cards, metas, store) -> list:
     if not any(card["places"] for card in cards.values()):
         return []
     charts, state, key = _charts(ws), store.state(), str(ws.root)
-    rests, kept = [state, views, cards, photo_sites._as_read(charts)], _LEFT.get(key)
+    rests, kept = [state, views, cards, photo_sites._as_read(charts), photo_sites._stamp(ws), set(metas)], _LEFT.get(key)
     if kept is None or kept[0] != rests:
         read = store.views()
         photo_sites._nobody(views, read)
         now = Named(views, cards, charts, read)
-        kept = _LEFT[key] = rests, now, now.waiting([store.compared()])
+        left = now.waiting([store.compared()])
+        if left and (some := store.compared("assistant")) and (closed := _closed(ws, metas)):
+            left = [view for view in left if some.get(view) != closed + now.marks[view]]
+        kept = _LEFT[key] = rests, now, left
     _, now, left = kept
-    if left and (some := store.compared("assistant")) and (assistant_mode() or len(metas) < len(photo_regions.visible(ws)[0])):
-        left = [view for view in left if view in now.waiting([some])]
     return [(view, now.marks[view]) for view in left]
 
 
 def compare(ws, store, views, cards, metas, state, only=None, progress=None) -> dict:
     """Fit every pair that a place names and nothing tried: {"compared": views, "by_place": pairs tried}. A run that is
     stopped goes on with the views that are left."""
-    who = reader(ws)
-    now, on_file = named(ws, views, cards, store.views()), {one: store.compared(one) for one in {"", who, "assistant"}}
+    closed = _closed(ws, metas, state) if assistant_mode() else ""
+    who = "assistant" if closed else ""
+    now, on_file = named(ws, views, cards, store.views()), {one: store.compared(one) for one in ("", "assistant")}
     # What is not to be compared now is forgotten, so that it is compared with what came meanwhile once it is there again.
     gone = {view for some in on_file.values() for view in some if view not in now.marks and ((sid := photo_fits.parse_view(view)[0]) in metas or sid not in state)}
     store.forget_compared(gone)
     # So is what a view was compared by in a place it has left, even where nothing beside it now is to be compared with it.
-    store.forget_compared({view for view, mark in on_file[who].items() if now.marks.get(view, mark) != mark}, who)
-    todo = [view for view in now.waiting([on_file["" ], on_file[who]]) if only is None or views[view]["source"] in only]
+    for reader, some in on_file.items():
+        store.forget_compared({view for view, mark in some.items() if view in now.marks and mark.rpartition(":")[2] != now.marks[view]}, reader)
+    todo = [view for view in now.waiting([on_file[""]]) if (only is None or views[view]["source"] in only)
+            and (not closed or on_file[who].get(view) != closed + now.marks[view])]
     left = set(todo)
 
     def asked():
@@ -125,7 +131,7 @@ def compare(ws, store, views, cards, metas, state, only=None, progress=None) -> 
             mine = views[view]["pixels"]
             # A view that is still to come brings the pair along itself.
             pairs = {tuple(sorted((mine, views[other]["pixels"]))) for other in now.beside(view) if other not in left}
-            yield (view, mine, now.marks[view]), sorted(pairs)
+            yield (view, mine, closed + now.marks[view]), sorted(pairs)
 
     done = 0
 

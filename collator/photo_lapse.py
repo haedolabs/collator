@@ -54,7 +54,7 @@ PART = re.compile(re.escape(MADE) + r"(\.sb-[0-9a-f]+-\w+)?")  # it, or what the
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 NAMED = 5     # pictures of its site that a word on a day names, to be known by should some of them go elsewhere
 _OWN = [(1 - 1 / WIDE) / 2] * 2 + [1 / WIDE]  # the site's own window in the one that is studied
-TRIES = 6     # times the best frames of clips are tried at most: for all the days that show nothing, then for one after another
+TRIES = 6     # trials of the usual best frames: all the missing days, then in smaller groups
 AGAIN = 3600  # seconds until a program tries pictures again that it could not open
 _TEXTS, _TEXTS_LOCK = {}, threading.Lock()
 _TRIED = {}   # when this program last found that it could not open some, by the workspace's cache and `_filed`
@@ -274,12 +274,21 @@ def _asked_of(site) -> str:
              *(["by its place"] if view.get("by_place") else [])] for view in views]
     window, by_day = [site["window"][photo_sites.CLOSE], site["window"]["set_by"] == "person"], _by_day(views)
     words = _words(site, by_day)
-    return _digest([drawing.METHOD, WIDE, MOST, site["anchor"], window, rows, sorted((words if len(by_day) > MOST else _chosen(words)).items())])[:24]
+    chosen = _chosen(words)
+    frames = any(view.get("kind") == "still" and view["day"] not in chosen and view["fit"] and not view["fit"].get("mirror") for view in views)
+    return _digest([drawing.METHOD, WIDE, MOST, site["anchor"], window, rows, sorted((words if len(by_day) > MOST else chosen).items()),
+                    *([["frames", photo_frames.BEST_APART_MS, TRIES]] if frames else [])])[:24]
 
 
 def _filed(ws, site) -> str:
     """What a time-lapse is kept under: what it is worked out from, and what is known of the frames of the clips."""
     return _digest([_asked_of(site), photo_frames.mark(ws, site)])[:24]
+
+
+def _saved(text):
+    """A missing frame list leaves the pictures of a time-lapse without their sources. Make it again."""
+    found = json.loads(text)
+    return found if isinstance(found.get("stills"), dict) else None
 
 
 def _standing(ws, site):
@@ -289,12 +298,12 @@ def _standing(ws, site):
     views = _dated(site)
     rows, by_day, asked = {view["view"]: view for view in views}, _by_day(views), _filed(ws, site)
     kept, words = Kept(ws).of(site["anchor"]), _words(site, by_day)
-    now = next((text for one, text in kept if one == asked), None)
+    now = next((_saved(text) for one, text in kept if one == asked), None)
     if now is not None:
-        found = json.loads(now)
+        found = now
     else:
         chosen = _chosen(words).items()
-        found = max((one for _, text in kept if rows.keys() >= set((one := json.loads(text))["from"])),
+        found = max((one for _, text in kept if (one := _saved(text)) is not None and rows.keys() >= set(one["from"])),
                     key=lambda one: (-len(one["chosen"].items() ^ chosen), len(one["from"])), default=None)
     if found is None:
         return None
@@ -385,12 +394,16 @@ def _laid(asked, box) -> dict:
     return {"corner": [corner[i] + box[0] * across[i] + box[1] * down[i] for i in (0, 1)], "across": [box[2] * v for v in across], "down": [box[2] * v for v in down]}
 
 
-def _stills(ws, site, day, views) -> list:
+def _stills(ws, site, day, views, tried=None) -> list:
     """The best frames of a day's clips that are not among the site's own views, as far as they are known. Each is of a clip
     that the site has a view of that day from, so that whoever is shown the site may see it."""
     own, clips = {view["view"] for view in views}, {view["source"] for view in views if view["kind"] == "still"}
+    if not clips:
+        return []
+    if tried is not None:
+        own.update(tried)
     try:
-        best = photo_frames.best(ws, site, day) if clips else ()
+        best = photo_frames.best(ws, site, day) if tried is None else photo_frames.best(ws, site, day, clips=clips, tried=own)
     except (CollatorError, OSError):  # the day is shown by its own views
         return []
     return [{key: one[key] for key in ("view", "source", "at_ms", "kind", "when", "day", "fit")} for one in best if one["view"] not in own and one["source"] in clips]
@@ -458,19 +471,28 @@ def work_out(ws, site) -> dict:
         # What is shown stays as it is, in its window. Only for a day that shows nothing are the best frames of its clips tried,
         # beside the pictures shown, and they are taken where each of those is shown still. A day a person left out is tried too:
         # it is only taken away from what was found, and is there again once the word is taken back.
-        frames = {day: there for day in studied if day not in pictures and day not in chosen and (some := _stills(ws, site, day, by_day[day])) and (there := opened(some))}
-        todo = [frames, *({day: some} for day, some in frames.items() if len(frames) > 1)][:TRIES] if frames else []
-        for n, those in enumerate(todo):  # all at once, or else one day after another
-            beside = sorted([*(view for view, _ in pictures.values()), *(view for some in those.values() for view in some)], key=_when)
-            try:
-                _, tried, _, unread = _studied(beside, asked, box, **held)
-            except CollatorError:  # what was found without them stands
+        # A still already tried can keep a better frame near it off the list. A last pass omits those already tried.
+        for retry in (False, True):
+            tried = set(asked).union(missed) if retry else None
+            frames = {day: there for day in sorted(studied) if day not in pictures and day not in chosen
+                      and (some := _stills(ws, site, day, by_day[day], tried)) and (there := opened(some))}
+            if not frames:
                 continue
-            note(unread)
-            if len(tried) > len(pictures) and all(day in tried and tried[day][0]["view"] == view["view"] for day, (view, _) in pictures.items()):
-                pictures = tried
-                if not n:
-                    break
+            todo = [frames]
+            if len(frames) > 1 and not retry:
+                days, groups = list(frames), min(len(frames), TRIES - 1)
+                todo += [{day: frames[day] for day in days[n::groups]} for n in range(groups)]
+            for n, those in enumerate(todo):
+                beside = sorted([*(view for view, _ in pictures.values()), *(view for some in those.values() for view in some)], key=_when)
+                try:
+                    _, tried, _, unread = _studied(beside, asked, box, **held)
+                except CollatorError:  # what was found without them stands
+                    continue
+                note(unread)
+                if len(tried) > len(pictures) and all(day in tried and tried[day][0]["view"] == view["view"] for day, (view, _) in pictures.items()):
+                    pictures = tried
+                    if not n:
+                        break
         taken = {day: (view, how, _laid(asked[view["view"]][0], box)) for day, (view, how) in pictures.items()}
         return photo_sites._box((wide[0] + box[0] * wide[2], wide[1] + box[1] * wide[2], box[2] * wide[2]), aspect), taken, why, studied
 
@@ -684,8 +706,8 @@ def waiting(ws, sites) -> list:
         days = len(_by_day(_dated(site)))
         if days >= LEAST:
             asked = _filed(ws, site)
-            found = next((text for one, text in store.of(site["anchor"]) if one == asked), None)
-            if found is None or json.loads(found)["missed"] and time.monotonic() - _TRIED.get((str(ws.cache_dir), asked), -AGAIN) >= AGAIN:
+            found = next((_saved(text) for one, text in store.of(site["anchor"]) if one == asked), None)
+            if found is None or found["missed"] and time.monotonic() - _TRIED.get((str(ws.cache_dir), asked), -AGAIN) >= AGAIN:
                 out.append((-days, site["number"], site))
     return [site for _, _, site in sorted(out, key=lambda row: row[:2])]
 

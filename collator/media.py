@@ -61,9 +61,14 @@ def _replay(ws, sid=None, as_of=None):
     `kept` holds the last entry of each action that is not the core's, by action: what an add-on recorded of the photo.
 
     `suggested` holds the areas a quick look proposed for a closer one, and `chosen` the areas a person said to describe.
+    `mistake` keeps a capture off the map until the person restores it.
     `elsewhere` holds the regions a person said it does not show, each with the sides that was said of ("" for any).
     A frame's `read` lists the boxes a model has read in it: the whole view, or chosen areas."""
     entries = store.history_entries(ws, "media:" + (sid or ""), prefix=sid is None)
+    return _fold(entries, as_of)
+
+
+def _fold(entries, as_of=None):
     state = {}
     for e in entries:
         if e["op"] != "media" or (as_of and e["at"] > as_of) or e["record"].startswith(NAMES):
@@ -92,6 +97,11 @@ def _replay(ws, sid=None, as_of=None):
                 row["detail_id"] = back["details"].get(row["id"])
         elif e["action"] == "pair":
             _pair(item, data, e)
+        elif e["action"] == "mistake":
+            if data["hidden"]:
+                item["mistake"] = True
+            else:
+                item.pop("mistake", None)
         elif e["action"] == "elsewhere":
             # A person's word that the capture does not show a region, or with no answer that word taken back.
             there = item.setdefault("elsewhere", {}).setdefault(data["region"], {})
@@ -167,8 +177,12 @@ def word(value) -> str:
 
 def names(ws, as_of=None) -> dict:
     """The names a person gave recorded labels, by field: {"label": {"dark blot": "Stain"}}. The last one given stands."""
+    return _names(store.history_entries(ws, NAMES, prefix=True), as_of)
+
+
+def _names(entries, as_of=None):
     out = {}
-    for e in store.history_entries(ws, NAMES, prefix=True):
+    for e in entries:
         if e["op"] != "media" or (as_of and e["at"] > as_of):
             continue
         there = out.setdefault(e["data"]["field"], {})
@@ -590,7 +604,7 @@ def is_apart(capture) -> bool:
 
 def _answered(item) -> bool:
     """Whether an assistant asks, and a person answered something of the capture."""
-    return assistant_mode() and bool("chosen" in item or any(item.get("elsewhere", {}).values()) or item.get("pairs") or "site" in item.get("kept", {})
+    return assistant_mode() and bool(item.get("mistake") or "chosen" in item or any(item.get("elsewhere", {}).values()) or item.get("pairs") or "site" in item.get("kept", {})
                                      or any(row["review"] for row in _rows(item)))
 
 
@@ -648,14 +662,16 @@ def set_apart(ws, items, subject, why, *, undo=False):
 
 def taken_back(ws) -> set:
     """The sources that were registered and now are not, so no place in their pixels can be followed."""
-    return {sid for sid, item in _replay(ws).items() if "capture" not in item}
+    from . import media_catalog
+
+    return media_catalog.inactive(ws)
 
 
 def registrations(ws):
     """(how many sources are registered as captures, how many no longer are because that was taken back)"""
-    state = _replay(ws)
-    registered = sum("capture" in item for item in state.values())
-    return registered, len(state) - registered
+    from . import media_catalog
+
+    return media_catalog.counts(ws)
 
 
 def any_registered(ws) -> bool:

@@ -291,11 +291,17 @@ async function rsOpen(id, v) {
   if (RS.wait[id]) RS.last = RS.last.then(() => rsSave(id));
 }
 async function resultsView(named) {
-  const {top, v} = tab("results"), all = STATE.workspace.results, row = all.find(r => r.id === named) || all[0];
+  const {top, v} = tab("results"), all = STATE.workspace.results || [], row = named ? all.find(r => r.id === named) : all[0];
+  RS.frame = null;
+  if (!row) {
+    v.append(el("p", "muted", "This result is unavailable."));
+    if (all.length) v.append(tabLink("results", "View available results"));
+    return;
+  }
   if (all.length > 1) {
     const names = el("div", "rs-names"); top.append(names);
     all.forEach(r => { const b = el("button", "", r.name); b.type = "button"; b.setAttribute("aria-pressed", r === row); b.onclick = () => go("results/" + r.id); names.append(b); });
   }
-  RS.frame = null; await RS.last; await rsOpen(row.id, v);
+  await RS.last; await rsOpen(row.id, v);
 }
 """

@@ -63,6 +63,8 @@ def agents_dir() -> Path:
 
 
 def slug(ws: Workspace) -> str:
+    if isinstance(ws, Workspace) and ws.instance_id != ws.id:
+        return "restored-" + ws.instance_id[-24:]
     base = re.sub(r"[^a-z0-9]+", "-", (ws.name or ws.root.name).lower()).strip("-")[:40] or "workspace"
     return f"{base}-{ws.id[-6:]}" if hasattr(ws, "id") and ws.id else base
 
@@ -91,7 +93,7 @@ def _save_config(ws: Workspace, hub: dict) -> None:
 
 
 def token_file(ws: Workspace) -> Path:
-    return config_dir() / "tokens" / f"{ws.id}.token"
+    return config_dir() / "tokens" / f"{ws.instance_id}.token"
 
 
 def token(ws: Workspace, create: bool = False) -> Optional[str]:

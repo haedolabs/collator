@@ -15,20 +15,20 @@ import json
 import math
 import threading
 from array import array
-from operator import mul
+from collections import Counter
 
 from extractors import visual
-from . import CollatorError, media, parallel
+from . import CollatorError, media, parallel, similarity
 from .fsutil import write_bytes_atomic
+from .rules import assistant_mode
 
 TURNS = (0, 90, 180, 270)
 PROFILE = visual.profile({"like": "object", "margin": 0, "tone": "as-shot", "side": 224, "revision": 2, "turns": list(TURNS)})
 METHOD = visual.method(PROFILE) + "-whole-four-turn-mean-1"
+RANKING = "ranked-2"
 WHOLE = (0.0, 0.0, 1.0, 1.0)
 PER_RUN = visual.BATCH // len(TURNS)  # photos in one helper run
 NEAREST = 8          # how many of a photo's nearest are kept
-ROWS = 512           # photos compared with all the others in one step
-PLAIN_MOST = 1500    # photos of one kind compared without NumPy; more than that wait for it
 BOUNDARIES = ("index", "local")  # a photo closed at either is not read for its look
 
 
@@ -56,14 +56,16 @@ def on_file(ws, metas) -> dict:
 
 
 def _pool(prints):
+    if len(prints) != len(TURNS) or any(len(v) != len(prints[0]) for v in prints):
+        raise CollatorError("Vision returned incomplete prints.")
     total = None
     for vector in prints:
         length = math.sqrt(math.fsum(v * v for v in vector))
-        if not length:
+        if not length or not math.isfinite(length):
             raise CollatorError("Vision returned an empty print.")
         total = [v / length for v in vector] if total is None else [t + v / length for t, v in zip(total, vector)]
     length = math.sqrt(math.fsum(t * t for t in total))
-    if not length:
+    if not length or not math.isfinite(length):
         raise CollatorError("Vision returned an empty print.")
     return array("f", (t / length for t in total))
 
@@ -134,18 +136,50 @@ def make(ws, metas, progress=None, workers=4) -> dict:
     return out
 
 
+def _print(stream):
+    """Check a large print in blocks before allocating space for the whole vector."""
+    block = 65536
+    data = stream.read(block)
+    if len(data) < 64:
+        return None
+    if len(data) == block:
+        size, squared = 0, 0.0
+        while data:
+            if len(data) % 4:
+                return None
+            size += len(data)
+            squared += math.fsum(v * v for v in memoryview(data).cast("f"))
+            if not squared <= 1.001:
+                return None
+            data = stream.read(block)
+        if not math.isclose(squared, 1.0, abs_tol=0.001):
+            return None
+        stream.seek(0)
+        vector = array("f")
+        for start in range(0, size, block):
+            vector.fromfile(stream, min(block, size - start) // 4)
+    else:
+        vector = array("f", data)
+    if math.isclose(math.fsum(v * v for v in vector), 1.0, abs_tol=0.001):
+        return vector
+    return None
+
+
 def read(kept) -> dict:
     """The prints at these places, by source. One that cannot be read, or is of another size than the rest, is left out."""
-    out, size = {}, None
+    out = {}
     for sid, place in sorted(kept.items()):
         try:
-            data = place.read_bytes()
-        except OSError:
+            with place.open("rb") as stream:
+                if (vector := _print(stream)) is not None:
+                    out[sid] = vector
+        except (OSError, ValueError, EOFError):
             continue
-        if len(data) < 64 or len(data) % 4 or (size is not None and len(data) != size):
-            continue
-        size = len(data)
-        out[sid] = array("f", data)
+    # A truncated first file must not decide the width of all the rest.
+    sizes = Counter(map(len, out.values()))
+    if len(sizes) > 1:
+        width = max(sizes, key=lambda n: (sizes[n], n))
+        return {sid: vector for sid, vector in out.items() if len(vector) == width}
     return out
 
 
@@ -153,50 +187,99 @@ def _distance(similarity) -> float:
     return math.sqrt(max(0.0, 2.0 - 2.0 * similarity))
 
 
+def _distances(ranked):
+    return {name: [[other, round(_distance(-score), 4)] for score, other in rows] for name, rows in ranked.items()}
+
+
 def nearest(prints, keys, most=NEAREST) -> dict:
     """For each photo, its nearest among the photos that share its key: [[source, distance], ...], nearest first."""
     groups, out = {}, {}
     for sid in sorted(prints):
         groups.setdefault(keys[sid], []).append(sid)
-    try:
-        import numpy as np
-    except ImportError:
-        np = None
+    sources = {sid: sid for sid in prints}
     for members in groups.values():
-        count = len(members)
-        if count < 2:
-            continue
-        keep = min(most, count - 1)
-        if np is not None:
-            matrix = np.asarray([prints[sid] for sid in members], dtype=np.float32)
-            for start in range(0, count, ROWS):
-                alike = matrix[start:start + ROWS] @ matrix.T
-                rows = np.arange(len(alike))
-                alike[rows, start + rows] = -2.0  # never its own neighbor
-                order = np.argsort(-alike, axis=1, kind="stable")[:, :keep]
-                for row, picks in zip(rows, order):
-                    out[members[start + row]] = [[members[other], round(_distance(float(alike[row, other])), 4)] for other in picks]
-        elif count <= PLAIN_MOST:
-            for at, sid in enumerate(members):
-                mine = prints[sid]
-                scored = sorted((-sum(map(mul, mine, prints[other])), n) for n, other in enumerate(members) if n != at)[:keep]
-                out[sid] = [[members[n], round(_distance(-negative), 4)] for negative, n in scored]
-    return out
+        if len(members) > 1:
+            out.update(similarity.ranked(prints, members, most, sources, {}))
+    return _distances(out)
 
 
-def table(ws, kept, keys, most=NEAREST) -> dict:
-    """`nearest` for the prints at these places, worked out once for one set of prints and kept in the workspace's cache."""
-    if len(kept) < 2:
+def _fingerprint(stamps, ranked):
+    """A changed score or neighbor can still describe a well-formed ranking."""
+    check = hashlib.sha256()
+    for sid in sorted(stamps):
+        check.update(json.dumps([sid, stamps[sid], ranked[sid]], separators=(",", ":")).encode())
+    return check.hexdigest()
+
+
+def _previous(before, stamps, sources, most):
+    """Only complete rankings among unchanged, visible prints can be extended."""
+    if not isinstance(before, dict):
         return {}
-    mark = hashlib.sha256(json.dumps([METHOD, most, sorted((sid, place.name, list(keys[sid])) for sid, place in kept.items())]).encode()).hexdigest()
-    cache = ws.cache_dir / "regions" / "nearest.json"
-    try:
-        saved = json.loads(cache.read_text(encoding="utf-8"))
-        if saved.get("mark") == mark:
-            return saved["nearest"]
-    except (OSError, ValueError):
-        pass
-    found = nearest(read(kept), keys, most)
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    write_bytes_atomic(cache, json.dumps({"mark": mark, "nearest": found}).encode("utf-8"))
-    return found
+    old, ranked = before.get("stamps"), before.get("ranked")
+    if not isinstance(old, dict) or not isinstance(ranked, dict) or old.keys() != ranked.keys():
+        return {}
+    if any(sid not in stamps or stamps[sid] != stamp for sid, stamp in old.items()):
+        return {}
+    counts = Counter(sources[sid] for sid in old)
+    for sid, rows in ranked.items():
+        if not isinstance(rows, list) or len(rows) != min(most, len(old) - counts[sources[sid]]):
+            return {}
+        seen = set()
+        for pair in rows:
+            if not isinstance(pair, list) or len(pair) != 2:
+                return {}
+            score, other = pair
+            if type(score) is not float or not -1.001 <= score <= 1.001:
+                return {}
+            if not isinstance(other, str) or other not in old or other in seen or sources[sid] == sources[other]:
+                return {}
+            seen.add(other)
+        if rows != sorted(rows):
+            return {}
+    return ranked if before.get("fingerprint") == _fingerprint(old, ranked) else {}
+
+
+def table(ws, kept, keys, most=NEAREST, *, sources=None) -> dict:
+    """Keep full scores per group. A print alone in its group has been processed but has no neighbors."""
+    if not kept:
+        return {}
+    folder = ws.cache_dir / ("sites" if sources is not None else "regions")
+    cache = folder / ("nearest-assistant.json" if assistant_mode() else "nearest.json")
+    if sources is None:
+        sources = {sid: sid for sid in kept}
+    method = [METHOD, RANKING, most]
+    old = {}
+    if not ws.profile.view_key:
+        try:
+            saved = json.loads(cache.read_bytes())
+            if isinstance(saved, dict) and saved.get("method") == method and isinstance(saved.get("groups"), dict):
+                old = saved["groups"]
+        except (OSError, ValueError, RecursionError):
+            pass
+    groups = {}
+    for sid, place in sorted(kept.items()):
+        try:
+            stat = place.stat()
+        except OSError:
+            continue
+        group = json.dumps(keys[sid])
+        groups.setdefault(group, {})[sid] = [place.name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, sources[sid]]
+    out, current = {}, {}
+    for group, stamps in groups.items():
+        before = old.get(group)
+        previous = _previous(before, stamps, sources, most)
+        if previous.keys() == stamps.keys():
+            current[group] = before
+            out.update(previous)
+            continue
+        prints = read({sid: kept[sid] for sid in stamps})
+        if not previous.keys() <= prints.keys():
+            previous = {}
+        ranked = dict(similarity.ranked(prints, list(prints), most, sources, previous))
+        used = {sid: stamps[sid] for sid in prints}
+        current[group] = {"stamps": used, "ranked": ranked, "fingerprint": _fingerprint(used, ranked)}
+        out.update(ranked)
+    if current != old and not ws.profile.view_key:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(cache, json.dumps({"method": method, "groups": current}, separators=(",", ":")).encode())
+    return _distances(out)

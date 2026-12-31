@@ -41,6 +41,20 @@ def _best(ws, site, day) -> list:
     return found
 
 
+def _shown_still(ws, site, view) -> dict | None:
+    """The frame the time-lapse shows may lie between the ones shortlisted for the page."""
+    sid, ms = photo_fits.parse_view(view)
+    days = {row["day"] for row in site["views"] if row["source"] == sid and row["kind"] == "still"}
+    if ms is None or not days:
+        return None
+    kept = photo_lapse._standing(ws, site)
+    if kept and any(row["view"] == view for row in kept["pictures"]):
+        frame = kept["stills"].get(view)
+        if frame and frame["day"] in days and frame["view"] == view and frame["source"] == sid and frame["at_ms"] == ms:
+            return {**frame, "pixels": None, "own": False, "plainer": False}
+    return None
+
+
 def stills(ws, asked) -> dict:
     """The best frames of one day's clips over a site's place, and the `order` in which the day's pictures are shown beside
     each other, each once: the one its time-lapse shows (`shown`, or None), the photo that the site has lined up for the day
@@ -53,7 +67,13 @@ def stills(ws, asked) -> dict:
     found = [one for one in _best(ws, site, day) if one["source"] in here]
     photo = next((one["after"] for one in found if one["after"] and photo_fits.parse_view(one["after"])[0] in here), None)
     known = {row["view"] for row in (*site["views"], *found)}
-    shown = next((row["view"] for row in (photo_lapse.of(ws, site) or {}).get("pictures", ()) if row["day"] == day and row["view"] in known), None)
+    picture = next((row for row in (photo_lapse.of(ws, site) or {}).get("pictures", ()) if row["day"] == day), None)
+    shown = picture["view"] if picture and picture["view"] in known else None
+    if not shown and picture and picture.get("frame"):
+        frame = _shown_still(ws, site, picture["view"])
+        if frame and frame["day"] == day:
+            shown = frame["view"]
+            found.insert(0, frame)
     return {"id": site["id"], "day": day, "photo": photo, "shown": shown, "order": list(dict.fromkeys(view for view in (shown, photo, *(one["view"] for one in found)) if view)),
             "stills": [{key: one[key] for key in ("view", "source", "at_ms", "kind", "day", "when", "fit", "pixels", "own", "plainer")} for one in found]}
 
@@ -61,7 +81,8 @@ def stills(ws, asked) -> dict:
 def still(ws, site, view) -> dict | None:
     """One of those frames by its name, or None."""
     sid = photo_fits.parse_view(view)[0]
-    return next((one for day in sorted({row["day"] for row in site["views"] if row["source"] == sid and row["day"]}) for one in _best(ws, site, day) if one["view"] == view), None)
+    days = sorted({row["day"] for row in site["views"] if row["source"] == sid and row["day"]})
+    return next((one for day in days for one in _best(ws, site, day) if one["view"] == view), None) or _shown_still(ws, site, view)
 
 
 def _flag(value) -> bool:
@@ -95,7 +116,9 @@ def one(ws, asked) -> dict:
     if now["ready"]:  # the other way of drawing it is likely to be looked at next
         photo_sweeps.ask(ws, site, _plan(ws, site, {**asked, "day": planned["first"], "other": planned["second"], "pair": planned["pair"],
                                                     "how": photo_sweeps.FILMED if planned["how"] == photo_sweeps.STEADIED else photo_sweeps.STEADIED}), first=False)
-    return {**photo_sweeps.shown(planned), **base, **now}
+    from . import sweep_coverage
+    overlap = sweep_coverage.most(site, planned, now)
+    return {**photo_sweeps.shown(planned), **base, **now, **({"overlap": overlap} if overlap else {})}
 
 
 def video(ws, named, fenced=False):
@@ -147,6 +170,8 @@ CSS = """
 .sw-row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; } .sw-row label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
 .sw-rail { width: 100%; margin: 4px 0; accent-color: var(--brand-text); } .sw-go { min-width: 70px; } .sw-save { min-width: 136px; } .sw-clock { min-width: 108px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sw-film { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-left: auto; font-size: 13px; } .sw-film:empty { display: none; } .sw-film small { color: var(--muted); overflow-wrap: anywhere; }
+.sw-stills .lb-seg { margin-bottom: 6px; } .sw-stills .br-cell i.sw-detail-tag { background: var(--brand-text); color: var(--plane); } .sw-stills .sw-tag + i.sw-detail-tag { top: 15px; } .sw-stills .sw-crop:empty { display: none; }
+.sw-coverage { padding-bottom: 8px; } .sw-coverage .sw-overlap { margin-bottom: 5px; }
 .sw-stills { min-height: 118px; } .br-cell i.sw-tag { position: absolute; left: 0; right: 0; top: 0; bottom: auto; max-width: none; padding: 0; border-radius: 0; font-size: 10px; line-height: 15px; font-style: normal; text-align: center; white-space: nowrap; color: #fff; background: rgba(0,0,0,.65); } .sw-stills button:disabled, .sw-bar button:disabled, .sw-open:disabled { opacity: .45; } .sw-note { margin: 0; font-size: 13px; }
 @media (max-width: 760px) { .si.sweeps .si-main { display: contents; } .si.sweeps .si-info { order: 2; } .sw-bar { min-height: 0; order: 1; }
   .si.sweeps .si-panes { position: sticky; top: 0; z-index: 3; height: auto; padding-top: 38px; container-type: inline-size; background: var(--plane); } .sw { width: min(100%, 46vh * var(--shape, 2.01)); margin: 0 auto; overflow: visible; }
@@ -159,26 +184,117 @@ const SW = {how: "steadied", speed: 1, apart: false, films: {}, picked: {}};
 // What is shown is kept for the tab's session, so that a reload with the same site open comes back to it.
 try { const was = JSON.parse(sessionStorage.getItem("sweeps") || "null"); if (was) { Object.assign(SW, {how: was.how === "filmed" ? "filmed" : "steadied", speed: [.25, .5, 2].includes(was.speed) ? was.speed : 1, apart: was.apart === true}); if (was.site && location.hash.endsWith("/" + was.site)) { SW.back = was.site; SW.picked[was.site] = was.shows || null; } } } catch (e) {}
 function swKeep(site, d) { try { sessionStorage.setItem("sweeps", JSON.stringify({how: SW.how, speed: SW.speed, apart: SW.apart, site, shows: site && d && d.first ? {day: d.first, other: d.second, pair: d.pair} : site ? SW.picked[site] : null})); } catch (e) {} }
-const SW_NOTE = {steadied: "The place stands still, and the light and the relief move over it. Every picture is a frame of the clip, cut, turned, and scaled.", filmed: "The camera moves as it did. Each side is turned and scaled once, so that the place stands the same way on both."};
-const SW_TIMED = "Both show the same spot at the same moment", SW_APART = "Each clip plays whole, and the shorter one begins again until the longer one ends";
+const SW_NOTE = {steadied: "Each frame is cut, turned and scaled to hold the place still. The edges can drift as the camera turns.", filmed: "The camera moves as it did. Each side is turned and scaled once, so that the place stands the same way on both."};
+const SW_TIMED = "Match the movement of the two passes over the site", SW_APART = "Each clip plays whole, and the shorter one begins again until the longer one ends";
 const swClock = ms => Math.floor(ms / 60000) + ":" + (Math.floor(ms / 100) % 600 / 10).toFixed(1).padStart(4, "0");
-// The moment of its clip that a side shows at a moment of the video.
-function swAt(side, ms) { const c = side.clock.find(c => ms >= c.from && ms < c.to) || side.clock[side.clock.length - 1]; return c.at + (c.till - c.at) * Math.max(0, Math.min(1, (ms - c.from) / (c.to - c.from))); }
+// Match the renderer at loop boundaries that fall a fraction of a millisecond past the frame time.
+function swAt(side, ms) { ms += .01; const c = side.clock.find(c => ms >= c.from && ms < c.to) || side.clock[side.clock.length - 1]; return c.at + (c.till - c.at) * Math.max(0, Math.min(1, (ms - c.from) / (c.to - c.from))); }
+const swMoment = (film, i, k) => film.moments ? film.moments[i][k] : swAt(film.sides[i], k * 1000 / film.rate);
 // The best frames of a day's clips, beside that day's pictures. One that is pressed stands on the stage until another picture is stepped to.
 const SW_BEST = new Map();
+// Measure detail inside the same square as the thumbnail. The edge of the source against the fill is never a detail.
+function swCropScore(data, side, fit, window) {
+  if (!fit || !fit.aspects || !window || !(fit.sure > 0) || side % 16 || side < 96 || data.length !== side * side * 4) return null;
+  const [l, t, w, h] = window, [own, wide] = fit.aspects, [a, b] = fit.a, [dx, dy] = fit.b, norm = a*a + b*b;
+  const span = Math.max(w * wide, h), left = (l + w/2) * wide - span/2 - dx, top = t + h/2 - span/2 - dy;
+  if (!(norm > 0 && span > 0 && own > 0)) return null;
+  const n = side / 16, lum = new Float32Array(n*n), edges = new Float32Array((n-2)**2), ratios = [], spreads = [], noise = [], strength = [];
+  let covered = 0, tiles = 0;
+  for (let row = 0; row < 16; row++) for (let col = 0; col < 16; col++) {
+    const inside = (row-7.5)**2 + (col-7.5)**2 <= 49;
+    let clipped = 0, full = true, sum = 0, square = 0;
+    for (let i = 0; i < n*n; i++) {
+      const x = col*n + i%n, y = row*n + Math.floor(i/n), u = left + (x+.5)*span/side, v = top + (y+.5)*span/side;
+      const px = (fit.mirror ? -1 : 1)*(a*u+b*v), py = a*v-b*u;
+      if (!(px >= 0 && px <= norm*own && py >= 0 && py <= norm)) { full = false; continue; }
+      covered++;
+      if (!inside) continue;
+      const k = (y*side+x)*4, z = .2126*data[k] + .7152*data[k+1] + .0722*data[k+2];
+      if (z < 10 || z > 245 || data[k+3] !== 255) clipped++;
+      lum[i] = z; sum += z; square += z*z;
+    }
+    if (!inside) continue;
+    tiles++;
+    if (!full || clipped >= .1*n*n) continue;
+    const spread = Math.sqrt(Math.max(0, square/(n*n) - (sum/(n*n))**2));
+    let count = 0, power = 0, lap = 0;
+    for (let y = 1; y < n-1; y++) for (let x = 1; x < n-1; x++) {
+      const i = y*n+x, g = (lum[i+1]-lum[i-1])**2 + (lum[i+n]-lum[i-n])**2;
+      edges[count++] = g; power += g;
+      lap += Math.abs(lum[i+1]+lum[i-1]+lum[i+n]+lum[i-n]-4*lum[i]);
+    }
+    spreads.push(spread); noise.push(lap/count); strength.push(Math.sqrt(power/count));
+    ratios.push(Math.sqrt(edges.sort()[Math.floor(.9*count)]) / Math.max(1, spread));
+  }
+  const coverage = covered / (side*side), quantile = (a, p) => a.sort((x, y) => x-y)[Math.floor(a.length*p)];
+  if (coverage < .5 || ratios.length < .5*tiles || quantile(spreads, .5) < 2 || quantile(noise, .5) > 1.25*quantile(strength, .5)) return null;
+  // A single strong edge should not outweigh a whole crop with clear detail.
+  const score = quantile(ratios, .25) * coverage**3;
+  return score > 0 && Number.isFinite(score) ? score : null;
+}
+async function swCropRead(img, fit, window, live) {
+  try {
+    img.loading = "eager"; await img.decode();
+    if (!live() || img.naturalWidth !== SI_CELL || img.naturalHeight !== SI_CELL) return null;
+    const canvas = el("canvas"); canvas.width = canvas.height = SI_CELL;
+    const ctx = canvas.getContext("2d"); ctx.drawImage(img, 0, 0);
+    return swCropScore(ctx.getImageData(0, 0, SI_CELL, SI_CELL).data, SI_CELL, fit, window);
+  } catch (e) { return null; }
+}
 function swStills(rg, v, day) {
-  const box = el("div", "sw-stills"); let s = v.site(), at = null; const key = s.id + " " + day + " " + BR.fenced; // the site may be read again before the answer is there
+  const box = el("div", "sw-stills"), s = v.site(), fenced = BR.fenced, key = s.id + " " + day + " " + fenced;
+  let at = null, turn = 0;
+  const here = () => box.isConnected && (v.site() || {}).id === s.id && BR.fenced === fenced;
   const draw = said => {
+    turn++;
     const list = said.order.map(name => said.stills.find(x => x.view === name) || s.views.find(x => x.view === name)).filter(Boolean), title = el("h3", "", said.photo ? "This day's photo, and the best stills of its clips" : "Best stills of this day's clips");
-    const open = rg.button("", "Open the clip here", "Open the whole clip at the moment of the frame shown", () => v.open(at)), act = el("div", "rg-acts"); act.append(open); open.disabled = !at || at.at_ms == null;
-    const cells = v.few(list.map(x => [x.view, siUrl(s, x, SI.level, SI_CELL), x.at_ms == null ? "Photo" : "▶ " + swClock(x.at_ms), x.at_ms == null ? "Show the photo" : x.own ? "Show the still the site has of this day" : "Show this frame", siEdge(s, x, SI.level)]), at && at.view, name => { at = list.find(x => x.view === name); v.peek(at); draw(said); });
-    list.forEach((x, i) => { const say = x.view === said.shown ? ["day's picture", "The time-lapse shows this one for the day"] : x.plainer ? ["sharper", "Sharper than the still the site has of this day"] : null; if (say) { const c = cells.children[i], tag = el("i", "sw-tag", say[0]); c.append(tag); c.title += ". " + say[1]; c.setAttribute("aria-label", c.getAttribute("aria-label") + ", " + say[0]); } });
-    box.replaceChildren(title, ...(said.stills.length ? [cells, act] : [el("p", "muted", "None is lined up yet.")]));
+    if (at) at = list.find(x => x.view === at.view);
+    if (!at && v.start && list.length) at = v.start(list);
+    const open = rg.button("", "Open the clip here", "Open the whole clip at the moment of the frame shown", () => { if (here() && at && at.at_ms != null) v.open(at); }), act = el("div", "rg-acts"); act.append(open); open.disabled = !at || at.at_ms == null;
+    const cells = v.few(list.map(x => [x.view, siUrl(s, x, SI.level, SI_CELL), x.at_ms == null ? "Photo" : "▶ " + swClock(x.at_ms), x.at_ms == null ? "Show the photo" : x.own ? "Show the still the site has of this day" : "Show this frame", siEdge(s, x, SI.level)]), at && at.view, name => {
+      if (!here() || !cells.isConnected) return;
+      at = list.find(x => x.view === name); v.peek(at); open.disabled = at.at_ms == null;
+      list.forEach((x, i) => buttons[i].setAttribute("aria-pressed", x === at));
+    });
+    const buttons = Array.from(cells.children || []), frames = [], controls = [];
+    list.forEach((x, i) => {
+      if (x.view !== said.photo && x.at_ms != null && x.day === day) frames.push(i);
+      const say = x.view === said.shown ? ["day's picture", "The time-lapse shows this one for the day"] : x.plainer ? ["sharper", "Higher focus score than the site’s still. Detail outside the crop can raise the score."] : null;
+      if (say) { const c = buttons[i], tag = el("i", "sw-tag", say[0]); c.append(tag); c.title += ". " + say[1]; c.setAttribute("aria-label", c.getAttribute("aria-label") + ", " + say[0]); }
+    });
+    if (frames.length >= 2) {
+      const level = SI.level, status = el("p", "muted sw-crop");
+      status.setAttribute("role", "status");
+      let detail = false, clear = () => {};
+      const sort = lpSeg(rg, "Order of video stills", [[false, "Original order", "Restore this day’s order"], [true, "Crop detail", "Compare edges and coverage in the current crop"]], () => detail, async on => {
+        if (!here() || !cells.isConnected || SI.level !== level || on === detail) return;
+        const mine = ++turn, live = () => mine === turn && here() && cells.isConnected && SI.level === level;
+        detail = on; sort.mark();
+        if (!on) { clear(); cells.replaceChildren(...buttons); status.textContent = ""; return; }
+        status.textContent = "Comparing this day’s crops…";
+        const scores = await Promise.all(frames.map(i => swCropRead(buttons[i].querySelector("img"), list[i].fit, s.window[level], live)));
+        if (!live()) return;
+        const ranked = frames.map((slot, i) => ({slot, score: scores[i]})).filter(x => x.score != null);
+        if (ranked.length < 2) { detail = false; sort.mark(); status.textContent = "Too few clear crops to compare. Original order kept."; return; }
+        const movable = x => list[x.slot].view !== said.shown, slots = ranked.filter(movable).map(x => x.slot);
+        ranked.sort((a, b) => b.score - a.score);
+        const order = buttons.slice(), first = buttons[ranked[0].slot], label = first.getAttribute("aria-label"), tag = el("i", "sw-tag sw-detail-tag", "Detail 1");
+        first.append(tag); first.setAttribute("aria-label", label + ", first by crop detail");
+        clear = () => { tag.remove(); first.setAttribute("aria-label", label); };
+        ranked.filter(movable).forEach((x, i) => { order[slots[i]] = buttons[x.slot]; }); cells.replaceChildren(...order);
+        status.textContent = ranked.length + " frames compared by edge detail and coverage." + (slots.length < list.length ? " The day’s picture, photos and unscored frames stay in place." : "");
+      });
+      sort.classList.add("sw-detail"); controls.push(sort, status);
+    }
+    box.replaceChildren(title, ...(said.stills.length ? [...controls, cells, act] : [el("p", "muted", "None is lined up yet.")]));
   };
-  const has = SW_BEST.get(key); if (has) draw(has.said); else box.append(el("h3", "", "Best stills of this day's clips"));
-  if (!has || has.of !== s) api("/api/sites/stills?site=" + encodeURIComponent(s.id) + "&day=" + day + (BR.fenced ? "&fenced=1" : "")).then(d => {
-    const now = v.site(); if (!now || now.id !== s.id) return; s = now; SW_BEST.set(key, {of: s, said: d}); if (!has || JSON.stringify(has.said) !== JSON.stringify(d)) draw(d);
-  }).catch(e => { if (!has) box.append(el("p", "muted", e.message)); });
+  const has = SW_BEST.get(key), cached = has && has.of === s ? has.said : null;
+  if (cached) draw(cached); else box.append(el("h3", "", "Best stills of this day's clips"));
+  api("/api/sites/stills?site=" + encodeURIComponent(s.id) + "&day=" + day + (fenced ? "&fenced=1" : "")).then(d => {
+    if (!here()) return;
+    SW_BEST.set(key, {of: s, said: d});
+    if (!cached || JSON.stringify(cached) !== JSON.stringify(d)) draw(d);
+  }).catch(e => { if (here()) box.append(el("p", "muted", e.message)); });
   return box;
 }
 // The player in a site's own view, in place of the picture stepped through and its strip. `v` is that view: its parts, its site, and what it can do.
@@ -188,6 +304,12 @@ function swSite(rg, v) {
   pic.append(...days, wait); wait.setAttribute("role", "status"); film.setAttribute("role", "status"); rail.type = "range"; rail.min = 0; rail.step = 1; rail.max = 0; rail.value = 0; rail.setAttribute("aria-label", "Moment of the video");
   const brief = () => (v.site() || {}).sweeps, there = () => Boolean(brief());
   const run = rg.button("sw-go", "Play", "Play or pause (space)", () => play()), prev = rg.button("", "‹", "One frame back (←)", () => step(-1)), next = rg.button("", "›", "One frame on (→)", () => step(1));
+  const coverage = el("div", "sw-coverage"), caption = el("p", "muted");
+  const overlap = () => shown && d && d.ready && d.mark === shown.mark && d.how === "steadied" && d.timed && !SW.apart && SW.how === d.how && d.overlap;
+  const jump = rg.button("sw-overlap", "Most overlap", "Pause near the middle of the half second with the largest shared area", () => {
+    const hit = overlap(); if (!hit) return; play(false); seek(hit.frame);
+  });
+  coverage.append(jump, caption);
   const speeds = lpSeg(rg, "Speed", [[.25, "¼×", "A quarter of the real pace"], [.5, "½×", "Half the real pace"], [1, "1×", "The real pace"], [2, "2×", "Twice the real pace"]], () => SW.speed, x => { SW.speed = x; speeds.mark(); keep(); if (video) video.playbackRate = x; });
   const ways = lpSeg(rg, "How the clips are drawn", [["steadied", "Steadied", SW_NOTE.steadied + " (N)"], ["filmed", "As filmed", SW_NOTE.filmed + " (N)"]], () => SW.how, x => way(x));
   const times = lpSeg(rg, "How the clips are timed", [[false, "Together", SW_TIMED], [true, "Each whole", SW_APART]], () => SW.apart || Boolean(d && !d.alike), x => { SW.apart = x; times.mark(); load(); });
@@ -208,8 +330,8 @@ function swSite(rg, v) {
   function tick() { frame = 0; if (!on || !playing || !shown || !pic.isConnected) return; if (!video.seeking && !dragging) tells(); frame = requestAnimationFrame(tick); }
   // The day and the clip's own moment over each side, and where the video is.
   function tells(k = sought ?? at()) {
-    if (!shown) return; const ms = k * 1000 / shown.rate, says = (k / shown.rate).toFixed(1) + " of " + (shown.count / shown.rate).toFixed(1) + " s"; if (!dragging) lpPut(rail, {value: String(k)}); lpPut(clock, {textContent: says}); if (!playing) lpPut(rail, {"aria-valuetext": says});
-    shown.sides.forEach((side, i) => { lpPut(days[i].lastChild, {textContent: "clip at " + swClock(swAt(side, ms)) + (side.way < 0 ? " · backward" : "")}); });
+    if (!shown) return; const says = (k / shown.rate).toFixed(1) + " of " + (shown.count / shown.rate).toFixed(1) + " s"; if (!dragging) lpPut(rail, {value: String(k)}); lpPut(clock, {textContent: says}); if (!playing) lpPut(rail, {"aria-valuetext": says});
+    shown.sides.forEach((side, i) => { lpPut(days[i].lastChild, {textContent: "clip at " + swClock(swMoment(shown, i, k)) + (side.way < 0 ? " · backward" : "")}); });
   }
   // A browser may hold on to an address that failed, so after a failure each video has one not tried before.
   const url = x => { const u = scopedUrl("/views/" + x.id + "-sweep-" + x.mark + ".mp4"); u.searchParams.set("t", TOKEN); if (failed) u.searchParams.set("try", failed); if (BR.fenced) u.searchParams.set("fenced", "1"); return u.href; };
@@ -223,9 +345,11 @@ function swSite(rg, v) {
     it.muted = true; it.playsInline = true; it.loop = true; it.preload = "auto"; it.disablePictureInPicture = true; it.setAttribute("aria-label", "Clips side by side"); pic.prepend(it);
     it.onerror = () => { if (late()) return; failed++; want = null; gone(it); lpPut(wait, {textContent: "This video could not be shown."}); again.hidden = false; };
     const ready = () => {
-      if (late()) return; want = null; const old = video; video = it; shown = {...x}; if (!same) sought = null; it.classList.remove("next"); if (old) gone(old);
+      if (late()) return;
+      if (same && sought != null && Math.abs(it.currentTime - middle(sought)) > .4 / shown.rate) { it.currentTime = middle(sought); return; }
+      want = null; const old = video; video = it; shown = {...x}; if (!same) sought = null; it.classList.remove("next"); if (old) gone(old);
       it.onseeked = () => { if (it !== video) return; if (sought != null && Math.abs(it.currentTime - middle(sought)) > .4 / shown.rate) it.currentTime = middle(sought); else if (!playing) tells(); };
-      rail.max = shown.count - 1; drawn(); if (playing) play(true);
+      rail.max = shown.count - 1; drawn(); if (playing && !dragging) play(true);
     };
     it.onloadeddata = () => { if (late()) return; it.onloadeddata = null; const now = !same ? 0 : sought != null ? middle(sought) : video.currentTime; if (now > 0) { it.onseeked = ready; it.currentTime = now; } else ready(); };
     it.src = url(x);
@@ -237,13 +361,16 @@ function swSite(rg, v) {
   // What was asked for, as it was read last, and what stands on the stage.
   function about() {
     speeds.mark(); ways.mark(); times.mark(); if (!on) return; const busy = Boolean((SW.films[v.site().id] || {}).making);
+    const hit = overlap(); coverage.hidden = !hit;
+    if (hit) lpPut(caption, {textContent: "Near " + middle(hit.frame).toFixed(2) + " s, both fitted frames cover about " + hit.percent + "% of the same crop for at least ½ s."});
     [run, prev, next, rail].forEach(x => lpPut(x, {disabled: !shown})); lpPut(save, {disabled: !shown || !d || shown.mark !== d.mark || busy}); if (!d) return;
     const says = d.days.map(x => x.day).join(); picks.forEach((s, i) => { if (s.dataset.says !== says) { s.dataset.says = says; s.replaceChildren(...d.days.map(x => { const o = el("option", "", lpDate(x.day)); o.value = x.day; return o; })); } lpPut(s, {value: (i ? d.second : d.first) || "", disabled: d.days.length < 2}); });
     times.querySelectorAll("button").forEach(b => { lpPut(b, {disabled: !d.alike}); }); lpPut(pairs, {hidden: d.pairs.length < 2, textContent: "Passes " + (d.pairs.findIndex(p => p.id === d.pair) + 1) + " of " + d.pairs.length});
-    const long = (d.pairs.find(p => p.id === d.pair) || {}).seconds;
-    lpPut(note, {textContent: (d.alike && long ? "The two travel over the place together for " + long.toFixed(1) + " s. " : "") + SW_NOTE[SW.how] + (d.second && !d.alike ? " These two passes do not travel over the place alike, so each plays by itself." : "")});
-    info.forEach((box, i) => { const side = (shown || d).sides[i]; lpRedraw(box, side ? [side.day, side.from_ms, side.to_ms, side.way, side.pace, side.pixels] : null, () => { if (!side) return []; const act = el("div", "rg-acts");
-      act.append(rg.button("", "Open the clip here", "Open the whole clip at this moment", () => { const side = (shown || d).sides[i], ms = shown ? swAt(side, (sought ?? at()) * 1000 / shown.rate) : side.from_ms; play(false); v.open({view: side.view, source: side.source, at_ms: Math.round(ms), day: side.day, when: side.when}); }));
+    const visible = shown || d, first = visible.sides[0], long = (first.to_ms - first.from_ms) / 1000;
+    lpPut(note, {textContent: (visible.timed && long ? "The two travel over the place together for " + long.toFixed(1) + " s. " : "") + SW_NOTE[visible.how] + (visible.second && !visible.alike ? " These two passes do not travel over the place alike, so each plays by itself." : "")});
+    info.forEach((box, i) => { const side = visible.sides[i]; lpRedraw(box, side ? [side.day, side.from_ms, side.to_ms, side.way, side.pace, side.pixels] : null, () => { if (!side) return []; const act = el("div", "rg-acts");
+      act.append(rg.button("", "Open the clip here", "Open the whole clip at this moment", () => { const side = (shown || d).sides[i], ms = shown ? swMoment(shown, i, sought ?? at()) : side.from_ms; play(false); v.open({view: side.view, source: side.source, at_ms: Math.round(ms), day: side.day, when: side.when}); }));
+      act.append(rg.button("sw-day-stills", "Best stills", "See the video frames for " + lpDate(side.day), () => v.stills(side.day)));
       return [el("h3", "", lpDate(side.day)), el("p", "", "Clip from " + swClock(side.from_ms) + " to " + swClock(side.to_ms) + (side.way < 0 ? ", played backward" : "") + (side.pace && Math.abs(side.pace - 1) >= .05 ? ", at " + side.pace + " times its own pace" : "") + "."), el("p", "muted", "The clip has " + side.pixels.toLocaleString() + " pixels across what is shown."), act]; }); });
     lpRedraw(extra, [d.waits, d.lining], () => d.waits ? [el("p", "muted", (d.waits === 1 ? "One more pass" : d.waits.toLocaleString() + " more passes") + (d.lining ? " being lined up…" : " not lined up yet."))] : []);
   }
@@ -265,6 +392,8 @@ function swSite(rg, v) {
   // Asked again until the video is there. An answer to what was asked before is let go, and what stands on the stage stays until the next can take its place.
   // The days and passes are settled by the first answer. Passes that are lined up later add days to choose from, and change nothing on the stage.
   async function load(retry) {
+    coverage.hidden = true;
+    if (want) { gone(want.video); want = null; }
     const mine = ++reads, s = v.site(), apart = SW.apart, how = SW.how, going = () => mine === reads && on && v.root.isConnected; let lost = 0, stood = false; again.hidden = true;
     for (;;) {
       let x = null; const q = new URLSearchParams({site: s.id, how, ...(apart ? {apart: 1} : {}), ...(BR.fenced ? {fenced: 1} : {}), ...(retry ? {again: 1} : {}), ...Object.fromEntries(Object.entries(ask || {}).filter(([, value]) => value))});
@@ -281,10 +410,10 @@ function swSite(rg, v) {
   function clear() { reads++; playing = dragging = false; cancelAnimationFrame(frame); frame = 0; if (want) gone(want.video); if (video) gone(video); want = video = shown = d = sought = null; wait.textContent = clock.textContent = ""; days.forEach(x => x.replaceChildren()); rail.value = 0; lpPut(run, {textContent: "Play"}); }
   function enter() {
     if (on) return; v.alone(); v.stop(); on = true; ask = SW.picked[v.site().id] || null; SW.filmed = () => { if (on) films(); }; clear(); playing = !lpCalm(); lpPut(run, {textContent: playing ? "Pause" : "Play"}); again.hidden = pairs.hidden = true;
-    v.root.classList.add("sweeps"); v.strip.replaceWith(bar); v.stage.classList.remove("two"); v.stage.replaceChildren(pic); [...info, extra].forEach(x => lpRedraw(x, null, () => [])); v.info.replaceChildren(...info, extra); v.info.scrollTop = 0; films(); keep(); load();
+    v.root.classList.add("sweeps"); v.strip.replaceWith(bar); v.stage.classList.remove("two"); v.stage.replaceChildren(pic); [...info, extra].forEach(x => lpRedraw(x, null, () => [])); v.info.replaceChildren(coverage, ...info, extra); v.info.scrollTop = 0; films(); keep(); load();
   }
   function leave() { if (!on) return false; const view = last(); on = false; clear(); keep(); SW.filmed = null; v.root.classList.remove("sweeps"); bar.replaceWith(v.strip); v.back(view ? {view} : null); return true; }
-  const last = () => d ? d.sides[d.sides.length - 1].view : null;
+  const last = () => { const both = (shown || d || {}).sides; return both ? both[both.length - 1].view : null; };
   rail.oninput = () => { dragging = true; if (playing) video.pause(); seek(+rail.value); }; rail.onchange = () => { dragging = false; if (playing) play(true); }; rail.addEventListener("pointerup", () => rail.blur());
   rail.onkeydown = e => { if (e.key === " " || e.key === "Escape") { e.preventDefault(); e.stopPropagation(); rail.blur(); if (e.key === " ") play(); } };
   pic.onclick = () => play();

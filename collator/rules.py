@@ -28,9 +28,9 @@ import re
 import shlex
 
 from . import ROOT, product_name
-from .fsutil import write_text_atomic
+from .fsutil import read_json, write_text_atomic
 from .sources import list_sources
-from .workspace import Workspace
+from .workspace import EMBEDDED_PROFILE, Workspace, WorkspaceError
 
 ASSISTANT_ENV = "COLLATOR_ASSISTANT"
 
@@ -136,6 +136,7 @@ It is made from the record each time, so it is never out of date; no state file 
 
 5. Every change goes through a command with `--why "..."`, such as `collator record add`, `record set`,
    `record quote`, `record retire`. Never edit `records/`, `sources/`, `drafts/`, or `receipts/` by hand.
+   Leave `workspace.json` and the workspace's profile to the person.
 6. Before anything leaves (a filing, a letter, a manuscript), run `collator check <draft> --to <who it is for>`,
    fix every item marked stop, and tell the person about every item marked check. Never say more than what a
    passage cites says: keep its hedges ("may", "suggested"), and say who said what rests on someone's own account.
@@ -202,7 +203,7 @@ def _has_fenced_log_entries(ws: Workspace) -> bool:
     return False
 
 
-def claude_settings(ws: Workspace) -> dict:
+def claude_settings(ws: Workspace, *, metas=None, destination=None) -> dict:
     deny = [
         "Read(./text/fenced/**)",
         "Read(./private-terms.txt)",
@@ -212,11 +213,14 @@ def claude_settings(ws: Workspace) -> dict:
         "Edit(./drafts/**)",
         "Edit(./receipts/**)",
         "Edit(./workspace.json)",
+        f"Edit(./{EMBEDDED_PROFILE})",
         "Edit(./private-terms.txt)",
         "Edit(./public-terms.txt)",
         "Edit(./viewers.jsonl)",
     ]
-    protected = [m["id"] for m in list_sources(ws) if _ai_or_unknown(ws, m.get("fences") or ()) or m.get("table")]
+    if metas is None:
+        metas = list_sources(ws)
+    protected = [m["id"] for m in metas if _ai_or_unknown(ws, m.get("fences") or ()) or m.get("table")]
     if protected or _has_fenced_log_entries(ws):
         deny.append("Read(./records/log.jsonl)")
         # The person's own check of a draft, and its citation map, name and quote what is fenced; so can a receipt.
@@ -228,16 +232,16 @@ def claude_settings(ws: Workspace) -> dict:
     return {
         "permissions": {"deny": deny},
         "env": {ASSISTANT_ENV: "1", "COLLATOR_BY": "assistant"},
-        "hooks": {"SessionStart": [{"hooks": [brief_hook(ws)]}]},
+        "hooks": {"SessionStart": [{"hooks": [brief_hook(ws, destination=destination)]}]},
     }
 
 
-def brief_hook(ws: Workspace) -> dict:
+def brief_hook(ws: Workspace, *, destination=None) -> dict:
     """The session-start hook: the brief, for an assistant, from this copy of Collator."""
     exe = shlex.quote(str(ROOT / "bin" / "collator"))
     return {
         "type": "command",
-        "command": f"{exe} brief --for assistant -w {shlex.quote(str(ws.root))} 2>&1 || echo 'collator brief did not run: "
+        "command": f"{exe} brief --for assistant -w {shlex.quote(str(destination or ws.root))} 2>&1 || echo 'collator brief did not run: "
                    "run it by hand before stating any date, figure, or status.'",
         "timeout": 60,
         "statusMessage": "Printing the brief: deadlines, handling rules, and coverage, from the record",
@@ -256,9 +260,25 @@ def settings_name(ws: Workspace, metas) -> bool:
     return closed.issubset(re.findall(r"/sources/(src-[0-9a-f]{12})/", text))
 
 
-def write(ws: Workspace):
+def write_source_settings(ws: Workspace, metas=None):
+    """Update access while the source lock is held. A store query would try to recover again."""
+    folder = ws.root / ".claude"
+    if folder.is_symlink():
+        raise WorkspaceError("The assistant settings folder cannot be a link.")
+    owner = Workspace(ws.root, ws.config, ws.profile.stored)
+    if metas is None:
+        metas = (read_json(path) for path in sorted(ws.sources_dir.glob("src-*/meta.json")))
+    settings = claude_settings(owner, metas=metas)
+    write_text_atomic(folder / "settings.json", json.dumps(settings, indent=2) + "\n")
+
+
+def write(ws: Workspace, *, destination=None):
+    """During restore the settings name the final location, while the files still live in staging."""
+    metas = None
+    if destination is not None:
+        metas = (read_json(path) for path in sorted(ws.sources_dir.glob("src-*/meta.json")))
     paths = [ws.root / "AGENTS.md", ws.root / "CLAUDE.md", ws.root / ".claude" / "settings.json"]
     write_text_atomic(paths[0], agents_md(ws))
     write_text_atomic(paths[1], "@AGENTS.md\n")
-    write_text_atomic(paths[2], json.dumps(claude_settings(ws), indent=2) + "\n")
+    write_text_atomic(paths[2], json.dumps(claude_settings(ws, metas=metas, destination=destination), indent=2) + "\n")
     return paths

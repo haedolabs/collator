@@ -53,7 +53,7 @@ final class Clip {
         (beat, long) = (1000 / rate, asset.duration.seconds * 1000)
     }
 
-    private func open(_ from: Double, _ to: Double?) throws {
+    private func open(_ from: Double) throws {
         reader?.cancelReading()
         held = []
         ended = false
@@ -63,7 +63,7 @@ final class Clip {
         guard made.canAdd(out) else { throw SweepError.clip }
         made.add(out)
         let start = CMTime(value: CMTimeValue(max(0, from) * 1000), timescale: 1_000_000)
-        made.timeRange = CMTimeRange(start: start, end: to.map { CMTime(value: CMTimeValue($0 * 1000), timescale: 1_000_000) } ?? .positiveInfinity)
+        made.timeRange = CMTimeRange(start: start, end: .positiveInfinity)
         guard made.startReading() else { throw SweepError.clip }
         (reader, output) = (made, out)
     }
@@ -80,18 +80,20 @@ final class Clip {
 
     /// The frame nearest a moment. `back` says that earlier ones follow: they are then read a stretch at a time.
     func frame(_ ms: Double, back: Bool) throws -> (ms: Double, pixels: CVPixelBuffer) {
-        if let first = held.first, let last = held.last, ms >= first.ms - beat / 2, ms <= last.ms + 1000, !(back && ms > last.ms + beat) {
-            while held.last!.ms < ms, next() { if !back, held.count > 2 { held.removeFirst(held.count - 2) } }
-        } else if back {
-            var reach = 700.0
-            repeat {  // a frame that is held long has none in the stretch before it
-                try open(ms - reach, ms + 2 * beat)
-                while next() {}
+        if held.isEmpty || ms < held[0].ms || ms > held.last!.ms + (back ? beat : 1000) {
+            var reach = back ? 700.0 : 3 * beat
+            while true {
+                let start = max(0, ms - reach)
+                try open(start)
+                if start == 0 { break }
+                // A range can retime its first sample to the seek boundary. Get a genuine predecessor even across a long hold.
+                _ = output?.copyNextSampleBuffer()
+                if next(), held[0].ms <= ms { break }
                 reach *= 4
-            } while (held.first?.ms ?? .infinity) > ms + beat && ms - reach / 4 > 0
-        } else {
-            try open(ms - 3 * beat, nil)
-            while (held.last?.ms ?? -1) < ms, next() { if held.count > 2 { held.removeFirst() } }
+            }
+        }
+        while (held.last?.ms ?? -1) < ms, next() {
+            if !back, held.count > 2 { held.removeFirst(held.count - 2) }
         }
         guard let best = held.min(by: { abs($0.ms - ms) < abs($1.ms - ms) }) else { throw SweepError.frame }
         return best
@@ -191,7 +193,9 @@ func film(_ data: Data) throws -> [String: Any] {
     var rate = Double(job.rate)
     if job.rate == 0 { rate = min(clips[0].rate, 120); while rate > 61 { rate /= 2 }; rate = max(5, rate.rounded()) }
     let named = job.panes.contains { $0.title != nil }, band = named ? Int(Double(min(w, h)) * 0.13) & ~1 : 0
-    let W = n * w + (n - 1) * job.gap, H = h + band, count = max(1, Int((job.seconds * rate).rounded()))
+    let W = n * w + (n - 1) * job.gap, H = h + band
+    // Count every sample before the end of the clock. The last hold can be shorter than half a frame.
+    let offset = 0.01, count = max(1, Int(((1000 * job.seconds - offset) * rate / 1000).rounded(.up)))
     let ground = CIImage(color: CIColor(red: 0.067, green: 0.067, blue: 0.063, colorSpace: screen)!).cropped(to: CGRect(x: 0, y: 0, width: W, height: H))
     let tone = CGFloat(job.empty) / 255, blank = CIImage(color: CIColor(red: tone, green: tone, blue: tone, colorSpace: screen)!).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
     let none = try job.panes.map { pane in try words(w, h, [(pane.none ?? "", CGFloat(min(w, h)) * 0.04, false, 0.95, 0, CGFloat(h) * 0.49, true)], tone) }
@@ -221,7 +225,7 @@ func film(_ data: Data) throws -> [String: Any] {
 
     /// The moment of its clip that a pane shows in a frame of the video, or none.
     func moment(_ pane: Job.Pane, _ k: Int) -> Double? {
-        let at = 1000 * Double(k) / rate + 0.01
+        let at = 1000 * Double(k) / rate + offset
         return pane.clock.first { $0.from <= at && at < $0.to }.map { $0.at + ($0.till - $0.at) * (at - $0.from) / ($0.to - $0.from) }
     }
     var shown = [[Any]](repeating: [], count: n)

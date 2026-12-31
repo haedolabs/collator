@@ -150,7 +150,8 @@ def set_rule(ws: Workspace, items, level: Optional[str] = None, observed_by: Opt
             if had == rule:
                 continue
             entry = {"op": OP, "record": PREFIX + t, "target": t, "basis": rule, "why": why, "by": R.who(by), "at": now_utc()}
-            out.append(R._append(ws, entry))
+            out.append(entry)
+        out = R._append_batch(ws, out)
     if not out:
         raise BasisError("Nothing would change.")
     return out

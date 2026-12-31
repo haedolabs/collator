@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,30 @@ def run_cli(*args):
 
 
 class ResultsTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "JavaScriptCore")
+    def test_a_removed_result_never_opens_another_report(self):
+        from test_page_lapse import scripted
+
+        result = scripted("", (), """
+            const window = {addEventListener() {}}, opened = [], shown = [];
+            const STATE = {workspace: {results: [{id: "first"}, {id: "second"}]}};
+            const el = (tag, cls, text) => ({text, append() {}, setAttribute() {}});
+            const tab = () => ({top: el(), v: {isConnected: true, append(...nodes) { shown.push(...nodes); }}});
+            const tabLink = key => ({href: "#" + key});
+            const api = async url => { opened.push(url); throw Error("stop before framing"); }, say = () => {};
+        """ + PR.JS + """
+            await resultsView("removed");
+            const stale = [opened.length, shown.map(x => x.text || x.href)];
+            await resultsView("");
+            await resultsView("second");
+            STATE.workspace.results = [];
+            shown.length = 0;
+            await resultsView("removed");
+            return [stale, opened, shown.map(x => x.href).filter(Boolean)];
+        """, waits=True)
+        self.assertEqual(result, [[0, ["This result is unavailable.", "#results"]],
+                                  ["/api/results/page?id=first", "/api/results/page?id=second"], []])
+
     def setUp(self):
         cache = TempCache()
         cache.__enter__()

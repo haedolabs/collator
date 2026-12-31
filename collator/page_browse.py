@@ -8,10 +8,15 @@ person asks for it, the rule `show` follows.
 from __future__ import annotations
 
 import base64
+import hashlib
+import os
 import re
+import sys
 import threading
+from collections import namedtuple
+from datetime import date
 
-from . import CollatorError, media, photo_pairs, sources
+from . import CollatorError, media, media_catalog, photo_pairs, playback, sources
 from .fsutil import write_bytes_atomic
 from .locators import SOURCE_ID_RE
 
@@ -42,32 +47,158 @@ def _noted(row) -> str:
     return " · ".join(str(x) for x in (row.get("label"), None if row.get("region") == "unknown" else row.get("region"), traits, row.get("detail_id")) if x)
 
 
+def _describe(sid, item, names):
+    capture, words = item["capture"], []
+    for frame in item["frames"].values():
+        words.append(_said(frame.get("description")))
+        for row in frame["observations"]:
+            if row["status"] != "rejected":
+                row = media.called(row, names)
+                words += [_noted(row), *row.get("recorded", {}).values()]
+    for heard in item.get("speech", {}).values():
+        words += [s["text"] for s in heard["segments"]]
+    return {"id": sid, "kind": capture["media_type"], "taken": capture["captured_at"], "subject": capture["subject"],
+            "width": capture["width"], "height": capture["height"], "ms": capture.get("duration_ms"),
+            "words": " ".join(dict.fromkeys(w for w in words if w)).casefold()}
+
+
+def _order(row):
+    return row["taken"] is None, row["taken"] or "", row["name"], row["id"]
+
+
 def listing(ws, fenced=False, state=None) -> dict:
     """One row for each registered photo and clip, oldest first; an undated one comes last."""
     metas, names = {m["id"]: m for m in sources.list_sources(ws)}, media.names(ws)
     items, withheld = [], 0
     for sid, item in (media._state(ws) if state is None else state).items():
-        meta, capture = metas.get(sid), item["capture"]
+        meta = metas.get(sid)
         if meta is None or meta.get("superseded_by"):
             continue
-        if _held(ws, meta) and not fenced:
+        if _held(ws, meta) and (not fenced or ws.profile.view_key):
             withheld += 1
             continue
-        words = []
-        for frame in item["frames"].values():
-            words.append(_said(frame.get("description")))
-            for row in frame["observations"]:
-                if row["status"] != "rejected":
-                    row = media.called(row, names)
-                    words += [_noted(row), *row.get("recorded", {}).values()]
-        for heard in item.get("speech", {}).values():
-            words += [s["text"] for s in heard["segments"]]
-        items.append({"id": sid, "kind": capture["media_type"], "taken": capture["captured_at"], "subject": capture["subject"],
-                      "name": meta["original_name"], "width": capture["width"], "height": capture["height"],
-                      "ms": capture.get("duration_ms"), "marks": meta["fences"],
-                      "words": " ".join(dict.fromkeys(w for w in words if w)).casefold()})
-    items.sort(key=lambda r: (r["taken"] is None, r["taken"] or "", r["name"], r["id"]))
+        items.append(dict(_describe(sid, item, names), name=meta["original_name"], marks=meta["fences"]))
+    items.sort(key=_order)
     return {"items": items, "withheld": withheld}
+
+
+_catalog_lock = threading.Lock()
+_catalog = {}
+_CACHE_BYTES = 96 * 1024 * 1024
+
+
+_Row = namedtuple("_Row", "id kind taken subject width height ms name marks words")
+
+
+def _matches(row, words):
+    return all(w in row.words or w in row.name.casefold() for w in words)
+
+
+def _display_order(row):
+    return row.taken is None, row.taken or "", row.name, row.id
+
+
+def _catalog_rows(ws, fenced, words):
+    """Keep one owner's last catalog in memory. A rebuild can reuse log sequence numbers."""
+    with media_catalog.snapshot(ws) as con, _catalog_lock:
+        info = dict(con.execute("select key, value from meta"))
+        renamed, = con.execute("select max(seq) from log_index where record >= ? and record < ?",
+                               (media.NAMES, media.NAMES + chr(0x10ffff))).fetchone()
+        scope = ws.root, info["media_generation"], fenced, ws.profile.view_key, renamed
+        key = scope, info.get("log_tail"), info["journal_offset"]
+        if key == _catalog.get("key"):
+            rows, withheld, revision, subjects = _catalog["result"]
+            if not words:
+                return rows, len(rows), withheld, revision, subjects
+            if len(_catalog["rows"]) == len(rows):
+                return [row for row in rows if _matches(row, words)], len(rows), withheld, revision, subjects
+        shown, withheld = media_catalog.visible(ws, con, fenced)
+        previous = _catalog.get("rows", {}) if scope == _catalog.get("scope") else {}
+        rows, saved, subjects, hits = [], {}, set(), []
+        # Reserve the sorted display rows separately so a single long transcript cannot evict them.
+        text_left = _CACHE_BYTES // 8
+        display_left = _CACHE_BYTES - text_left
+        digest = hashlib.sha256(repr((scope, withheld)).encode())
+        for sid, summary in media_catalog.summaries(ws, con, shown, previous, _describe):
+            seq, name, marks = shown[sid]
+            if isinstance(summary, _Row):
+                row = summary._replace(name=name, marks=tuple(marks))
+            else:
+                row = _Row(**summary, name=name, marks=tuple(marks))
+            subjects.add(row.subject)
+            digest.update(repr((sid, seq, name, marks)).encode())
+            matched = words and _matches(row, words)
+            # Include the index entry, sequence number, tuple and list references in the allowance.
+            display_left -= 192 + sys.getsizeof(row) + sum(map(sys.getsizeof, row[:-1])) + sum(map(sys.getsizeof, marks))
+            size = sys.getsizeof(row.words)
+            if display_left >= 0 and size <= text_left:
+                text_left -= size
+                saved[sid] = seq, row
+            else:
+                row = row._replace(words=None)
+            rows.append(row)
+            if matched:
+                hits.append(row)
+        rows.sort(key=_display_order)
+        revision, subjects = digest.hexdigest(), sorted(subjects)
+        if not ws.profile.view_key:
+            _catalog.clear()
+            _catalog.update(scope=scope, rows=saved)
+            if display_left >= 0:
+                _catalog.update(key=key, result=(rows, withheld, revision, subjects))
+        if words:
+            hits.sort(key=_display_order)
+        return hits if words else rows, len(rows), withheld, revision, subjects
+
+
+def _number(value, minimum, maximum=None):
+    if not re.fullmatch(r"[0-9]{1,18}", str(value)):
+        raise CollatorError("Give a whole number for the page size and offset.")
+    number = int(value)
+    if number < minimum or (maximum is not None and number > maximum):
+        raise CollatorError("Give a page size from 1 to 500 and an offset of zero or more.")
+    return number
+
+
+def browse(ws, query):
+    fenced = query.get("fenced") == "1" and not ws.profile.view_key
+    if "limit" not in query:
+        return listing(ws, fenced)
+    limit = _number(query["limit"], 1, 500)
+    offset = _number(query.get("offset", 0), 0)
+    kind, subject, order = query.get("kind"), query.get("subject"), query.get("order") or "old"
+    if (kind and kind not in ("image", "video")) or order not in ("old", "new"):
+        raise CollatorError("Unknown media kind or order.")
+    start, end = query.get("from"), query.get("to")
+    for day in (start, end):
+        if day:
+            try:
+                if date.fromisoformat(day).isoformat() != day:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise CollatorError("Give dates as YYYY-MM-DD.") from None
+    words = query.get("q", "").casefold().split()
+    rows, total, withheld, revision, subjects = _catalog_rows(ws, fenced, words)
+    if query.get("revision", revision) != revision:
+        offset = 0
+    matched = rows
+    if kind or subject or start or end:
+        matched = [r for r in rows if (not kind or kind == r.kind) and (not subject or subject == r.subject)
+                   and (not start or (r.taken and r.taken[:10] >= start))
+                   and (not end or (r.taken and r.taken[:10] <= end))]
+    if order == "new":
+        stop = max(0, len(matched) - offset)
+        page = reversed(matched[max(0, stop - limit):stop])
+    else:
+        page = matched[offset:offset + limit]
+    items = []
+    for r in page:
+        item = r._asdict()
+        del item["words"]
+        item["marks"] = list(r.marks)
+        items.append(item)
+    return {"items": items, "withheld": withheld, "subjects": list(subjects), "total": total,
+            "matched": len(matched), "offset": offset, "revision": revision}
 
 
 def _known(ws, sid, fenced):
@@ -78,7 +209,7 @@ def _known(ws, sid, fenced):
     if item is None:
         raise CollatorError("not found")
     meta = sources.load_meta(ws, sid)
-    if _held(ws, meta) and not fenced:
+    if _held(ws, meta) and (not fenced or ws.profile.view_key):
         raise CollatorError("not found")
     return item, meta
 
@@ -86,10 +217,11 @@ def _known(ws, sid, fenced):
 def _beside(ws, sid, fenced) -> list:
     """The photo a person placed this microscope image with, or the microscope images placed with this photo."""
     out = []
-    for other in photo_pairs.beside(media._state(ws), sid):
+    state = media_catalog.related(ws, sid)
+    for other in photo_pairs.beside(state, sid):
         meta = sources.load_meta(ws, other)
-        if fenced or not _held(ws, meta):
-            capture = media._state(ws, other)[other]["capture"]
+        if (fenced and not ws.profile.view_key) or not _held(ws, meta):
+            capture = state[other]["capture"]
             out.append({"id": other, "name": meta["original_name"], **{key: capture[key] for key in ("width", "height")},
                         "kind": capture["media_type"], "taken": capture["captured_at"]})
     return out
@@ -105,10 +237,18 @@ def detail(ws, sid, fenced=False) -> dict:
                 for row in (media.called(row, names) for row in frame["observations"])]
         frames.append({"time_ms": frame.get("time_ms"), "description": _said(frame.get("description")), "observations": rows})
     frames.sort(key=lambda f: f["time_ms"] or 0)
+    try:
+        if capture["media_type"] == "video":
+            with playback.Clip(ws, sid, meta) as file:
+                size = os.fstat(file.fileno()).st_size
+        else:
+            size = sources.verified_original(ws, meta).stat().st_size
+    except OSError:
+        raise CollatorError("not found") from None
     return {"id": sid, "name": meta["original_name"], "kind": capture["media_type"], "taken": capture["captured_at"],
             "date_source": capture.get("date_source"), "subject": capture["subject"], "width": capture["width"],
             "height": capture["height"], "ms": capture.get("duration_ms"), "marks": meta["fences"], "sha256": meta["sha256"],
-            "size": sources.verified_original(ws, meta).stat().st_size, "frames": frames, "beside": _beside(ws, sid, fenced),
+            "size": size, "frames": frames, "beside": _beside(ws, sid, fenced),
             "speech": [s for heard in item.get("speech", {}).values() for s in heard["segments"]]}
 
 
@@ -145,8 +285,11 @@ def clip(ws, sid, fenced=False):
     item, meta = _known(ws, sid, fenced)
     if item["capture"]["media_type"] != "video":
         raise CollatorError("not found")
-    path = sources.verified_original(ws, meta)
-    return path, TYPES.get(path.suffix.lower(), "application/octet-stream")
+    try:
+        file = playback.Clip(ws, sid, meta)
+    except OSError:
+        raise CollatorError("not found") from None
+    return file, TYPES.get(file.path.suffix.lower(), "application/octet-stream")
 
 
 CSS = """
@@ -176,60 +319,123 @@ body:has(.br-view) #msg:not(:empty) { position: fixed; z-index: 21; left: 0; rig
 
 JS = r"""
 // Browse: every photo and clip in a grid by month, and a viewer with zoom, pan, turning, areas, labels, details, a slideshow, and two side by side.
-const BR = {items: [], shown: [], picked: new Set(), filters: {q: "", kind: "", subject: "", from: "", to: "", order: "old"}, size: 160, fenced: false, boxes: false, info: true};
+const BR = {picked: new Set(), filters: {q: "", kind: "", subject: "", from: "", to: "", order: "old"}, size: 160, fenced: false, boxes: false, info: true};
 const brUrl = (kind, id) => { const u = scopedUrl("/views/" + kind + "-" + id); u.searchParams.set("t", TOKEN); if (BR.fenced) u.searchParams.set("fenced", "1"); return u.href; };
 const brDay = t => t ? t.slice(0, 10) : "";
 const brMonth = t => t ? new Date(+t.slice(0, 4), +t.slice(5, 7) - 1, 1).toLocaleDateString(undefined, {month: "long", year: "numeric"}) : "No date";
 const brTime = ms => ms == null ? "" : Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
-function brChoose() {
-  const f = BR.filters, words = f.q.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  BR.shown = BR.items.filter(r => (!f.kind || r.kind === f.kind) && (!f.subject || r.subject === f.subject)
+// Older engines return the complete list, including the words to search.
+function brChoose(items, f) {
+  const words = f.q.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const rows = items.filter(r => (!f.kind || r.kind === f.kind) && (!f.subject || r.subject === f.subject)
     && (!f.from || (r.taken && brDay(r.taken) >= f.from)) && (!f.to || (r.taken && brDay(r.taken) <= f.to))
     && words.every(w => (r.words + " " + r.name.toLocaleLowerCase()).includes(w)));
-  if (f.order === "new") BR.shown.reverse();
+  return f.order === "new" ? rows.reverse() : rows;
+}
+const BR_LIMIT = 200;
+function brPages(first, read, changed) {
+  // The viewer can wrap to the last page without reading every intervening page into the grid.
+  const rows = [...first.items];
+  const pending = new Map();
+  let last = first;
+  const page = async offset => {
+    if (last.offset === offset) return last.items;
+    if (!pending.has(offset)) pending.set(offset, read(offset, first.revision).finally(() => pending.delete(offset)));
+    const d = await pending.get(offset);
+    if (d.revision !== first.revision || d.offset !== offset || !d.items.length) { changed(); return null; }
+    last = d;
+    return d.items;
+  };
+  return {rows, matched: first.matched,
+    async next() {
+      const offset = rows.length, items = await page(offset);
+      if (rows.length !== offset) return null;
+      if (items) rows.push(...items);
+      return items;
+    },
+    async at(index) {
+      if (rows[index]) return rows[index];
+      const offset = index - index % BR_LIMIT, items = await page(offset);
+      return items && items[index - offset];
+    }};
+}
+function brMonths(rows) {
+  const parts = [];
+  for (const r of rows) {
+    const month = r.taken ? r.taken.slice(0, 7) : "", last = parts[parts.length - 1];
+    if (!last || last.month !== month) parts.push({month, title: brMonth(r.taken), rows: [r]});
+    else last.rows.push(r);
+  }
+  return parts;
 }
 async function browseView() {
-  const {top, v} = tab("browse"), root = el("div", "br"); v.append(root); root.append(el("p", "muted", "Reading the photos…"));
-  let d; try { d = await api("/api/browse" + (BR.fenced ? "?fenced=1" : "")); } catch (e) { say(e.message); return; }
-  if (!root.isConnected) return;
-  BR.items = d.items; BR.picked.clear(); root.innerHTML = "";
+  const {top, v} = tab("browse"), root = el("div", "br"); v.append(root);
   const bar = el("div", "br-bar"), count = el("span", "muted");
+  count.setAttribute("role", "status");
+  let turn = 0, timer, legacy, shown = [];
   const control = (tag, key, label, props) => { const c = el(tag); Object.assign(c, props); c.setAttribute("aria-label", label); c.value = BR.filters[key];
-    c.oninput = () => { BR.filters[key] = c.value; draw(); }; bar.append(c); return c; };
+    c.oninput = () => { BR.filters[key] = c.value; return draw(key === "q"); }; bar.append(c); return c; };
   const options = (select, pairs) => pairs.forEach(([value, text]) => { const o = el("option", "", text); o.value = value; select.append(o); });
   control("input", "q", "Search names, descriptions and speech", {type: "search", placeholder: "Search names, descriptions, speech"});
   const kind = control("select", "kind", "Kind", {}); options(kind, [["", "Photos and clips"], ["image", "Photos"], ["video", "Clips"]]); kind.value = BR.filters.kind;
-  const subjects = [...new Set(d.items.map(r => r.subject))].sort();
-  if (subjects.length > 1) { const s = control("select", "subject", "Subject", {}); options(s, [["", "All subjects"], ...subjects.map(x => [x, x])]); s.value = BR.filters.subject; }
+  const subject = control("select", "subject", "Subject", {}); subject.hidden = true;
   control("input", "from", "From date", {type: "date"}); control("input", "to", "To date", {type: "date"});
   const order = control("select", "order", "Order", {}); options(order, [["old", "Oldest first"], ["new", "Newest first"]]); order.value = BR.filters.order;
   const size = el("input"); size.type = "range"; size.min = 90; size.max = 360; size.value = BR.size; size.setAttribute("aria-label", "Thumbnail size");
   size.oninput = () => { BR.size = +size.value; grid.size(); }; bar.append(size);
   const compare = el("button", "", "Compare two"); compare.title = "Command-click two pictures to compare them"; compare.disabled = true;
-  compare.onclick = () => brOpen(BR.shown.filter(r => BR.picked.has(r.id)), 0, true); bar.append(compare, count);
-  if (d.withheld || BR.fenced) { const b = el("button", "", BR.fenced ? "Hide fenced" : "Show " + d.withheld + " fenced"); b.onclick = () => { BR.fenced = !BR.fenced; browseView(); }; bar.append(b); }
+  compare.onclick = () => brOpen(shown.filter(r => BR.picked.has(r.id)), 0, true); bar.append(compare, count);
+  const fence = el("button"); fence.hidden = true;
+  fence.onclick = () => { BR.fenced = !BR.fenced; browseView(); }; bar.append(fence);
   const label = el("div", "lb-form"); top.append(bar, label);
   const grid = brGrid(v, root, () => {
     const n = BR.picked.size; compare.disabled = n !== 2; label.replaceChildren(); if (!n || !STATE.workspace.labels) return;
     const none = el("button", "", "Pick none"); none.onclick = () => { BR.picked.clear(); grid.repick(); };
     label.append(el("span", "", lbMany(n, "picture") + " picked"), lbAdder(async name => {
       const ids = [...BR.picked], d = await post("/api/labels/add", {ids, label: name, fenced: BR.fenced});
-      BR.items.forEach(r => { if (BR.picked.has(r.id)) r.words += " " + d.label.toLocaleLowerCase(); }); BR.picked.clear(); grid.repick();
+      if (!root.isConnected) return;
+      if (legacy) legacy.items.forEach(r => { if (ids.includes(r.id)) r.words += " " + d.label.toLocaleLowerCase(); });
+      BR.picked.clear(); grid.repick();
       label.replaceChildren(el("span", "muted", "“" + d.label + "” added to " + lbMany(d.added.length, "picture") + (d.already ? "; " + d.already + " had it" : "") + "."));
     }), none);
   });
-  const draw = () => {
-    brChoose(); count.textContent = BR.shown.length + " of " + BR.items.length; const parts = [];
-    BR.shown.forEach(r => { const m = brMonth(r.taken); if (!parts.length || parts[parts.length - 1].title !== m) parts.push({title: m, rows: []}); parts[parts.length - 1].rows.push(r); });
-    grid.draw(parts, 0, BR.shown);
+  const draw = (typing = false) => {
+    const mine = ++turn, here = () => mine === turn && root.isConnected;
+    clearTimeout(timer); say(""); BR.picked.clear(); compare.disabled = true; label.replaceChildren();
+    grid.draw([]); count.textContent = "Reading the photos…";
+    const filters = {...BR.filters, ...(BR.fenced ? {fenced: 1} : {})};
+    const read = (offset, revision) => api("/api/browse?" + new URLSearchParams({...filters, limit: BR_LIMIT, offset,
+      ...(revision == null ? {} : {revision})}));
+    const changed = () => { if (here()) { draw(); say("The list changed. Showing it from the beginning."); } };
+    const load = async () => {
+      if (!here()) return;
+      let d;
+      try { d = legacy || await read(0); }
+      catch (e) {
+        if (here()) { const retry = el("button", "", "Try again"); retry.onclick = () => draw(); count.replaceChildren(e.message + " ", retry); }
+        return;
+      }
+      if (!here()) return;
+      const subjects = d.subjects || [...new Set(d.items.map(r => r.subject))].sort();
+      if (filters.subject && !subjects.includes(filters.subject)) { BR.filters.subject = ""; return draw(); }
+      subject.hidden = subjects.length < 2 && !filters.subject;
+      subject.replaceChildren(); options(subject, [["", "All subjects"], ...subjects.map(x => [x, x])]); subject.value = filters.subject;
+      fence.hidden = !d.withheld && !BR.fenced; fence.textContent = BR.fenced ? "Hide fenced" : "Show " + d.withheld + " fenced";
+      const pages = d.matched == null ? null : brPages(d, read, changed);
+      if (!pages) legacy = d;
+      shown = pages ? pages.rows : brChoose(d.items, filters);
+      count.textContent = (pages ? d.matched : shown.length) + " of " + (pages ? d.total : d.items.length);
+      grid.draw(brMonths(shown), 0, shown, pages);
+    };
+    if (typing && !legacy) timer = setTimeout(load, 180); else return load();
   };
-  draw();
+  return draw();
 }
 // Pictures under titles, drawn a few hundred at a time as the scroller `v` comes near the end. Opened, one steps through its own
 // section, or through `all`. With `picks`, a command-click picks pictures, and `picks` is told of each change.
-function brGrid(v, box = v, picks = null) {
+function brGrid(v, box = v, picks = null, action = null) {
   const grid = el("div"), more = el("div"); box.append(grid, more); grid.style.setProperty("--br-size", BR.size + "px");
-  let parts = [], every = null, part = 0, next = 0, before = 0, cells = null;
+  let parts = [], every = null, pages = null, part = 0, next = 0, before = 0, cells = null;
   const cell = (r, rows, at) => {
     const c = el("button", "br-cell"); c.title = r.name + (r.taken ? " · " + r.taken.replace("T", " ").slice(0, 16) : ""); c.dataset.id = r.id;
     const img = el("img"); img.loading = "lazy"; img.alt = r.name; img.src = brUrl("thumb", r.id); c.append(img);
@@ -237,7 +443,7 @@ function brGrid(v, box = v, picks = null) {
     if (r.note) c.append(el("i", "", r.note));
     if (picks && BR.picked.has(r.id)) c.classList.add("picked");
     c.onclick = e => {
-      if (!picks || !(e.metaKey || e.ctrlKey || e.shiftKey)) return brOpen(rows, at);
+      if (!picks || !(e.metaKey || e.ctrlKey || e.shiftKey)) return brOpen(rows, at, false, action, pages);
       if (!BR.picked.delete(r.id)) BR.picked.add(r.id);
       c.classList.toggle("picked", BR.picked.has(r.id)); picks();
     };
@@ -246,14 +452,37 @@ function brGrid(v, box = v, picks = null) {
   const fill = (n = 200) => {
     while (n > 0 && part < parts.length) {
       const p = parts[part];
-      if (!next) { cells = el("div", "br-grid"); grid.append(el("div", "br-month", p.title), cells); }
-      if (next >= p.rows.length) { part++; before += next; next = 0; continue; }
-      cells.append(every ? cell(p.rows[next], every, before + next) : cell(p.rows[next], p.rows, next)); next++; n--;
+      if (!next && !(pages && part && parts[part - 1].month === p.month)) { cells = el("div", "br-grid"); grid.append(el("div", "br-month", p.title), cells); }
+      if (next < p.rows.length) {
+        cells.append(every ? cell(p.rows[next], every, before + next) : cell(p.rows[next], p.rows, next)); next++; n--;
+      }
+      if (next >= p.rows.length) { part++; before += next; next = 0; }
     }
   };
-  new IntersectionObserver((seen, watch) => { if (!more.isConnected) return watch.disconnect(); if (seen[0].isIntersecting && part < parts.length) { fill(); watch.unobserve(more); watch.observe(more); } }, {root: v, rootMargin: "800px"}).observe(more);
+  const watch = new IntersectionObserver(seen => {
+    if (!more.isConnected) return watch.disconnect();
+    if (!seen[seen.length - 1].isIntersecting) return;
+    watch.unobserve(more);
+    if (part < parts.length) { fill(); observe(); }
+    else if (pages && every.length < pages.matched) return extend(pages);
+  }, {root: v, rootMargin: "800px"});
+  const observe = () => { if (part < parts.length || (pages && every.length < pages.matched)) watch.observe(more); };
+  const extend = async source => {
+    more.textContent = "Reading more photos…";
+    try {
+      const rows = await source.next();
+      if (source !== pages || !more.isConnected || !rows) return;
+      more.replaceChildren(); parts.push(...brMonths(rows)); fill(); observe();
+    } catch (e) {
+      if (source !== pages || !more.isConnected) return;
+      const retry = el("button", "", "Try again"); retry.onclick = () => extend(source); more.replaceChildren(e.message + " ", retry);
+    }
+  };
   return {
-    draw(sections, atLeast = 0, all = null) { parts = sections; every = all; part = next = before = 0; grid.replaceChildren(); v.scrollTop = 0; fill(Math.max(200, atLeast)); },
+    draw(sections, atLeast = 0, all = null, source = null) {
+      watch.disconnect(); more.replaceChildren(); parts = sections; every = all; pages = source; part = next = before = 0;
+      grid.replaceChildren(); v.scrollTop = 0; fill(Math.max(200, atLeast)); observe();
+    },
     size() { grid.style.setProperty("--br-size", BR.size + "px"); },
     repick() { grid.querySelectorAll(".br-cell").forEach(c => c.classList.toggle("picked", BR.picked.has(c.dataset.id))); picks(); },
   };
@@ -298,7 +527,7 @@ function brStage(row) {
   }
   return s;
 }
-function brOpen(rows, at, pair = false) {
+function brOpen(rows, at, pair = false, action = null, pages = null) {
   const view = el("div", "br-view"), head = el("header"), body = el("div", "br-body"), stages = el("div", "br-stages"), info = el("aside", "br-info"), title = el("strong");
   view.setAttribute("role", "dialog"); view.setAttribute("aria-modal", "true"); body.append(stages, info); view.append(head, body);
   let shown = [], show = 0, timer = null;
@@ -308,12 +537,25 @@ function brOpen(rows, at, pair = false) {
     if (relabeled && LB.again && document.querySelector("#view .lb")) LB.again();
     if (relabeled && RG.again && document.querySelector("#view .rg")) RG.again(); };
   const refit = () => shown.forEach(s => s.fitted && s.fit());
-  const step = n => { if (pair) return; at = (at + n + rows.length) % rows.length; draw(); };
+  const total = pages ? pages.matched : rows.length;
+  let target = at, moving = 0;
+  const step = async n => {
+    if (pair) return;
+    const turn = ++moving, index = target = (target + n + total) % total;
+    try {
+      const row = rows[index] || await pages.at(index);
+      if (turn !== moving || !view.isConnected) return;
+      if (!row) return close();
+      at = index; draw(row);
+    } catch (e) {
+      if (turn === moving && view.isConnected) { target = at; stop(); say(e.message); }
+    }
+  };
   const boxes = (s, d) => { s.pan.querySelectorAll(".br-box:not(.new)").forEach(b => b.remove()); if (!BR.boxes || s.row.kind === "video" || !d) return;
     for (const f of d.frames) for (const o of f.observations) { if (!o.box || o.status === "rejected") continue; const b = el("div", "br-box"); brBox(b, o.box); b.title = o.label || ""; s.pan.append(b); } };
   const relabel = async (s, path, body) => {  // what was said is on the page as soon as it is in the record
     const d = await post(path, {...body, fenced: BR.fenced}), name = path.endsWith("add") ? d.label : body.label; relabeled = true;
-    if (name) s.row.words = (s.row.words || "") + " " + name.toLocaleLowerCase();
+    if (name && s.row.words != null) s.row.words += " " + name.toLocaleLowerCase();
     if (s.stage.isConnected) {
       const now = await api("/api/browse/item?id=" + s.row.id + (BR.fenced ? "&fenced=1" : "")), typing = !document.activeElement || document.activeElement === document.body || s.part.contains(document.activeElement);
       s.detail = now; details(s); boxes(s, now);
@@ -357,12 +599,12 @@ function brOpen(rows, at, pair = false) {
     if (d.speech.length) { part.append(el("h3", "", "Spoken")); d.speech.forEach(x => part.append(el("div", "item", brTime(x.start_ms) + "  " + x.text))); }
     info.scrollTop = at;
   };
-  const draw = async () => {
-    const turn = ++show, now = pair ? rows : [rows[at]];
+  const draw = async (row = rows[at]) => {
+    const turn = ++show, now = pair ? rows : [row];
     say(""); stages.innerHTML = ""; info.innerHTML = ""; shown = now.map(brStage); shown.forEach(s => stages.append(s.stage)); shown.forEach(s => s.fit());
-    title.textContent = pair ? now.map(r => r.name).join("  ·  ") : (at + 1) + " / " + rows.length + "  ·  " + now[0].name + "  ·  " + (now[0].taken ? now[0].taken.slice(0, 10) : "no date");
+    title.textContent = pair ? now.map(r => r.name).join("  ·  ") : (at + 1) + " / " + total + "  ·  " + now[0].name + "  ·  " + (now[0].taken ? now[0].taken.slice(0, 10) : "no date");
     info.classList.toggle("hidden", !BR.info);
-    if (!pair) for (const n of [1, -1]) { const r = rows[(at + n + rows.length) % rows.length]; if (r.kind !== "video") new Image().src = brUrl("large", r.id); }
+    if (!pair) for (const n of [1, -1]) { const r = rows[(at + n + total) % total]; if (r && r.kind !== "video") new Image().src = brUrl("large", r.id); }
     for (const s of shown) { try { const d = await api("/api/browse/item?id=" + s.row.id + (BR.fenced ? "&fenced=1" : "")); if (turn !== show) return; s.detail = d; details(s); boxes(s, d); } catch (e) { say(e.message); } }
   };
   const button = (text, label, act) => { const b = el("button", "", text); b.title = label; b.setAttribute("aria-label", label); b.onclick = act; head.append(b); return b; };
@@ -376,6 +618,7 @@ function brOpen(rows, at, pair = false) {
   const play = button("Slideshow", "Slideshow (space)", () => { if (timer) return stop(); timer = setInterval(() => step(1), 3000); play.textContent = "Pause"; });
   if (pair) play.classList.add("hidden");
   button("Full screen", "Full screen (F)", () => { if (document.fullscreenElement) document.exitFullscreen(); else view.requestFullscreen(); });
+  if (action && !pair) button(action.text, action.text, () => { const row = rows[at]; close(); action.run(row.id); });
   button("Close", "Close (Esc)", close);
   const keys = e => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === "VIDEO") return;

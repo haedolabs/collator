@@ -41,7 +41,7 @@ SIDES = (320, 1080)  # pixels across one side, at least and at most. Between the
 ROOM = 1_500_000_000  # bytes of videos kept in the cache
 WAITING = 4        # videos waiting to be made at most: of more, the ones asked for last
 HELD = .25         # the part of the place a clip shows, at least, where it begins and where it ends when it plays by itself
-ENOUGH = 4_000     # milliseconds two passes travel together, at least, for their days to be shown first when none is named
+ENOUGH = photo_frames.ENOUGH_MS     # milliseconds two passes travel together, at least, for their days to be shown first when none is named
 APART = 1.6        # as filmed, a side shows at most this many times what the nearer camera saw
 NOTE = {STEADIED: "Steadied: every frame is cut, turned, and scaled so that the place stands still",
         FILMED: "As filmed: each side is turned and scaled once, and the camera moves as it did"}
@@ -71,7 +71,7 @@ def _alike(pair) -> bool:
 
 def _together(pair) -> int:
     """How long the two passes of a pair travel together, in milliseconds of the first and whole tenths of a second, as the page says it."""
-    return round(pair["moments"][-1][0] - pair["moments"][0][0], -2) if _alike(pair) else 0
+    return photo_frames.duration(pair)
 
 
 def _first(pairs):
@@ -262,8 +262,8 @@ def _digest(path) -> str:
 
 
 def kept(ws, mark: str, whole=False):
-    """A video of this name in the cache, and what is said of it: {"sources", "rate", "count"}, the clips it shows, its
-    pictures a second, and how many they are. Or None, also where the file is not of the size that was written, or, asked
+    """A video of this name in the cache, and what is said of it: {"sources", "rate", "count", "shown"}, the clips it shows,
+    its pictures a second, how many they are and the clip moment drawn on each side. Or None, also where the file is not of the size that was written, or, asked
     for `whole`, holds anything else than was written."""
     path = _folder(ws) / f"{mark}.mp4"
     try:
@@ -271,7 +271,7 @@ def kept(ws, mark: str, whole=False):
         if path.stat().st_size != said["bytes"] or whole and _digest(path) != said["sha256"]:
             return None
         os.utime(path)
-        return path, {key: said[key] for key in ("sources", "rate", "count")}
+        return path, {"shown": said.get("shown"), **{key: said[key] for key in ("sources", "rate", "count")}}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -352,7 +352,15 @@ def ask(ws, site, planned, first=True, again=False) -> dict:
         with suppress(OSError):
             (_folder(ws) / f"{mark}.mp4").unlink()
     if found:
-        return {"ready": True, "coming": False, "rate": found[1]["rate"], "count": found[1]["count"]}
+        info = found[1]
+        ready = {"ready": True, "coming": False, "rate": info["rate"], "count": info["count"]}
+        times = info.get("shown")
+        if (isinstance(times, list) and len(times) == len(planned["sides"])
+                and info["sources"] == sorted({side["pass"]["source"] for side in planned["sides"]})
+                and all(isinstance(row, list) and len(row) == info["count"]
+                        and all(type(ms) in (int, float) and 0 <= ms < 2 ** 53 for ms in row) for row in times)):
+            ready["moments"] = times
+        return ready
     with _RUNS_LOCK:
         run = _run_of(ws)
         if again:

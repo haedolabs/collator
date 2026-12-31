@@ -88,6 +88,42 @@ class SweepTests(unittest.TestCase):
         for k, frame in ((0, 60), (8, 68), (18, 3), (29, 14)):
             self.near(at(k, .5, .5), [tone(frame)] * 3)
 
+    def test_a_reversed_pass_keeps_the_pixels_and_time_of_the_same_frame_after_a_seek(self):
+        keep = [k for k in range(90) if k < 30 or k <= 60 and not k % 3 or k > 60 and not k % 2]
+        marked = set(keep[::2])
+        source = clip(self.folder / "striped.mp4", 90, marked=lambda k: (72, 40) if k in marked else None)
+        path = self.folder / "uneven.mov"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", source, "-vf",
+                        "select='lt(n,30)+between(n,30,60)*not(mod(n,3))+gt(n,60)*not(mod(n,2))'",
+                        "-fps_mode", "vfr", "-crf", "8", str(path)], check=True)
+        for start in (2900, 2877):
+            with self.subTest(start=start):
+                panes = [{"path": str(path), "clock": [{"from": 0, "to": start, "at": at, "till": start - at}], "places": [FULL]}
+                         for at in (0, start)]
+                made, color = self.film(panes, start / 1000, rate=30)
+                for side, moments in enumerate(made["shown"]):
+                    for k, ms in enumerate(moments):
+                        want = abs(side * start - k * 1000 / 30)
+                        n = round(ms * .03)
+                        self.assertIn(n, keep)
+                        self.assertAlmostEqual(ms, n * 1000 / 30, delta=.051)
+                        self.assertLessEqual(abs(ms - want), min(abs(i * 1000 / 30 - want) for i in keep) + .1)
+                        r, g, b = color(k, side + .5, .5)
+                        self.assertEqual(r > g + 80, n in marked, (side, k, ms))
+
+    def test_even_a_slow_clip_shows_the_last_frame_of_the_pass(self):
+        for rate in (10, 12, 24, 30, 60):
+            path = clip(self.folder / f"end-{rate}.mp4", rate + 5, rate=rate, marked=lambda k: (72, 40) if k == rate else None)
+            alone = [{"from_ms": 0, "to_ms": 1000}]
+            timed = photo_sweeps._timed({"way": -1, "moments": [[0, 1000], [1000, 0]]}, ({}, {}))
+            for sides, whole in ((alone, photo_sweeps._looped(alone)), timed):
+                with self.subTest(rate=rate, sides=len(sides)):
+                    made, at = self.film([{"path": path, "clock": side["clock"], "places": [FULL]} for side in sides], whole / 1000)
+                    self.assertEqual((made["rate"], made["frames"]), (rate, rate + (2 if rate == 60 else 1)))
+                    self.assertEqual([row[-1] for row in made["shown"]], [side["to_ms"] for side in sides])
+                    self.assertTrue(all(None not in row for row in made["shown"]))
+                    self.near(at(made["frames"] - 1, .5, .5), RED, 12)
+
     def test_no_picture_comes_from_past_the_end_of_a_pass_and_no_side_runs_out(self):
         quick = [clip(self.folder / f"quick-{n}.mp4", 80, rate=60) for n in (0, 1)]  # what follows a pass's last frame may be another scene
         end = 1000 / 60
@@ -110,8 +146,8 @@ class SweepTests(unittest.TestCase):
             sides = [{"from_ms": (low := draw.randrange(5000)), "to_ms": low + draw.randrange(1, 4000)} for _ in range(draw.choice((1, 2, 2)))]
             if len(sides) > 1 and draw.random() < .5:
                 sides[1]["to_ms"] = sides[1]["from_ms"] + sides[0]["to_ms"] - sides[0]["from_ms"] + draw.randrange(70)
-            whole, rate = photo_sweeps._looped(sides), draw.choice((24, 25, 30, 48, 50, 60))
-            for k in range(round(whole / 1000 * rate)):
+            whole, rate = photo_sweeps._looped(sides), draw.choice((10, 12, 24, 25, 30, 48, 50, 60))
+            for k in range(math.ceil((whole - .01) * rate / 1000)):
                 ms = 1000 * k / rate + .01
                 for side in sides:
                     row = next((row for row in side["clock"] if row["from"] <= ms < row["to"]), None)

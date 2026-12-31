@@ -28,6 +28,7 @@ from .fsutil import read_json, write_json_atomic, write_text_atomic
 
 FORMAT = 1
 CONFIG = "workspace.json"
+EMBEDDED_PROFILE = "backup-profile.json"
 DIRS = ("sources", "text", "text/fenced", "records", "drafts", "exports", "receipts")
 SYNC_MARKERS = ("/Library/Mobile Documents/", "/Library/CloudStorage/", "/My Drive/", "/Dropbox/", "/OneDrive")
 WORKSPACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
@@ -96,6 +97,16 @@ class Workspace:
         return _validate_workspace_id(self.config.get("id"))
 
     @property
+    def instance_id(self) -> str:
+        """Restores keep the ID evidence refers to, but never share a live cache or service token."""
+        key = self.config.get("restore_key")
+        if key is None:
+            return self.id
+        if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+            raise WorkspaceError("The restored workspace has an invalid local identifier.")
+        return f"{self.id}.{key}"
+
+    @property
     def name(self) -> str:
         return self.config.get("name") or self.root.name
 
@@ -118,7 +129,7 @@ class Workspace:
     @property
     def cache_dir(self) -> Path:
         base = cache_root() / "workspaces"
-        path = base / self.id
+        path = base / self.instance_id
         if not _inside(path, base):
             raise WorkspaceError("This workspace's id escapes the cache folder.")
         return path
@@ -289,10 +300,21 @@ def unfenced_setting(config: dict):
     return on, closed
 
 
-def load_profile(config: dict) -> _profile.Profile:
+def profile_source(config, root):
+    """Keep a restored profile with its workspace even if the folder has moved."""
+    name = config["profile"]
+    if root is not None and config.get("restore_key") and Path(name).name == EMBEDDED_PROFILE:
+        local = Path(root) / EMBEDDED_PROFILE
+        if local.is_symlink() or not local.is_file():
+            raise WorkspaceError("The restored workspace needs its own copy of the profile.")
+        return str(local)
+    return name
+
+
+def load_profile(config: dict, root=None) -> _profile.Profile:
     """A workspace's profile as it applies there: its overrides merged in, and, in an unfenced workspace, its fences
     keeping out only what is closed there."""
-    prof = _profile.load(config["profile"], config.get("profile_overrides") or None)
+    prof = _profile.load(profile_source(config, root), config.get("profile_overrides") or None)
     on, closed = unfenced_setting(config)
     return prof.opened(closed) if on else prof
 
@@ -318,6 +340,14 @@ def set_closed_fence(root, label: str, boundaries) -> None:
     write_json_atomic(path, config)
 
 
+def isolate_restore(ws: Workspace) -> Workspace:
+    """Give the verified staging folder its own local state before any derived data is read."""
+    config = dict(ws.config, restore_key=uuid.uuid4().hex)
+    config.pop("hub", None)
+    write_json_atomic(ws.root / CONFIG, config)
+    return Workspace(ws.root, config, ws.profile)
+
+
 def open_workspace(root) -> Workspace:
     root = Path(root).expanduser().resolve()
     cfg = root / CONFIG
@@ -334,7 +364,7 @@ def open_workspace(root) -> Workspace:
     _validate_workspace_id(config.get("id"))
     if not isinstance(config.get("profile"), str) or not config["profile"].strip():
         raise WorkspaceError(f"{cfg} does not name a valid profile.")
-    return Workspace(root, config, load_profile(config))
+    return Workspace(root, config, load_profile(config, root))
 
 
 def find_workspace(start=None):

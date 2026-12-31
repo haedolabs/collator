@@ -326,7 +326,7 @@ def _install_fences(ws, manifest, activating):
         if missing:
             overrides = fresh.config.setdefault("profile_overrides", {})
             overrides.setdefault("fences", {}).update(missing)
-            fresh.profile = load_profile(fresh.config)
+            fresh.profile = load_profile(fresh.config, fresh.root)
             write_json_atomic(ws.root / CONFIG, fresh.config)
         if missing or activating:
             rules.write(fresh)

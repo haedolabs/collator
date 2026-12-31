@@ -396,6 +396,7 @@ class FramesTests(unittest.TestCase):
 
     def setUp(self):
         self.files, self.best, self.views, self.kept, self.studies = {}, {}, [], None, []
+        self.rank = photo_frames.best
         self.first, study = Shot(MIDDLE, MIDDLE, self.HIGH, 0, 700), drawing.study
         self.view("src-00000000000a#image", 0, self.first, kind="photo")
         test = self
@@ -411,7 +412,7 @@ class FramesTests(unittest.TestCase):
 
         for of, name, stand in ((photo_lapse, "Kept", Kept), (photo_lapse, "_draw_ahead", lambda ws, site: None), (sources, "load_meta", lambda ws, sid: {}),
                                 (photo_fits, "path_of", path_of), (photo_frames, "mark", lambda ws, site: "one"),
-                                (photo_frames, "best", lambda ws, site, day, most=5: self.best.get(day, [])),
+                                (photo_frames, "best", lambda ws, site, day, most=5, **more: self.best.get(day, [])),
                                 (drawing, "study", lambda pictures, wide, box=None: self.studies.append(len(pictures)) or study(pictures, wide, box))):
             patch = mock.patch.object(of, name, stand)
             patch.start()
@@ -614,6 +615,77 @@ class FramesTests(unittest.TestCase):
 
     def frame(self, n, at_ms, day, shot, **more):
         return self.view(f"src-{n:012x}#frame:{at_ms}", day, shot, best=True, **more)
+
+    def test_only_a_site_with_a_day_that_may_need_a_frame_follows_the_choice_of_frames(self):
+        self.photo(1, 1)
+        site = {"anchor": self.views[0]["view"], "window": {"close": [0.1, 0.1, 0.8, 0.8], "set_by": None}, "views": self.views}
+
+        def changed():
+            before = photo_lapse._asked_of(site)
+            with mock.patch.object(photo_frames, "BEST_APART_MS", 500):
+                return photo_lapse._asked_of(site) != before
+
+        self.assertFalse(changed())
+        own = self.clip(2, 2, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        self.assertTrue(changed())
+        site["said_days"] = {self.views[-1]["day"]: own}
+        self.assertFalse(changed())
+
+    def test_a_better_frame_can_be_close_to_a_still_that_has_already_been_tried(self):
+        own = self.clip(1, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        better = self.frame(1, 300, 1, Shot(MIDDLE, MIDDLE, 500, 0, 400))
+        still = self.views[-1]
+        still["best_of_day"] = True
+        one = {"source": still["source"], "when": still["when"], "aspects": [1.0, 1.0], "height": 400, "fine": [0.05, 0.14],
+               "frames": [[0, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.44, 1.0], [300, 1.0, 0, 0, 0, 0.9, "still", 0.96, 1.0]]}
+        with mock.patch.object(photo_frames, "best", self.rank), mock.patch.object(photo_frames, "of", return_value={"days": [{"day": still["day"], "passes": [one]}]}):
+            self.assertEqual(self.made(), ([self.views[0]["view"], better], []))
+            self.assertEqual(self.made(words={still["day"]: own}), ([self.views[0]["view"], own], []))
+
+    def test_a_frame_that_would_hide_a_good_one_is_not_tried_after_the_day_is_shown(self):
+        self.clip(1, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        self.frame(1, 300, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        better = self.frame(1, 500, 1, Shot(MIDDLE, MIDDLE, 500, 0, 400))
+        still = self.views[-1]
+        still["best_of_day"] = True
+        one = {"source": still["source"], "when": still["when"], "aspects": [1.0, 1.0], "height": 400, "fine": [0.05, 0.18, 0.1],
+               "frames": [[0, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.44, 1.0], [300, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.96, 1.0], [500, 1.0, 0, 0, 0, 0.9, "still", 0.65, 1.0]]}
+        with mock.patch.object(photo_frames, "best", self.rank), mock.patch.object(photo_frames, "of", return_value={"days": [{"day": still["day"], "passes": [one]}]}):
+            self.assertEqual(self.made(), ([self.views[0]["view"], better], []))
+            self.assertEqual(self.studies, [2, 2])
+
+    def test_a_frame_that_failed_to_open_leaves_room_for_its_neighbor(self):
+        self.clip(1, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        missing = self.frame(1, 900, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        del self.files[missing]
+        better = self.frame(1, 1000, 1, Shot(MIDDLE, MIDDLE, 500, 0, 400))
+        still = self.views[-1]
+        still["best_of_day"] = True
+        one = {"source": still["source"], "when": still["when"], "aspects": [1.0, 1.0], "height": 400, "fine": [0.05, 0.18, 0.1],
+               "frames": [[0, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.44, 1.0], [900, 1.4, 0, -0.2, -0.2, 0.9, "still", 0.96, 1.0], [1000, 1.0, 0, 0, 0, 0.9, "still", 0.65, 1.0]]}
+        with mock.patch.object(photo_frames, "best", self.rank), mock.patch.object(photo_frames, "of", return_value={"days": [{"day": still["day"], "passes": [one]}]}):
+            self.assertEqual(self.made(), ([self.views[0]["view"], better], []))
+            self.assertEqual(self.kept["missed"], [missing])
+
+    def test_frames_of_a_clip_that_has_no_place_in_this_study_do_not_hide_the_other_clips(self):
+        self.clip(1, 1, Shot(MIDDLE, MIDDLE, 700, 0, 400))
+        better = self.frame(1, 500, 1, Shot(MIDDLE, MIDDLE, 500, 0, 400))
+        still = self.views[-1]
+        passes = [{"source": source, "when": still["when"], "aspects": [1.0, 1.0], "height": 400, "fine": [fine] * len(times),
+                   "frames": [[at, 1.0, 0, 0, 0, 0.9, "still", 0.9, 1.0] for at in times]}
+                  for source, times, fine in (("src-000000000009", range(0, 2100, 500), 0.3), (still["source"], [0, 500], 0.2))]
+        with mock.patch.object(photo_frames, "best", self.rank), mock.patch.object(photo_frames, "of", return_value={"days": [{"day": still["day"], "passes": passes}]}):
+            self.assertEqual(self.made(), ([self.views[0]["view"], better], []))
+            self.assertEqual(self.kept["missed"], [])
+
+    def test_the_last_day_of_many_can_be_the_only_one_that_goes_with_the_first(self):
+        for day in range(1, 7):
+            self.clip(day, day, Shot(MIDDLE, MIDDLE, 860, 0, 400), world=self.worlds[0])
+            last = self.frame(day, 500, day, Shot(MIDDLE + 5, MIDDLE, 430), world=self.worlds[1] if day == 6 else self.other)
+        days = [view["day"] for view in self.views]
+        with mock.patch.object(photo_lapse, "_spread", return_value=days):
+            self.assertEqual(self.made()[0], [self.views[0]["view"], last])
+            self.assertLessEqual(len(self.studies), 1 + photo_lapse.TRIES)
 
     def test_a_day_whose_still_is_from_too_far_away_is_shown_by_a_better_frame(self):
         far = self.clip(1, 1, Shot(MIDDLE, MIDDLE, 860, 0, 400))
@@ -1170,6 +1242,20 @@ class LapseTests(SiteTests):
                 photo_lapse.in_background(self.ws, [self.site()])
                 self.wait()
         self.assertEqual((study.call_count, len(self.of()["pictures"])), (1, 3))
+
+    def test_a_time_lapse_missing_its_frame_list_is_made_again(self):
+        self.quick()
+        self.days(1, 1, 1)
+        photo_lapse.catch_up(self.ws)
+        site, before, store = self.site(), self.of(), photo_lapse.Kept(self.ws)
+        asked, text = store.of(site["anchor"])[0]
+        kept = json.loads(text)
+        self.assertEqual(kept.pop("stills"), {})
+        store.add(site["anchor"], asked, kept)
+        self.assertEqual(self.of(), {"ready": False, "days": 3})
+        self.assertEqual(photo_lapse.catch_up(self.ws)["made"], 1)
+        self.assertEqual(self.of(), before)
+        self.assertEqual(photo_lapse.waiting(self.ws, [site]), [])
 
     def test_a_damaged_cache_begins_anew(self):
         self.quick()

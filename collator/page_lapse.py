@@ -185,7 +185,7 @@ const LP = {how: "normalized", shows: "lapse", speed: 1, picked: {}, open: null,
 const LP_REST = 900, LP_FADE = 1100, LP_LAST = 2400, LP_DIP = 500, LP_AHEAD = 6, LP_FEW = 8;
 const LP_SIDES = [800, 1200];
 const LP_WHY = {blurred: "Blurred", part: "Shows only part of the place", turned: "Taken from another direction", hidden: "Something covers the place", dark: "Too dark or burnt out", small: "Taken from too far away", unlike: "Too unlike the other days", unread: "Its pictures could not be read", lost: "The picture chosen for it could not be read", near: "A day close to it was looked at instead", new: "Not looked at yet", coming: "Chosen by a person, and shown once it is lined up", said: "Left out by a person"};
-const LP_NOTE = {normalized: "The pictures are bent slightly and their light evened, both smoothly over the whole picture. A large part that only grew darker or lighter can be evened with the light: compare with Original.", original: "The pictures are as they were taken, only cut, turned, and scaled."};
+const LP_NOTE = {normalized: "A slight bend lines up the pictures. Evening the light can hide broad changes in color or brightness. Check Original before comparing.", original: "The pictures are as they were taken, only cut, turned, and scaled."};
 const lpEase = u => u * u * (3 - 2 * u), lpUneased = much => .5 - Math.sin(Math.asin(1 - 2 * much) / 3);
 const lpLong = (i, n) => i < n - 1 ? LP_REST + LP_FADE : LP_LAST + 2 * LP_DIP;
 // What stands on the stage at a position: the picture under, the one fading in over it and how far it is, and how much of the picture there is over the background.
@@ -238,15 +238,23 @@ const lpSeg = (rg, name, choices, now, act) => { const s = el("span", "lb-seg");
 const lpWays = (rg, act) => lpSeg(rg, "How the pictures are drawn", [["original", "Original", LP_NOTE.original + " (N)"], ["normalized", "Normalized", LP_NOTE.normalized + " (N)"]], () => LP.how, act), lpOther = () => LP.how === "original" ? "normalized" : "original";
 // The size to ask for a picture in, by the room it has.
 const lpFits = pic => { const want = pic.clientWidth * devicePixelRatio; return want && (LP_SIDES.find(x => x >= want) || LP_SIDES[LP_SIDES.length - 1]); };
-// A picture is refused where the choice has changed since it was read, so that is read again, once for those refused together: `now` gives what was read, and another choice goes to
-// `take`. `lost` is told where the site has no two pictures left or is gone. Where the connection dropped, or nothing has changed, the next picture that is refused asks again.
+// A refusal during a read may belong to a later change. If the first read still leaves that choice on the stage, one more covers all such refusals.
 const lpFull = d => Boolean(d && d.ready && d.pictures.length > 1);
 function lpAgain(now, take, lost) {
   let asked = null;
   return async () => {
-    const was = now(); if (asked === was) return; asked = was; let next = null, dropped = false;
-    try { next = await lpRead(was); } catch (e) { dropped = e instanceof TypeError; } finally { if (asked === was) asked = null; }
-    if (dropped || now() !== was) return; if (lost && !lpFull(next)) lost(); else if (next && next.ready && next.mark !== was.mark) take(next);
+    const was = now(); if (!was) return;
+    if (asked && asked.was === was) { asked.more = true; return; }
+    const mine = asked = {was};
+    try {
+      do {
+        mine.more = false; let next = null;
+        try { next = await lpRead(was); } catch (e) { if (e instanceof TypeError) continue; }
+        if (asked !== mine || now() !== was) return;
+        if (lost && !lpFull(next)) return lost();
+        if (next && next.ready && next.mark !== was.mark) return take(next);
+      } while (mine.more && asked === mine && now() === was);
+    } finally { if (asked === mine) asked = null; }
   };
 }
 // A stage and its clock. Whoever makes one places `line`, `acts`, and `note` beside `pic`, and is told when another picture stands on it (`front`), when it starts or stops (`play`),
@@ -453,7 +461,7 @@ function lpSite(rg, v) {
   // While it plays, only words change here, so that nothing moves under the pointer.
   function about() {
     const x = player.front(), [k, n] = player.count(), s = v.site(); if (!on) return;
-    lpPut(when, {textContent: x ? rgDay(x.when || x.day) : player.data() && !n ? "No day is shown" : "\u00a0"}); lpPut(which, {textContent: x ? lpDay(player.data(), x.day) + " · picture " + (k + 1) + " of " + n : "\u00a0"}); lpPut(whose, {textContent: x ? lbMany(x.of, "picture") + " this day" + (x.said ? " · chosen by a person" : "") + (x.frame ? " · the best frame of its clip" : "") : "\u00a0"});
+    lpPut(when, {textContent: x ? rgDay(x.when || x.day) : player.data() && !n ? "No day is shown" : "\u00a0"}); lpPut(which, {textContent: x ? lpDay(player.data(), x.day) + " · picture " + (k + 1) + " of " + n : "\u00a0"}); lpPut(whose, {textContent: x ? lbMany(x.of, "picture") + " this day" + (x.said ? " · chosen by a person" : "") + (x.frame ? " · a frame from its clip" : "") : "\u00a0"});
     lpPut(leaveOut, {disabled: !x}); lpPut(opens, {disabled: !x, textContent: x && x.at_ms != null ? "Open the clip" : "Open the photo"}); lpPut(gives, {hidden: !x || !x.said || player.playing()});
     if (player.playing()) return lpRedraw(others, "playing", () => [el("p", "muted", "Pause to choose another picture of a day.")]);
     const more = x ? s.views.filter(y => y.day === x.day && y.view !== x.view && !y.repeats && siLined(s, y)) : [];

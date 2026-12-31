@@ -36,6 +36,7 @@ is a pair like any other from then on.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -179,6 +180,14 @@ class Kept:
         con.execute("create table if not exists tried_by_place (first integer, second integer, primary key (first, second)) without rowid")
         con.execute("create table if not exists fits_by_place (first text, second text, found text, looked integer, holds integer, primary key (first, second)) without rowid")
         con.execute("create table if not exists compared (reader text, view text, pixels text, mark text, primary key (reader, view)) without rowid")
+        if con.execute("pragma user_version").fetchone()[0] < 1:
+            # Earlier runs could settle a view without trying its nearest neighbors. Keep all measurements and fits.
+            with con:
+                con.execute("begin immediate")
+                if con.execute("pragma user_version").fetchone()[0] < 1:
+                    con.execute("delete from settled")
+                    con.execute("delete from compared where reader = 'assistant-fits'")
+                    con.execute("pragma user_version=1")
         return con
 
     def marks_path(self, key):
@@ -227,6 +236,22 @@ class Kept:
             return set()
         with closing(self._open()) as con:
             return set(con.execute("select first, second from fits"))
+
+    @staticmethod
+    def untried(con, pairs, by_place=False):
+        """Read only the keys requested. Each batch fits within SQLite's original 999 parameter limit."""
+        remaining = iter(pairs)
+        while batch := list(itertools.islice(remaining, 400)):
+            values = ",".join(["(?,?)"] * len(batch))
+            query = f"""with asked(a,b) as (values {values})
+                        select a,b from asked where not exists
+                        (select 1 from fits where first=a and second=b)"""
+            if by_place:
+                query += """ and not exists
+                            (select 1 from named x, named y, tried_by_place t
+                             where x.pixels=a and y.pixels=b and t.first=x.id and t.second=y.id)"""
+            unseen = set(con.execute(query, [key for pair in batch for key in pair]))
+            yield from (pair for pair in dict.fromkeys(batch) if pair in unseen)
 
     def found(self) -> dict:
         """What was found of every pair that gave anything: {(first pixels, second pixels): numbers}, with "holds" where a
@@ -288,10 +313,10 @@ class Kept:
         with closing(self._open()) as con, con:
             if con.execute("select 1 from tried_by_place limit 1").fetchone() is None:
                 return out
-            ids = {key: n for n, key in con.execute("select id, pixels from named")}
             for a, b in pairs:
-                at = ids.get(a), ids.get(b)
-                if None in at or not con.execute("delete from tried_by_place where first = ? and second = ?", at).rowcount:
+                if not con.execute("""delete from tried_by_place
+                                      where first = (select id from named where pixels = ?)
+                                        and second = (select id from named where pixels = ?)""", (a, b)).rowcount:
                     continue
                 out.add((a, b))
                 found, looked, holds = con.execute("select found, looked, holds from fits_by_place where first = ? and second = ?", (a, b)).fetchone() or (None, 0, None)
@@ -511,21 +536,36 @@ KEEP = ("agree", "pairs", "a", "b", "from", "on", "mirror", "log_chance", "off_l
 def work_out(ws, pairs, mirror=False, progress=None, workers=WORKERS) -> int:
     """Fit each pair of views, given as their pixels, that was not tried before. How many were tried now."""
     kept = Kept(ws)
-    have, tried = kept.views(), kept.tried()
-    todo = sorted({tuple(sorted(pair)) for pair in pairs if pair[0] != pair[1]} - tried)
-    todo = [(a, b) for a, b in todo if have.get(a, {}).get("marks") and have.get(b, {}).get("marks")]
-    if moved := kept.take_over(todo):
-        todo = [pair for pair in todo if pair not in moved]
-    if not todo:
+    if not kept.path.is_file():
         return 0
-    visual.ready()
-    run, done = _fitter(kept, mirror), 0
-    for rows in parallel.in_order([todo[n:n + FITTED] for n in range(0, len(todo), FITTED)], run, workers):
-        kept.add_fits(rows)
-        done += len(rows)
-        if progress:
-            progress(done)
-    return done
+    with closing(kept._open()) as con:
+        marked = {key for key, in con.execute("select pixels from views where marks")}
+        asked = ((a, b) if a < b else (b, a) for a, b in pairs if a != b and a in marked and b in marked)
+        # Keep the global sort order even when a large request has to spill to disk.
+        con.execute("pragma temp_store=file")
+        con.execute("create temp table todo (a text, b text, primary key (a, b)) without rowid")
+        with con:
+            con.executemany("insert or ignore into todo values (?, ?)", kept.untried(con, asked))
+
+        def groups():
+            todo = con.execute("select a, b from todo order by a, b")
+            while batch := todo.fetchmany(FITTED):
+                moved = kept.take_over(batch)
+                if len(moved) < len(batch):
+                    yield [pair for pair in batch if pair not in moved]
+
+        batches = groups()
+        first = next(batches, None)
+        if not first:
+            return 0
+        visual.ready()
+        run, done = _fitter(kept, mirror), 0
+        for rows in parallel.in_order(itertools.chain((first,), batches), run, workers):
+            kept.add_fits(rows)
+            done += len(rows)
+            if progress:
+                progress(done)
+        return done
 
 
 def _fitter(kept, mirror=False):
@@ -535,6 +575,8 @@ def _fitter(kept, mirror=False):
         names = sorted({key for pair in group for key in pair})
         at = {key: n for n, key in enumerate(names)}
         found = visual.fits([kept.marks_path(key) for key in names], [(at[a], at[b]) for a, b in group], mirror=mirror, glass=[key in glass for key in names]) if group else []
+        if len(found) != len(group):
+            raise CollatorError("The image reader returned the wrong number of pair results.")
         return [(a, b, _short(row)) for (a, b), row in zip(group, found)]
 
     return run
@@ -546,30 +588,35 @@ def work_out_by_place(ws, asked, reader="", progress=None, workers=WORKERS) -> i
     in the step that keeps the last of its pairs, so that a run that is stopped goes on where it was. How many were
     tried now."""
     kept = Kept(ws)
-    tried, fit = kept.tried() | kept.tried_by_place(), _fitter(kept)
+    fit, pending = _fitter(kept), set()
 
     def groups():
         pairs, ended = [], []
         for view, some in asked:
-            for pair in some:
-                if pair in tried:
-                    continue
-                tried.add(pair)
+            # A pending fit may commit while a batch of query results is being consumed.
+            candidates = (pair for pair in some if pair not in pending)
+            for pair in kept.untried(con, candidates, by_place=True):
+                pending.add(pair)
                 pairs.append(pair)
                 if len(pairs) == FITTED:
                     yield pairs, ended
                     pairs, ended = [], []
             ended.append(view)
+            if len(ended) >= FITTED:
+                yield pairs, ended
+                pairs, ended = [], []
         if ended:
             yield pairs, ended
 
     visual.ready()
     done = 0
-    for rows, ended in parallel.in_order(groups(), lambda group: (fit(group[0]), group[1]), workers):
-        kept.add_by_place(rows, reader, ended)
-        done += len(rows)
-        if progress:
-            progress(len(ended))
+    with closing(kept._open()) as con:
+        for rows, ended in parallel.in_order(groups(), lambda group: (fit(group[0]), group[1]), workers):
+            kept.add_by_place(rows, reader, ended)
+            pending.difference_update((a, b) for a, b, _ in rows)
+            done += len(rows)
+            if progress:
+                progress(len(ended))
     return done
 
 

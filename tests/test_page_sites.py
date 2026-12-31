@@ -118,6 +118,19 @@ class SitesTests(unittest.TestCase):
         path = picture(self.root / f"p{n}.png", (20 + n * 7, 40, 60))
         return media.add(self.ws, [path], "S01", captured_at=when, text="skip", **more)["captures"][0]["source_id"]
 
+    def test_a_mistake_leaves_an_open_site_and_its_days_until_restored(self):
+        from collator import page_regions
+
+        sid = self.ids[2]
+        first = page_sites._index(self.ws, False)["sites"][0]
+        self.assertIn(sid, [v["source"] for v in first["views"]])
+        page_regions.mistakes(self.ws, {"ids": [sid], "hidden": True})
+        now = page_sites._index(self.ws, False)
+        self.assertEqual([v["source"] for v in now["sites"][0]["views"]], self.ids[:2])
+        self.assertNotIn(sid, json.dumps(page_sites.listing(self.ws, kept=True)["every"]))
+        page_regions.mistakes(self.ws, {"ids": [sid], "hidden": False})
+        self.assertEqual(page_sites._index(self.ws, False)["sites"][0], first)
+
     def test_a_listing_names_each_site_its_span_and_its_first_and_latest_picture(self):
         with mock.patch.object(photo_sites, "in_background", return_value={"running": True, "done": 0, "of": 2}) as begun:
             got = page_sites.listing(self.ws)
@@ -129,6 +142,40 @@ class SitesTests(unittest.TestCase):
         self.assertNotIn("views", got["sites"][0])
         self.assertEqual((got["run"]["running"], begun.call_args[0][1]), (True, 2), "the pictures not read yet are read in the background")
         json.dumps(got)
+
+    def test_site_cards_count_dated_lined_up_clip_days_without_opening_the_passes(self):
+        a, b, c, d, _, undated = [sid + "#frame:0" for sid in self.ids]
+        self.engine.groups = [[a, b, c, d, undated], self.views[:3]]
+        self.engine.fits[d] = None
+        with mock.patch.object(photo_sites, "in_background", return_value={"running": True}), mock.patch("collator.page_frames.brief") as opened:
+            rows = page_sites.listing(self.ws)["sites"]
+        opened.assert_not_called()
+        self.assertEqual([s["clip_days"] for s in rows], [2, 0])
+
+    def test_an_open_site_follows_the_readings_made_after_the_last_listing(self):
+        site, store = "site-000000000000", photo_fits.Kept(self.ws)
+        self.engine.groups[0] = []
+        with self.assertRaises(CollatorError):
+            page_sites.one(self.ws, site)
+        self.assertFalse(store.path.exists())
+        self.engine.groups[0] = self.views[:3]
+        store.settle(["first"])
+        self.assertEqual(len(page_sites.one(self.ws, site)["views"]), 3)
+        with contextlib.closing(store._open()):
+            page_sites.one(self.ws, site)
+            asked = self.engine.asked
+            with mock.patch.object(photo_fits.Kept, "_open", side_effect=AssertionError("opened the database")):
+                page_sites.picture(self.ws, site, "close", self.ids[2], side=240)
+                self.assertEqual(self.engine.asked, asked)
+            self.engine.groups[0].pop()
+            store.settle(["another"])
+            with self.assertRaises(CollatorError):
+                page_sites.picture(self.ws, site, "close", self.ids[2], side=240)
+            self.assertEqual(len(page_sites.one(self.ws, site)["views"]), 2)
+        self.engine.groups[0] = []
+        store.path.unlink()
+        with self.assertRaises(CollatorError):
+            page_sites.one(self.ws, site)
 
     def test_the_run_after_intake_is_followed_and_what_is_on_file_is_shown(self):
         now = {"running": True, "done": 4, "of": 6, "step": "sites", "waits": False, "doing": "lining photos and clips up"}
@@ -391,6 +438,30 @@ class SitesTests(unittest.TestCase):
         for step in back["undo"]:
             page_sites.answer(self.ws, step["body"])
         self.assertEqual(self.engine.answers, {(sid + "#frame:800", self.views[0]): "same"})
+
+
+@unittest.skipUnless(sys.platform == "darwin", "osascript")
+class VideoSiteTests(unittest.TestCase):
+    def test_the_chosen_day_survives_a_pair_change_and_the_same_day_never_appears_twice(self):
+        from test_page_lapse import scripted
+
+        got = scripted(page_sites.JS, ("siPairDates",), """
+            const dates = ["a", "b", "c"], pair = siPairDates(dates, "b");
+            const swapped = siPairDates(dates, "b", pair, 1);
+            JSON.stringify([pair, swapped, siPairDates(dates, "a", swapped, 0),
+                            siPairDates(dates, "c"), siPairDates(["a", "c"], "c", swapped)])
+        """)
+        self.assertEqual(got, [["b", "c"], ["c", "b"], ["a", "b"], ["a", "c"], ["a", "c"]])
+
+    def test_video_comparison_prefers_the_selected_frame_even_at_the_start_of_a_clip(self):
+        from test_page_lapse import scripted
+
+        got = scripted(page_sites.JS, ("siStillChoice",), """
+            const photo = {view: "photo"}, a = {view: "a", at_ms: 0}, b = {view: "b", at_ms: 30, plainer: true};
+            JSON.stringify([siStillChoice([photo, a, b], "a").view, siStillChoice([photo, a, b]).view,
+                            siStillChoice([photo, a], "gone").view, siStillChoice([photo])])
+        """)
+        self.assertEqual(got, ["a", "b", "a", None])
 
 
 if __name__ == "__main__":

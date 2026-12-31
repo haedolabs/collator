@@ -18,7 +18,6 @@ import email.policy
 import functools
 import html
 import http.client
-import io
 import json
 import os
 import re
@@ -38,7 +37,7 @@ from . import index as I
 from . import locators as L
 from . import profile as P
 from . import records as R
-from . import data_sources, media, photo_auto, photo_pairs, registry
+from . import data_sources, media, media_catalog, page_modules, page_navigation, photo_auto, photo_pairs, registry
 from . import page_browse, page_days, page_frames, page_labels, page_lapse, page_pairs, page_photos, page_plugins, page_regions, page_results, page_sites
 from . import sources as S
 from . import workspace as W
@@ -104,6 +103,7 @@ class App:
                 "name": ws.name, "root": str(ws.root), "profile": ws.profile.name,
                 "view": registry.view_id(ws.root),
                 "fences": list(ws.profile.fences), "types": list(ws.profile.record_types), "photos": photos, "labels": True, "matches": True, "regions": True, "sites": True,
+                "modules": page_modules.modules(), "media_menu": media_catalog.navigation(ws) if photos else {},
                 "regions_title": page_regions.title(ws) if photos else None, "results": page_results.names(ws),
             },
             "workspaces": workspaces,
@@ -216,7 +216,7 @@ class App:
         return page_results.keep(self._ws(), body)
 
     def browse(self, q):
-        return page_browse.listing(self._ws(), q.get("fenced") == "1")
+        return page_browse.browse(self._ws(), q)
 
     def browse_item(self, q):
         return page_browse.detail(self._ws(), q.get("id", ""), q.get("fenced") == "1")
@@ -253,6 +253,9 @@ class App:
 
     def regions_reading(self, _):
         return page_regions.reading(self._ws())
+
+    def regions_mistakes(self, body):
+        return page_regions.mistakes(self._ws(), body)
 
     def regions_place(self, body):
         return page_regions.place(self._ws(), body)
@@ -350,9 +353,11 @@ class App:
                      "value": n.get("value"), "made": n.get("made"), "id": n["id"]} for n in found]
 
         held = ws.profile.held_from_reading(t["fences"])
+        text_held = bool(held and t["kind"] == "place" and "text" in (t["state"] or {})
+                         and (q.get("fenced") != "1" or ws.profile.view_key))
         return {"item": t["item"], "name": t["name"], "fences": held,
                 "marks": [x for x in t["fences"] if x not in held], "as_of": t["as_of"],
-                "came_from": t["came_from"], "state": t["state"], "history": t["history"],
+                "came_from": t["came_from"], "state": None if text_held else t["state"], "text_held": text_held, "history": t["history"],
                 "made_from": [{"item": m, "label": RL.describe(ws, m)} for m in t["made_from"]],
                 "rests_on_it": lite(t["rests_on_it"]), "related": lite(t["related"]), "receipts": t["receipts"],
                 "stale": t.get("stale", [])}
@@ -534,6 +539,7 @@ JSON_ROUTES = {"/api/open": "open", "/api/init": "init", "/api/timeline/export":
                "/api/plugins/select": "plugin_select", "/api/photos/choose": "photos_choose",
                "/api/labels/rename": "labels_rename", "/api/labels/add": "labels_add", "/api/labels/settle": "labels_settle",
                "/api/matches/answer": "matches_answer", "/api/regions/place": "regions_place", "/api/regions/read": "regions_read",
+               "/api/regions/mistakes": "regions_mistakes",
                "/api/sites/answer": "sites_answer", "/api/sites/fit": "sites_fit", "/api/sites/window": "sites_window",
                "/api/sites/lapse": "lapse_answer", "/api/sites/film": "lapse_film", "/api/sites/sweep": "sweep_film", "/api/results/keep": "results_keep"}
 # A model's answer can take a minute, a video some seconds, and a choice waits its turn behind a long run that writes: the
@@ -584,42 +590,54 @@ def make_handler(app: App, port_box: list):
             self.end_headers()
             self.wfile.write(data)
 
+        def _video_range(self, size):
+            def number(digits):
+                digits = digits.lstrip("0")
+                return int(digits or "0") if len(digits) <= 19 else size
+
+            asked = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", (self.headers.get("Range") or "").strip(), re.I)
+            if not asked or not (asked[1] or asked[2]):
+                return 200, 0, size, None
+            start, end = 0, size - 1
+            if asked[1]:
+                start = number(asked[1])
+                if asked[2]:
+                    end = min(number(asked[2]), end)
+            else:
+                start = max(0, size - number(asked[2]))
+            if start > end:
+                return 416, 0, 0, f"bytes */{size}"
+            return 206, start, end - start + 1, f"bytes {start}-{end}/{size}"
+
         def _send_file(self, file, ctype, policy=None, origin=None):
             """A clip's own file, whole or in the one range a player asks for. It comes as its path, or open and is closed here."""
             handle = file if hasattr(file, "read") else None
             try:
                 handle = handle or file.open("rb")
-                size = file.getbuffer().nbytes if isinstance(file, io.BytesIO) else os.fstat(handle.fileno()).st_size
+                size = os.fstat(handle.fileno()).st_size
             except OSError:
                 if handle:
                     handle.close()
                 self._send(404, {"error": "not found"})
                 return
             with handle:
-                def number(digits):  # a number of any length; one longer than a size can be is past every file's end
-                    digits = digits.lstrip("0")
-                    return int(digits or "0") if len(digits) < 19 else 1 << 62
-                asked = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip(), re.I)
-                start, end = 0, size - 1
-                if asked and (asked[1] or asked[2]):
-                    if asked[1]:
-                        start, end = number(asked[1]), min(number(asked[2]), end) if asked[2] else end
-                    else:
-                        start = max(0, size - number(asked[2]))
-                    if start > end:
-                        self.send_response(416)
-                        self.send_header("Content-Range", f"bytes */{size}")
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                else:
-                    asked = None
-                self.send_response(206 if asked else 200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(end - start + 1))
+                status, start, length, span = self._video_range(size)
+                try:
+                    handle.seek(start)
+                except OSError:
+                    self._send(404, {"error": "not found"})
+                    return
+                self._stream(handle, status, ctype, length, span, policy, origin)
+
+        def _stream(self, handle, status, ctype, left, span, policy=None, origin=None):
+            try:
+                self.send_response(status)
+                if status != 416:
+                    self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(left))
                 self.send_header("Accept-Ranges", "bytes")
-                if asked:
-                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                if span:
+                    self.send_header("Content-Range", span)
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -628,19 +646,42 @@ def make_handler(app: App, port_box: list):
                 if origin:
                     self.send_header("Access-Control-Allow-Origin", origin)
                 self.end_headers()
-                left = end - start + 1
-                try:
-                    handle.seek(start)
-                    while left:
-                        chunk = handle.read(min(left, 1 << 20))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        left -= len(chunk)
-                except OSError:  # the player moved on, or the rest could not be read
-                    left = 1
-                if left:
-                    self.close_connection = True
+                while left:
+                    chunk = handle.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (OSError, http.client.HTTPException):
+                pass  # the player moved on, or the rest could not be read
+            if left:
+                self.close_connection = True
+
+        def _relay_video(self, reply):
+            """Only the engine's media headers may pass through to the page."""
+            length = reply.getheader("Content-Length", "")
+            span = reply.getheader("Content-Range", "")
+            ctype = reply.getheader("Content-Type")
+            if not re.fullmatch(r"[0-9]{1,19}", length):
+                raise CollatorError("Invalid video length.")
+            if reply.status != 416 and ctype not in (*page_browse.TYPES.values(), "application/octet-stream"):
+                raise CollatorError("Invalid video type.")
+            if reply.status == 200:
+                # Older engines may send the whole film even for a seek.
+                status, skip, count, span = self._video_range(int(length))
+                while skip:
+                    chunk = reply.read(min(skip, 1 << 20))
+                    if not chunk:
+                        raise CollatorError("Incomplete video.")
+                    skip -= len(chunk)
+            else:
+                size = span.rpartition("/")[2]
+                if not re.fullmatch(r"[0-9]{1,19}", size):
+                    raise CollatorError("Invalid video range.")
+                status, _, count, expected = self._video_range(int(size))
+                if (reply.status, int(length), span) != (status, count, expected):
+                    raise CollatorError("Invalid video range.")
+            self._stream(reply, status, ctype, count, span)
 
         def _guard(self) -> bool:
             if not self._allowed_host():
@@ -651,7 +692,7 @@ def make_handler(app: App, port_box: list):
         def _token_ok(self) -> bool:
             return secrets.compare_digest(self.headers.get("X-Collator-Token", ""), app.token)
 
-        def _forward(self, path, query, body=None):
+        def _forward(self, path, query, body=None, *, video=False):
             """A scoped data request uses the workspace's installed engine. The browser sees only this UI."""
             from . import hub
 
@@ -668,7 +709,11 @@ def make_handler(app: App, port_box: list):
                     if app.ws and app.ws.root == ws.root and secrets.compare_digest(engine["open"].partition("?t=")[2], app.token):
                         return False  # the registered engine already serves this request
                     raise CollatorError("The workspace engine and the shared UI need different local ports.")
-                status, result = engine_request(ws, engine, path, query, body, self.headers.get("Content-Type"))
+                response = engine_request(ws, engine, path, query, body, self.headers.get("Content-Type"),
+                                          video=self._relay_video if video else None, requested=self.headers.get("Range"))
+                if response is None:
+                    return True
+                status, result = response
                 if path == "/api/state" and status == 200:
                     state = app.state(None)
                     state["workspace"] = result["workspace"]
@@ -677,9 +722,6 @@ def make_handler(app: App, port_box: list):
                     state["engine_version"] = result["version"]
                     state["plugin_controls"] = result.get("plugin_controls", False)
                     result = state
-                if status == 200 and path.startswith(("/exports/", "/views/")) and path.endswith(".mp4"):
-                    self._send_file(io.BytesIO(result), "video/mp4")
-                    return True
                 ctype = "application/json; charset=utf-8"
                 if status == 200 and path.startswith(("/exports/", "/views/")):
                     ctype = "text/html; charset=utf-8" if path.startswith("/exports/") else "image/jpeg"
@@ -743,7 +785,7 @@ def make_handler(app: App, port_box: list):
                     video = next((made for made in (page_lapse, page_frames) if made.FILM.fullmatch(name)), None)
                     if not video and not EXPORT_NAME.fullmatch(name):
                         raise CollatorError("not found")
-                    if self._forward(url.path, q):
+                    if self._forward(url.path, q, video=bool(video)):
                         return
                     if video:
                         self._send_file(video.film_file(app.for_view(q.get("w"))._ws(), name), "video/mp4")
@@ -772,7 +814,7 @@ def make_handler(app: App, port_box: list):
                 try:
                     shown = page_browse.VIEW.fullmatch(url.path)
                     if shown:
-                        if not self._forward(url.path, q):
+                        if not self._forward(url.path, q, video=shown[1] == "clip"):
                             ws, fenced = app.for_view(q.get("w"))._ws(), q.get("fenced") == "1"
                             if shown[1] == "clip":
                                 self._send_file(*page_browse.clip(ws, shown[2], fenced))
@@ -781,7 +823,7 @@ def make_handler(app: App, port_box: list):
                         return
                     swept = page_frames.VIDEO.fullmatch(url.path)
                     if swept:
-                        if not self._forward(url.path, q):
+                        if not self._forward(url.path, q, video=True):
                             self._send_file(page_frames.video(app.for_view(q.get("w"))._ws(), swept, q.get("fenced") == "1"), "video/mp4")
                         return
                     cut, moment, lapsed = (made.fullmatch(url.path) for made in (page_sites.PICTURE, page_sites.FRAME, page_lapse.PICTURE))
@@ -865,7 +907,7 @@ def make_handler(app: App, port_box: list):
     return Handler
 
 
-def engine_request(ws, engine, path, query, body, content_type):
+def engine_request(ws, engine, path, query, body, content_type, *, video=None, requested=None):
     """Forward only the page routes approved by the handler. Keys and redirects never cross to the browser."""
     from .hub import HubError, ensure_running
 
@@ -895,12 +937,22 @@ def engine_request(ws, engine, path, query, body, content_type):
             params["t"] = token  # a saved file and a picture take the page key in their address
         if content_type and body is not None:
             headers["Content-Type"] = content_type
+        if video and requested:
+            headers["Range"] = requested
         suffix = "?" + urllib.parse.urlencode(params) if params else ""
         conn.request("GET" if body is None else "POST", path + suffix, body=body, headers=headers)
         reply = conn.getresponse()
         if not (200 <= reply.status < 300 or 400 <= reply.status < 600):
             raise HubError("The workspace engine returned an unexpected response.")
-        return reply.status, reply.read()
+        with reply:
+            if video:
+                if reply.status in (200, 206, 416):
+                    video(reply)
+                    return None
+                if reply.status < 400:
+                    raise HubError("The workspace engine returned an unexpected video response.")
+                return reply.status, {"error": "not found"}
+            return reply.status, reply.read()
     except (OSError, ValueError, AttributeError, http.client.HTTPException):
         raise HubError(f"Cannot reach the engine for {ws.name}. Reload this tab to reconnect.") from None
     finally:
@@ -995,6 +1047,11 @@ main { max-width: 1040px; margin: 0 auto; padding: 24px; }
 input[type=text] { width: min(520px, 100%); }
 .item { border-top: 1px solid var(--grid); padding: 10px 0; } .item:first-child { border-top: 0; }
 .loc { cursor: pointer; color: var(--brand-text); } .loc:hover { text-decoration: underline; }
+#view .start { max-width: 60ch; }
+#view .start summary { cursor: pointer; color: var(--brand-text); }
+#view .start pre { user-select: all; }
+#view .start .btn { display: inline-block; }
+#view button.loc { font: inherit; border: 0; padding: 0; }
 .fence { color: var(--warning); font-size: 12px; font-weight: 500; }
 .verified { color: var(--brand-text); } .unverified, .contested, .recalled { color: var(--warning); }
 .error { color: var(--critical); font-weight: 500; }
@@ -1014,7 +1071,7 @@ input[type=text] { width: min(520px, 100%); }
   #view .fig svg.chain:not(.sw) { max-height: calc(100cqh - 32px); }
   #msg { flex: none; } #msg:empty { margin: 0; }
 }
-@media screen and (max-width: 760px) { #app > .tabs { flex-wrap: nowrap; overflow-x: auto; } #app > .tabs button { flex: none; } }
+
 """
 
 
@@ -1023,9 +1080,9 @@ def page_html() -> str:
     """The page, its look from theme.py: the face, the tokens, the header, and the color setting."""
     from .mapdraw import PAGE_CSS as MAP_CSS
 
-    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS + page_sites.CSS + page_lapse.CSS + page_days.CSS + page_frames.CSS + page_results.CSS
+    css = theme.fonts_css(True) + theme.tokens_css() + theme.BASE + theme.PAGE_CSS + OWN_CSS + MAP_CSS + page_photos.CSS + page_browse.CSS + page_labels.CSS + page_pairs.CSS + page_regions.CSS + page_sites.CSS + page_lapse.CSS + page_days.CSS + page_frames.CSS + page_results.CSS + page_navigation.CSS
     return (PAGE.replace("__CSS__", css).replace("__BRAND__", theme.brand_html())
-            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS + page_sites.JS + page_lapse.JS + page_days.JS + page_frames.JS + page_results.JS))
+            .replace("__ACCENT__", theme.ACCENT_CONTROLS).replace("__ACCENT_JS__", theme.ACCENT_JS).replace("__PHOTOS_JS__", page_photos.JS).replace("__BROWSE_JS__", page_browse.JS + page_labels.JS + page_pairs.JS + page_regions.JS + page_sites.JS + page_lapse.JS + page_days.JS + page_frames.JS + page_results.JS + page_modules.SCRIPT + page_navigation.SCRIPT))
 
 
 PAGE = r"""<!doctype html>
@@ -1041,16 +1098,20 @@ PAGE = r"""<!doctype html>
   <form class="row" id="openform"><input type="text" id="openpath" aria-label="Existing workspace folder" placeholder="Folder of a workspace" required><button class="btn">Open</button></form>
   <h2>Create a workspace</h2>
   <form class="row" id="newform"><input type="text" id="newpath" aria-label="New workspace folder" placeholder="A new, empty folder" required><select id="newprofile" aria-label="Workspace profile"></select><button class="btn">Create</button></form>
-  <p class="muted">A workspace holds your records. Keep it outside any folder you share.</p>
+  <p class="muted">Choose a private folder outside any folder you share. Once you create the workspace, add a file and search for a phrase you know.</p>
   <button id="backws" class="hidden">Back to workspace</button>
 </section>
 <section id="app" class="panel hidden">
-  <nav id="tabs" class="tabs"></nav>
-  <div id="view"></div>
+  <nav id="tabs" class="tabs" aria-label="Workspace"></nav>
+  <div id="view" role="region"></div>
 </section>
 <section id="resources" class="panel hidden" aria-label="Data sources and plugins"></section>
 <p id="msg" class="error" role="alert"></p>
 </main>
+<dialog id="workspace-menu" aria-labelledby="workspace-menu-title">
+  <div class="nav-heading"><h2 id="workspace-menu-title">Workspace menu</h2><button type="button" id="workspace-close">Close</button></div>
+  <nav id="workspace-links" aria-label="Workspace pages"></nav>
+</dialog>
 <script>
 const TOKEN = "__TOKEN__";
 const $ = (id) => document.getElementById(id);
@@ -1071,16 +1132,47 @@ const post = (path, body) => api(path, {method: "POST", headers: {"Content-Type"
 function say(text) { $("msg").textContent = text || ""; }
 let STATE = null;
 const TABS = [["ask","Ask"],["find","Search"],["trace","Trace"],["records","Records"],["issues","Issues"],["timeline","Timeline"],["needs","Needs you"],["check","Check a draft"],["add","Add files"],["status","What could not be read"]];
-// Photos has its tab where the workspace holds registered photos, and where its engine can show them.
-const resultsTab = () => STATE.workspace && (STATE.workspace.results || []).length ? [["results", "Results"]] : [];
-const tabs = () => STATE.workspace && STATE.workspace.photos ? [...TABS.slice(0, 6), ["browse", "Browse"], ...(STATE.workspace.regions ? [["regions", STATE.workspace.regions_title || "Regions"]] : []), ...(STATE.workspace.labels ? [["labels", "Labels"]] : []), ...(STATE.workspace.matches ? [["matches", "Matches"]] : []), ["photos", "Photos"], ...resultsTab(), ...TABS.slice(6)] : [...TABS.slice(0, 6), ...resultsTab(), ...TABS.slice(6)];
 const MARKS = {held: "✓", cited: "·", look: "!", wrong: "✗", none: "–"};
 const MARK_CLASS = {held: "ok", cited: "muted", look: "check", wrong: "stop", none: "muted"};
 function traceLink(item, text) { const a = el("code", "loc", text || item); a.onclick = () => goItem(item); return a; }
 // Moving around: every box and every address goes to its item, a folded box to its group; Back and Forward work.
 function go(r) { if ((location.hash || "").slice(1) === r) route(); else location.hash = r; }
 function goItem(item) { go("trace/" + encodeURIComponent(item)); }
+function tabLink(key, text) {
+  const link = el("a", "", text); link.href = "#" + key; return link;
+}
+function startSearch(box) {
+  const map = box.querySelector(".fig svg.chain");
+  if (!map || map.querySelector("[data-item], [data-scope]")) return;
+  const start = el("div", "start"), add = tabLink("add", "Add files");
+  add.className = "btn";
+  start.append(el("h3", "", "Start with a file you know"),
+    el("p", "", "Add a document, search for a few words from it, then follow the match back to the original passage."), add);
+  box.prepend(start);
+}
+function afterIntake(box, d) {
+  const skipped = d.skipped || [];
+  for (const file of skipped) box.append(el("p", "check", file.path + " was skipped. " + file.why));
+  if (d.added.length || d.already.length) {
+    const next = el("p");
+    if (d.already.length || d.added.some(a => a.status === "read")) {
+      next.append(tabLink("find", "Search"), " for a distinctive phrase in double quotes. ");
+    }
+    next.append(tabLink("status", "Review what could not be read"), " and what fences keep out of search.");
+    box.append(next);
+  }
+}
+function quoteGuide(t) {
+  const help = el("details", "start");
+  help.append(el("summary", "", "Check a quote from this passage"),
+    el("p", "", "Compare the words with the original. In your draft, put at least three exact words in double quotes, then add the address in brackets."));
+  const line = t.state.text.find(x => x.length <= 240 && !/[“”"]/.test(x) && (x.match(/[\p{L}\p{N}_]+/gu) || []).length >= 3);
+  help.append(el("pre", "", (line ? "“" + line.trim() + "” " : "") + "[" + t.item + "]"),
+    tabLink("check", "Check a draft"));
+  return help;
+}
 function route() {
+  if ($("workspace-menu").open) $("workspace-menu").close();
   const h = (location.hash || "").slice(1); const i = h.indexOf("/");
   const head = i < 0 ? h : h.slice(0, i), rest = i < 0 ? "" : h.slice(i + 1);
   const resource = head === "data-sources" || head === "plugins";
@@ -1092,18 +1184,31 @@ function route() {
     $("app").classList.add("hidden"); $("pick").classList.add("hidden");
     return resourceView(head, rest).catch(e => say(e.message));
   }
-  if (!STATE.workspace || head === "workspaces") return pick(true);
+  if (!STATE.workspace || (head === "workspaces" && !STATE.fixed_workspace)) return pick(true);
   $("pick").classList.add("hidden"); $("app").classList.remove("hidden");
-  if (head === "trace" && rest) return traceView(decodeURIComponent(rest));
+  let item = rest;
+  if (head !== "map") {
+    try { item = decodeURIComponent(rest); }
+    catch { return unavailable("This link is incomplete."); }
+  }
+  if (head === "trace" && rest) return traceView(item);
   if (head === "map" && rest) return scopeView(rest);
-  if (head === "issue" && rest) return issueView(decodeURIComponent(rest));
-  if (head === "browse" && STATE.workspace.photos) return browseView();
-  if (head === "regions" && STATE.workspace.photos && STATE.workspace.regions) return regionsView(decodeURIComponent(rest));
-  if (head === "matches" && STATE.workspace.photos && STATE.workspace.matches) return matchesView();
-  if (head === "labels" && STATE.workspace.photos && STATE.workspace.labels) return labelsView(decodeURIComponent(rest));
-  if (head === "photos" && STATE.workspace.photos) return photosView(decodeURIComponent(rest));
-  if (head === "results" && (STATE.workspace.results || []).length) return resultsView(decodeURIComponent(rest));
+  if (head === "issue" && rest) return issueView(item);
+  if (["browse","regions","matches","labels","photos"].includes(head)) {
+    if (!mediaLinks().some(([id]) => id === head)) return unavailable("This media view is unavailable here.");
+    if (head === "browse") return browseView();
+    if (head === "regions") return regionsView(item);
+    if (head === "matches") return matchesView();
+    if (head === "labels") return labelsView(item);
+    return photosView(item);
+  }
+  if (head === "results") return resultsView(item);
   return show(TABS.some(([t]) => t === head) ? head : "find");
+}
+function unavailable(message) {
+  const {top, v} = tab("");
+  top.append(tabLink("find", "Back to Search"));
+  v.append(el("p", "muted", message));
 }
 let TRAIL = [];
 function remember(r, label) { TRAIL = TRAIL.filter(t => t.route !== r); TRAIL.push({route: r, label: label.length > 42 ? label.slice(0, 41) + "…" : label}); TRAIL = TRAIL.slice(-8); }
@@ -1156,7 +1261,18 @@ async function traceView(item, asOf) {
   section("Where it came from", box => { t.came_from.forEach(c => box.appendChild(el("div", "", c))); return t.came_from.length; });
   if (t.state && t.state.fields) section(t.as_of ? "As it stood then" : "As it stands", box => { box.appendChild(el("div", "muted", t.state.type + " · " + t.state.status));
     Object.entries(t.state.fields).forEach(([k, x]) => box.appendChild(el("div", "", k + ": " + x))); return 1; });
-  if (t.state && t.state.text) section("Its text", box => { box.appendChild(el("pre", "", t.state.text.join("\n"))); return 1; });
+  // Earlier engines include the passage even when its fences call for a separate request.
+  if (t.text_held || (t.fences.length && t.item.startsWith("src-") && t.state && t.state.text)) section("Its text", box => {
+    box.append(resourceButton("Show fenced source (" + t.fences.join(", ") + ")", async () => {
+      box.replaceChildren(await passage(t.item, true));
+    }));
+    return 1;
+  });
+  else if (t.state && t.state.text) section("Its text", box => {
+    box.appendChild(el("pre", "", t.state.text.join("\n")));
+    if (t.item.startsWith("src-") && t.item.includes("#") && t.state.text.length && !t.as_of && !t.fences.length && !(t.marks || []).length) box.append(quoteGuide(t));
+    return 1;
+  });
   section("What happened to it", box => { t.history.forEach(h => box.appendChild(el("div", "", h.at + " · " + (h.by || "") + " · " + h.op + (h.why ? ": " + h.why : "")))); return t.history.length; });
   section("What it was made from", box => { t.made_from.forEach(m => { const r = el("div"); r.append(traceLink(m.item), el("span", "", "  " + m.label)); box.appendChild(r); }); return t.made_from.length; });
   const rels = (list) => box => { list.forEach(n => { const r = el("div"); r.append(el("span", "", n.name + (n.value ? " = " + n.value : "") + ": "), traceLink(n.other), el("span", "muted", "  " + n.label + (n.lead ? " · a lead, not confirmed" : "") + (n.made && n.made !== "person" && n.made !== "engine" ? " · by " + n.made : ""))); box.appendChild(r); }); return list.length; };
@@ -1198,13 +1314,25 @@ function pick(visible) {
   $("backws").classList.toggle("hidden", !STATE.workspace);
   if (!visible && !$("view").hasChildNodes()) go("find");
 }
+let pickerRequest = 0;
 async function refreshPicker() {
+  const request = ++pickerRequest;
   try {
     const state = await api("/api/state");
+    if (request !== pickerRequest) return;
+    if (state.workspace && STATE.workspace && state.workspace.root === STATE.workspace.root) {
+      const before = JSON.stringify(menuSections());
+      STATE.workspace = state.workspace;
+      STATE.plugin_controls = state.plugin_controls;
+      if (before !== JSON.stringify(menuSections())) {
+        if ($("workspace-menu").open) $("workspace-menu").close();
+        renderNavigation();
+      }
+    }
     if (JSON.stringify(state.workspaces) !== JSON.stringify(STATE.workspaces)) {
       STATE.workspaces = state.workspaces; renderPicker(state);
     }
-  } catch (e) { say(e.message); }
+  } catch (e) { if (request === pickerRequest) say(e.message); }
 }
 async function load() {
   let missing = "";
@@ -1219,8 +1347,7 @@ async function load() {
   if (!STATE.workspace) { route(); say(missing); return; }
   VIEW = STATE.workspace.view;
   history.replaceState(null, "", scopedUrl(location.href));
-  const nav = $("tabs"); nav.innerHTML = "";
-  tabs().forEach(([k, label]) => { const b = el("button", "", label); b.onclick = () => go(k); b.dataset.k = k; nav.appendChild(b); });
+  renderNavigation();
   if (missing) { pick(true); say(missing); }
   else route();
 }
@@ -1246,10 +1373,11 @@ $("openform").onsubmit = e => { e.preventDefault(); selectWorkspace("/api/open",
 $("newform").onsubmit = e => { e.preventDefault(); selectWorkspace("/api/init", {path: $("newpath").value, profile: $("newprofile").value}); };
 // A view's two parts: its controls, which stay, and its content, which scrolls under them.
 function frame(id) { const top = el("div", "head"), v = el("div", "body"); $(id).replaceChildren(top, v); say(""); return {top, v}; }
-function tab(k) { document.querySelectorAll("#tabs button").forEach(b => { b.classList.toggle("on", b.dataset.k === k); if (b.dataset.k === k) b.scrollIntoView({block: "nearest", inline: "nearest"}); }); return frame("view"); }
+function tab(k) { markTab(k); return frame("view"); }
 // The scrolling keys move the content also when the keyboard is on the controls above it, or nowhere.
 document.addEventListener("keydown", e => {
   const v = [".rg-photos", ".lb-photos", ".lb-words", ".body"].map(x => [...document.querySelectorAll(x)].find(b => b.clientHeight)).find(Boolean), paging = e.key === "PageDown" || e.key === "PageUp";
+  if ($("workspace-menu").open || window.matchMedia("(max-height: 550px)").matches) return;
   if (!v || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || document.querySelector("[role=dialog]")) return;
   if (paging ? e.target.closest(".body, textarea, select") : e.target !== document.body) return;
   const page = v.clientHeight * .9, by = {PageDown: page, PageUp: -page, " ": e.shiftKey ? -page : page, ArrowDown: 40, ArrowUp: -40, End: v.scrollHeight, Home: -v.scrollHeight}[e.key];
@@ -1282,17 +1410,30 @@ async function resourceView(area, encodedId) {
   const back = el("a", "", STATE.workspace ? "Back to " + STATE.workspace.name : "Workspaces");
   back.href = STATE.workspace ? "#find" : "#workspaces"; top.append(back);
   if (area === "plugins") {
-    top.append(el("h2", "", "Plugins"), el("p", "muted", "Optional tools installed per workspace."));
+    const modules = STATE.workspace && STATE.workspace.modules || [];
+    if (encodedId) {
+      top.append(el("h2", "", "Modules"), tabLink("plugins", "All add-ons and packages"));
+      let id;
+      try { id = decodeURIComponent(encodedId); }
+      catch { box.append(el("p", "muted", "This link is incomplete.")); return; }
+      return appendModules(box, modules, id);
+    }
+    top.append(el("h2", "", "Plugins"));
+    appendModules(box, modules, "");
+    box.append(el("h2", "", "Workspace packages"));
     const capable = STATE.workspace && STATE.plugin_controls;
     const d = await api(STATE.plugin_controls ? "/api/plugins" : "/api/plugins/available");
     if (!STATE.workspace) box.append(el("p", "", "Choose a workspace to manage its plugins."));
     else if (!capable) box.append(el("p", "", "This workspace uses an earlier engine. Manage its plugins with that engine’s package command."));
+    if (!d.plugins.length) box.append(el("p", "muted", "No workspace packages are available."));
     for (const p of d.plugins) {
       const row = el("div", "item");
       row.append(el("h3", "", p.id.charAt(0).toUpperCase() + p.id.slice(1)), el("span", "muted", "Version " + p.version +
         (capable ? (p.installed ? " · Installed" : " · Available") : " · Included with Collator")), el("p", "", p.description));
       if (capable) row.append(resourceButton(p.installed ? "Remove from workspace" : "Install in workspace", async () => {
-        await post("/api/plugins/select", {id: p.id, install: !p.installed}); await resourceView(area, "");
+        await post("/api/plugins/select", {id: p.id, install: !p.installed});
+        await refreshPicker();
+        if (location.hash === "#plugins") await resourceView(area, "");
       }));
       box.append(row);
     }
@@ -1377,21 +1518,40 @@ async function show(k) {
   try {
   if (k === "find") {
     const row = el("div", "row"); const q = el("input"); q.type = "text"; q.placeholder = 'Words, "a phrase", or word*'; const b = el("button", "btn", "Search");
-    row.append(q, b); top.append(row); const out = el("div"); const pane = el("div"); const mapBox = el("div"); v.append(out, pane, mapBox);
-    drawMap(mapBox, {view: "counts"}, "Everything here, in its counts");
+    q.setAttribute("aria-label", "Search records and passages");
+    row.append(q, b); top.append(row); const out = el("div"), mapBox = el("div"), overview = el("div"); v.append(out, mapBox);
+    mapBox.append(overview);
+    drawMap(overview, {view: "counts"}, "Everything here, in its counts").then(() => startSearch(overview));
     let request = 0;
-    const search = async () => { out.innerHTML = ""; pane.innerHTML = ""; v.scrollTop = 0; const turn = ++request, query = q.value; try {
+    const search = async () => { STATE.lastSearch = q.value; out.innerHTML = ""; v.scrollTop = 0; const turn = ++request, query = q.value; try {
       const d = await api("/api/find?q=" + encodeURIComponent(query));
       if (request !== turn) return;
       const seeds = [...d.records.map(r => r.id), ...d.hits.map(h => h.locator)].slice(0, 12);
       if (seeds.length) drawMap(mapBox, {item: seeds.join(" ")}, "Where these are, and their chains"); else mapBox.innerHTML = "";
-      if (!d.hits.length && !d.records.length) out.appendChild(el("p", "", "No match in this workspace’s records or passages."));
+      if (!d.hits.length && !d.records.length) {
+        const none = el("p");
+        if (!d.coverage.total) none.append("No sources here yet. ", tabLink("add", "Add files"));
+        else none.append("No match in this workspace’s records or passages. Try fewer words or ", tabLink("status", "review search coverage"), ".");
+        out.append(none);
+      }
       if (d.records.length) { out.appendChild(el("h3", "", "Records"));
         d.records.forEach(r => { const it = el("div", "item"); it.append(traceLink(r.id), el("span", "muted", "  " + r.type), fenceTag(r.fences), el("div", "", r.line)); out.appendChild(it); });
         if (d.hits.length) out.appendChild(el("h3", "", "Passages")); }
-      d.hits.forEach(h => { const it = el("div", "item"); const l = el("code", "loc", h.locator); l.onclick = async () => { pane.innerHTML = ""; pane.appendChild(await passage(h.locator)); };
-        const tr = el("button", "", "Go to it"); tr.onclick = () => goItem(h.locator);
-        it.append(el("div", "muted", h.source), fenceTag(h.fences), l, el("span", "", " "), tr, el("div", "", h.line)); out.appendChild(it); });
+      d.hits.forEach(h => {
+        const it = el("div", "item"), pane = el("div"), actions = el("div", "row"), read = el("button", "loc");
+        const label = el("span", "", "Read passage");
+        read.append(label, " ", el("code", "", h.locator));
+        read.setAttribute("aria-expanded", "false");
+        read.onclick = async () => {
+          if (pane.hasChildNodes()) { pane.replaceChildren(); label.textContent = "Read passage"; read.setAttribute("aria-expanded", "false"); return; }
+          read.disabled = true;
+          try { pane.append(await passage(h.locator)); label.textContent = "Close passage"; read.setAttribute("aria-expanded", "true"); }
+          catch (e) { if (it.isConnected) say(e.message); } finally { read.disabled = false; }
+        };
+        const tr = tabLink("trace/" + encodeURIComponent(h.locator), "Trace");
+        actions.append(read, tr);
+        it.append(el("div", "muted", h.source), fenceTag(h.fences), el("div", "", h.line), actions, pane); out.append(it);
+      });
       const c = d.coverage; out.appendChild(el("p", "muted", `Searched ${c.searched} of ${c.total} sources. Not readable: ${c.unreadable.length}.` + (c.skipped ? ` Pictures kept to look at, with no text read: ${c.skipped}.` : "") + ` Fenced: ${c.fenced}. An empty search covers only what could be read.`));
       const refs = await api("/api/data-sources/search?" + new URLSearchParams({q: query}));
       if (request !== turn) return;
@@ -1403,6 +1563,7 @@ async function show(k) {
       }
     } catch (e) { say(e.message); } };
     b.onclick = search; q.onkeydown = (e) => { if (e.key === "Enter") search(); }; q.focus();
+    if (STATE.lastSearch) { q.value = STATE.lastSearch; await search(); }
   }
   if (k === "records") {
     const d = await api("/api/records");
@@ -1452,11 +1613,12 @@ async function show(k) {
   }
   if (k === "check" || k === "add") {
     const f = el("input"); f.type = "file"; if (k === "add") f.multiple = true;
+    f.setAttribute("aria-label", k === "add" ? "Source files" : "Draft to check");
     const row = el("div", "row"); row.appendChild(f);
     let fence = null;
-    if (k === "add") { fence = el("select"); fence.appendChild(el("option", "", "")); STATE.workspace.fences.forEach(x => fence.appendChild(el("option", "", x))); row.append(el("span", "muted", "Fence:"), fence); }
+    if (k === "add") { fence = el("select"); fence.setAttribute("aria-label", "Fence"); fence.appendChild(el("option", "", "")); STATE.workspace.fences.forEach(x => fence.appendChild(el("option", "", x))); row.append(el("span", "muted", "Fence:"), fence); }
     const b = el("button", "btn", k === "add" ? "Add" : "Check"); row.appendChild(b);
-    top.append(el("p", "muted", k === "add" ? "Files are copied in unchanged and kept read-only. Choose a fence for privileged, health, or other private files." : "The draft is checked against your record: quotes, citations, numbers and dates, and private details."), row);
+    top.append(el("p", "muted", k === "add" ? "Files are copied in unchanged and kept read-only. Choose a fence for privileged, health, or other private files." : "Choose a draft to check its quotes, citations, numbers and dates against your record and look for private details. Nothing is sent."), row);
     const out = el("div"), maps = el("div"), grid = el("div"); v.append(out, maps, grid);
     f.onchange = () => { out.replaceChildren(); maps.replaceChildren(); grid.replaceChildren(); };
     const checkFile = async (choice, digest) => { out.innerHTML = ""; maps.innerHTML = ""; grid.innerHTML = ""; if (!f.files.length) { say("Choose a file first."); return; }
@@ -1465,10 +1627,13 @@ async function show(k) {
       b.disabled = f.disabled = true;
       out.appendChild(el("p", "muted", "Working…"));
       try { const d = await api(k === "add" ? "/api/add" : "/api/check", {method: "POST", body: fd}); out.innerHTML = "";
-        if (k === "add") { out.appendChild(el("p", "", `Added ${d.added.length}; already in: ${d.already.length}.`));
+        if (k === "add") { out.appendChild(el("p", "", `Added ${d.added.length}. Already here: ${d.already.length}.`));
+          afterIntake(out, d);
           d.added.forEach(a => { const it = el("div", "item"); it.append(traceLink(a.id, a.name), el("span", "", " · " + a.status + (a.notes.length ? " · " + a.notes.join("; ") : ""))); out.appendChild(it); });
           if (d.added.length) drawMap(maps, {item: d.added.map(a => a.id).join(" ")}, "The new files, and their chains"); }
         else { const c = d.counts; out.appendChild(el("p", "", `${d.draft}: ${c.stop || 0} to fix, ${c.check || 0} to look at, ${c.ok || 0} matched.`));
+          if (c.stop || c.check) out.append(el("p", "muted", "Review the marked passages, edit the draft, then choose the revised file and check it again."));
+          else if (!c.ok) out.append(el("p", "muted", "No matches were reported. For a quote check, put at least three words in double quotes."));
           [["stop","Fix before it leaves"],["check","Look at"],["ok","Matched"]].forEach(([lv, title]) => { const items = d.findings.filter(x => x.level === lv); if (!items.length) return;
             out.appendChild(el("h3", lv, title)); items.forEach(x => out.appendChild(el("div", "item", `${x.check} · ${x.where} · “${x.text}”: ${x.message}`))); });
           for (const cite of d.authority_review || []) {
@@ -1540,7 +1705,9 @@ async function show(k) {
   }
   if (k === "status") {
     const d = await api("/api/status");
-    v.appendChild(el("p", "", `${d.sources} sources. ` + Object.entries(d.by_status).map(([a, b]) => b + " " + a).join(", ") + `. Fenced from search: ${d.fenced}.`));
+    const counts = Object.entries(d.by_status).map(([a, b]) => b + " " + a).join(", ");
+    v.appendChild(el("p", "", d.sources ? `${d.sources} sources. ${counts}. Fenced from search: ${d.fenced}.` : "No sources yet."));
+    if (!d.sources) v.append(tabLink("add", "Add files"));
     if (d.sync_note) v.appendChild(el("p", "muted", d.sync_note));
     if (d.skipped) v.appendChild(el("p", "muted", `${d.skipped} picture(s) are kept to look at: their text was not read, by choice. Nothing failed. collator reread --read-text reads them.`));
     d.not_read.forEach(n => { const it = el("div", "item"); it.append(traceLink(n.id, n.name), el("span", "", " · " + n.status + (n.notes.length ? " · " + n.notes.join("; ") : ""))); v.appendChild(it); });

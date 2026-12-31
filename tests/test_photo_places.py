@@ -99,6 +99,23 @@ class NamingTests(PlaceTests):
     def marks(self):
         return {view.split("#")[0]: mark for view, mark in self.now().marks.items()}
 
+    def test_a_listing_checks_an_assistants_mark_once_per_view(self):
+        workspace.set_fence_policy(self.ws.root, "health", ["ai"])
+        self.ws = workspace.open_workspace(self.ws.root)
+        self.days(days=(1, 9))
+        self.photo(1, Shot(445, 455, 320), "2026-03-20T10:00:00", place="hood", fences=["health"])
+        with mock.patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            ws, views, store = workspace.open_workspace(self.ws.root), self.views(), mock.Mock()
+            state = photo_sites.media._state(ws)
+            metas, _ = photo_regions.visible(ws, state)
+            cards = photo_sites._regions(ws, metas, state)[0]
+            store.views.return_value = {row["pixels"]: {"marks": 50} for row in views.values()}
+            compared = mock.Mock()
+            compared.get.return_value = None
+            store.compared.side_effect = lambda who="": compared if who else {}
+            self.assertEqual(len(photo_places.waiting(ws, views, cards, metas, store)), len(views))
+            self.assertEqual(compared.get.call_count, len(views))
+
     def test_a_region_names_views_of_other_days_in_it_and_in_what_it_holds(self):
         def one(n, place, day, **more):
             return self.photo(0, Shot(450, 450, 200 + n), f"2026-03-{day:02d}T10:00:00", place=place, **more)

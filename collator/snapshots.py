@@ -38,6 +38,7 @@ from .workspace import CONFIG, Workspace, _validate_workspace_id, open_workspace
 FORMAT = "collator.snapshot/1"
 FILES = (CONFIG, "viewers.jsonl", "records/log.jsonl")
 FOLDERS = ("sources", "text")
+PENDING = "sources/.pending-meta"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 PART_RE = re.compile(r"^[^/\\\x00]+$")
 MANIFEST_TAIL_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.json$")
@@ -263,6 +264,26 @@ def _person_only(what: str) -> None:
         raise SnapshotError(f"Only the person {what}: run it in your own terminal.")
 
 
+def _unfinished(path: Path) -> bool:
+    return Path(*path.parts[:2]).as_posix().casefold() == PENDING
+
+
+def _ready_files(ws: Workspace) -> List[Path]:
+    from . import store
+
+    # Check for links before recovery. A fence decision may move a text copy.
+    paths = files_of(ws)
+    if Path(PENDING) in paths:
+        store.recover_source(ws)
+        paths = files_of(ws)
+    if any(map(_unfinished, paths)):
+        raise SnapshotError("An unfinished source change cannot be sent. Check the workspace and try again.")
+    # Earlier writers left no marker. A torn journal must be repaired before it becomes read-only.
+    if store.journal_torn(ws):
+        store.rebuild(ws)
+    return paths
+
+
 def push(ws: Workspace, store, progress=None, verify: bool = False) -> dict:
     """Copies the workspace into the store and makes it current. Returns the counts. The pointer moves only after
     every file it names is in the store, so a push that stops partway leaves the last snapshot current. The store
@@ -273,7 +294,7 @@ def push(ws: Workspace, store, progress=None, verify: bool = False) -> dict:
     with store.alone():
         with ws.writing(wait=10):  # nothing changes while the files are listed and fingerprinted
             listed = []
-            for rel in files_of(ws):
+            for rel in _ready_files(ws):
                 try:
                     sha, size = _sha_file(ws.root / rel)
                 except OSError as e:
@@ -386,6 +407,8 @@ def restore(store, ws_id: str, into, snapshot: Optional[str] = None, reuse=None)
         raise SnapshotError(f"{into} is already there; a snapshot is made into a new folder.")
     m = _manifest(store, ws_id, snapshot)
     places = [(_safe(e["path"]), e) for e in m["files"]]
+    if any(_unfinished(p) for p, _ in places):
+        raise SnapshotError("The snapshot contains an unfinished source change. Push the original workspace again.")
     if len({str(p).lower() for p, _ in places}) != len(places):
         raise SnapshotError("The snapshot names one file twice.")
     into.parent.mkdir(parents=True, exist_ok=True)

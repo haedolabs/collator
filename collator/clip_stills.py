@@ -56,18 +56,40 @@ def _name(meta, *more) -> str:
     return hashlib.sha256(json.dumps([METHOD, meta["sha256"], *more]).encode()).hexdigest()[:40]
 
 
+def _score(value) -> bool:
+    return type(value) in (float, int) and 0 <= value < math.inf
+
+
+def _track(row, n) -> bool:
+    if not (isinstance(row, dict) and row.get("track") == n and type(row.get("from_ms")) is int and type(row.get("to_ms")) is int
+            and isinstance(row.get("stills"), list) and row["stills"]):
+        return False
+    return all(isinstance(v, dict) and type(v.get("at_ms")) is int and row["from_ms"] <= v["at_ms"] <= row["to_ms"]
+               and _score(v.get("sharp")) and _score(v.get("steady")) for v in row["stills"])
+
+
 def _kept(ws, meta):
     try:
         found = json.loads((_folder(ws) / (_name(meta) + ".json")).read_text(encoding="utf-8"))
-        return found if isinstance(found, dict) and isinstance(found.get("tracks"), list) else None
+        if (isinstance(found, dict) and type(found.get("duration_ms")) is int and found["duration_ms"] >= 0
+                and type(found.get("frames")) is int and found["frames"] > 0 and isinstance(found.get("tracks"), list)
+                and all(_track(row, n) for n, row in enumerate(found["tracks"]))):
+            return found
     except (OSError, ValueError):
         return None
+
+
+def _ordered(rows) -> bool:
+    # Bisecting a pass requires ordered times. Rounding can give two frames the same millisecond.
+    return all(rows[i - 1][0] <= rows[i][0] for i in range(1, len(rows)))
 
 
 def _scanned(original) -> dict:
     raw = visual.scan(original, visual.info(original, "video").get("duration_ms"))
     if not raw["frames"]:
         raise CollatorError("The clip has no frames.")
+    if not _ordered(raw["frames"]):
+        raise CollatorError("The clip's frame times are out of order.")
     return raw
 
 
@@ -109,7 +131,10 @@ def frames(ws, sid: str, meta, originals=None) -> dict:
     _open(ws, meta)
     with contextlib.suppress(OSError, ValueError, zlib.error):
         found = json.loads(zlib.decompress(_frames_file(ws, meta).read_bytes()))
-        if isinstance(found, dict) and isinstance(found.get("rows"), list) and found["rows"]:
+        if (isinstance(found, dict) and all(type(found.get(k)) is int and found[k] > 0 for k in ("width", "height"))
+                and _score(found.get("best")) and isinstance(found.get("rows"), list) and found["rows"]
+                and all(isinstance(row, list) and len(row) == 13 and type(row[0]) is int and all(map(_score, row[1:])) for row in found["rows"])
+                and _ordered(found["rows"])):
             return found
     if not _kept(ws, meta):
         raise CollatorError("This clip was not looked through yet.")

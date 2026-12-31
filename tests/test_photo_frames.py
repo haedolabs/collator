@@ -176,6 +176,15 @@ class RowTests(unittest.TestCase):
         for one, two, by in (("frames", "still", "still"), ("still", "frames", "still"), ("frames", "view", "view"), ("view", "still", "still"), ("frames", "frames", "frames")):
             self.assertEqual(said(one, two), by, (one, two))
 
+    def test_an_interpolated_place_is_not_a_fit_to_the_frame_of_another_pass(self):
+        one, two = self.found(1000, 0, 1400), self.found(1850, 1050, 1950)
+        for row in two["frames"]["1850"]:
+            if row[0] < 1650:
+                row[6] = photo_frames.CODES["frames"]
+        rows = self.rows([one, two], {1000: 0.0, 1850: 0.425})
+        self.assertEqual([(r[0], r[6]) for r in rows if r and 1000 <= r[0] <= 1150],
+                         [(1000, "still"), (1050, "frames"), (1100, "still"), (1150, "frames")])
+
     def test_two_stills_that_say_different_places_part_the_pass(self):
         rows = self.rows([self.found(1000, 0, 3000), self.found(4000, 2400, 5000)], {1000: 0.0, 4000: 1.9})
         self.assertEqual(rows.count(None), 1)
@@ -394,6 +403,28 @@ def swept(name, point, count, pace=100, scale=1.0, sharp=lambda n: 0.8, day="202
             "frames": rows, "aspects": [ASPECT, 1.0], "height": 720, "worth": 0.8, "travel": 1.0}
 
 
+class BestTests(unittest.TestCase):
+    def test_only_a_frame_at_least_as_sure_of_the_place_can_be_called_sharper(self):
+        own = {"fine": 0.1, "sharp": 0.8, "sure": 0.9, "covers": 1.0, "pixels": 500, "straight": 0.8}
+        self.assertTrue(photo_frames._plainer({**own, "fine": 0.13}, own))
+        self.assertFalse(photo_frames._plainer({**own, "fine": 0.2, "sure": 0.6}, own))
+        flat = {**own, "fine": 0.0}
+        self.assertFalse(photo_frames._plainer(flat, flat))
+
+    def test_a_frame_that_only_its_neighbors_place_does_not_decide_which_of_two_is_best(self):
+        one = swept("a", lambda n: complex(0.5, 0.5), 9, sharp=lambda n: 0.8 if n == 4 else 0.45, by=lambda n: "frames" if n % 4 else "still")
+        one["fine"] = [0.35 if n == 4 else 0.25 for n in range(9)]
+        for n, row in enumerate(one["frames"]):
+            row[5] = 0.7 if n == 4 else 0.99
+        view = {"view": "a#frame:0", "day": one["day"], "best_of_day": False, "kind": "still", "fit": {"aspects": [ASPECT, 1.0]}}
+        site = {"views": [view], "window": {"close": [0.0, 0.0, 1.0, 1.0]}}
+        with mock.patch.object(photo_frames, "of", return_value={"days": [{"day": one["day"], "passes": [one]}]}):
+            before = photo_frames.best(None, site, one["day"])
+            self.assertEqual(before[0]["at_ms"], 400)
+            one["fine"][3] = 0.9
+            self.assertEqual(photo_frames.best(None, site, one["day"]), before)
+
+
 class TogetherTests(unittest.TestCase):
     """How two passes go together, each a list of places."""
 
@@ -435,6 +466,100 @@ class TogetherTests(unittest.TestCase):
             pair = self.pair(one, two)
             self.assertEqual((pair["way"], pair["moments"], pair["apart"]), (0, [], None))
             self.assertEqual((pair["from_ms"], pair["to_ms"], pair["other_from_ms"], pair["other_to_ms"]), (0, one["to_ms"], 0, two["to_ms"]))
+
+    def test_two_slow_passes_crossing_once_do_not_go_together(self):
+        along = swept("a", lambda n: complex(0.35 + 0.3 * n / 80, 0.5), 81)
+        across = swept("b", lambda n: complex(0.5, 0.35 + 0.3 * n / 80), 81, day="2026-05-09")
+        for one, two in ((along, across), (across, along)):
+            self.assertEqual(photo_frames._paired(one, two, 0.2)["way"], 0)
+
+    def test_a_long_diagonal_crossing_cannot_displace_a_short_pass_on_the_same_line(self):
+        def sweep(name, count, direction, worth):
+            return {**swept(name, lambda n: complex(0.5, 0.5) + 0.3 * (n - (count - 1) / 2) * direction / 80, count), "worth": worth}
+
+        one, short = sweep("a", 81, 1, 1), sweep("b", 37, 1, 0.95)
+        for direction in (0.017 + 1j, 0.26 - 0.97j, -0.17 + 0.98j, -0.017 - 1j, 1, -1):
+            other = sweep("c", 81, direction, 0.55)
+            choices = [photo_frames._paired(one, part, 0.2) for part in (short, other)]
+            self.assertEqual(max(choices, key=photo_frames._preference)["second"], (other if direction in (1, -1) else short)["id"])
+
+    def test_a_change_in_which_pass_is_checked_reopens_only_near_days(self):
+        first, other = "2026-05-01", "2026-05-05"
+        views = [{"kind": "still", "fit": {"sure": 1}, "view": key, "day": day, "when": day, "best_of_day": True}
+                 for key, day in (("a", first), ("b", other))]
+        site = {"id": "s", "anchor": "a", "window": {"close": [0, 0, 1, 1]}, "views": views}
+        alone = {**site, "views": views[:1]}
+        with mock.patch.object(photo_frames, "Kept") as kept, mock.patch.object(photo_frames, "_asked", return_value={}):
+            before = photo_frames._state_of(None, alone)
+            kept.return_value.days.return_value = {"s": {photo_frames._state_of(None, site): []}}
+            self.assertEqual(photo_frames._apart_yet(None, [site]), [])
+            with mock.patch.object(photo_frames, "ENOUGH_MS", 2500):
+                self.assertEqual(photo_frames._state_of(None, alone), before)
+                self.assertEqual([s for s, _ in photo_frames._apart_yet(None, [site])], [site])
+
+    def test_parallel_passes_more_than_two_windows_apart_do_not_go_together(self):
+        one = swept("a", lambda n: complex(0.3 + 0.01 * n, 0.4), 41)
+        two = swept("b", lambda n: complex(0.3 + 0.01 * n, 0.63), 41, day="2026-05-09")
+        self.assertEqual(photo_frames._paired(one, two, 0.1)["way"], 0)
+
+    def test_two_passes_round_a_bend_can_go_together_in_either_direction(self):
+        def over(fraction):
+            return complex(0.2 + 0.6 * fraction, 0.3 + 1.2 * fraction * (1 - fraction))
+
+        one = swept("a", lambda n: over(n / 50), 51)
+        for way in (1, -1):
+            two = swept("b", lambda n: over((n if way == 1 else 40 - n) / 40) + 0.005j, 41, day="2026-05-09")
+            pair = photo_frames._paired(one, two, 0.2)
+            self.assertEqual(pair["way"], way)
+            self.assertGreaterEqual(pair["to_ms"] - pair["from_ms"], 4500)
+            for at, other in pair["moments"]:
+                self.assertAlmostEqual(at / 5000, (other if way == 1 else 4000 - other) / 4000, delta=0.04)
+
+    def test_the_shorter_of_two_passes_must_last_long_enough_as_well(self):
+        one = swept("a", lambda n: complex(0.7 * n / 12, 0.5), 13)
+        two = swept("b", lambda n: complex(0.7 * n / 6, 0.5), 7, day="2026-05-09")
+        for first, second in ((one, two), (two, one)):
+            self.assertEqual(photo_frames._paired(first, second, 1.0)["way"], 0)
+
+    def test_a_paced_frame_does_not_take_its_neighbors_word_at_its_own_time(self):
+        def travel(n):
+            return complex(0.02 * n, 0.5)
+
+        one = swept("a", travel, 41, by=lambda n: "still" if n % 4 == 0 else "frames")
+        two = swept("b", travel, 41, day="2026-05-09")
+        self.assertEqual([at for at, _, _, borne in photo_frames._paced(one) if borne], list(range(0, 4100, 400)))
+        self.assertEqual(photo_frames._paired(one, two, 1.0)["way"], 0)
+        other = swept("a", travel, 3, pace=200, by=lambda n: "still" if n == 1 else "frames")
+        self.assertEqual([borne for _, _, _, borne in photo_frames._paced(other)], [False, True, True, True, False])
+
+    def test_a_strong_short_fit_does_not_hide_another_pass_that_goes_with_the_first_for_long_enough(self):
+        def pass_of(name, count, worth):
+            return {**swept(name, lambda n: complex(0.04 * n, 0.5), count), "worth": worth}
+
+        one = pass_of("a", 61, 1)
+        short, long, longest = pass_of("b", 31, 0.95), pass_of("c", 45, 0.8), pass_of("d", 60, 0.7)
+        for choices, best in (([short, long], long), ([longest, short, long], long), ([short], short)):
+            days = [{"day": "one", "passes": [one]}, {"day": "two", "passes": choices}]
+            site = {"views": [], "window": {"close": [0.0, 0.0, 1.0, 1.0]}}
+            with mock.patch.object(photo_frames, "of", return_value={"days": days}):
+                pair, = photo_frames.together(None, site, "one", "two", met={})
+            self.assertEqual(pair["second"], best["id"])
+
+    def test_a_second_choice_is_used_only_when_no_first_choice_travels_for_long_enough(self):
+        def part(name, start, count, worth):
+            return {**swept(name, lambda n: complex(start + 0.04 * n, 0.5), count), "worth": worth}
+
+        steady = part("steady", 4, 41, 0.6)
+        other = part("other", 0, 61, 1)
+        short = part("short", 0, 31, 0.95)
+        spare = part("spare", 0, 45, 0.8)
+        match = part("match", 4, 41, 0.6)
+        site = {"views": [], "window": {"close": [0.0, 0.0, 1.0, 1.0]}}
+        for left in ([other, steady], [steady, other], [other]):
+            days = [{"day": "one", "passes": left}, {"day": "two", "passes": [short, spare, match]}]
+            with mock.patch.object(photo_frames, "of", return_value={"days": days}):
+                pairs = photo_frames.together(None, site, "one", "two", met={})
+            self.assertEqual({p["second"] for p in pairs}, {short["id"], match["id"]} if steady in left else {spare["id"]})
 
     def test_the_smallest_passes(self):
         for count in (2, 3):
@@ -742,7 +867,7 @@ class FilmTests(unittest.TestCase):
             self.assertLess(abs(corner(at) - corner(photo_frames.other_at(pair, at), True)) / 720, 0.15)
 
     def test_a_frame_is_plainly_better_only_where_nothing_about_it_is_worse(self):
-        own = {"fine": 0.1, "sharp": 0.8, "covers": 1.0, "pixels": 500, "straight": 0.8}
+        own = {"fine": 0.1, "sharp": 0.8, "sure": 0.9, "covers": 1.0, "pixels": 500, "straight": 0.8}
         self.assertTrue(photo_frames._plainer({**own, "fine": 0.13}, own))
         for worse in ({}, {"fine": 0.12}, {"fine": 0.2, "sharp": 0.7}, {"fine": 0.2, "covers": 0.9}, {"fine": 0.2, "pixels": 400}, {"fine": 0.2, "straight": 0.6}):
             self.assertFalse(photo_frames._plainer({**own, **worse}, own), worse)

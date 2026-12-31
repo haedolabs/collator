@@ -1045,6 +1045,22 @@ class AssistantBoundaryTests(Boundary):
             self.assertIn("File the reply brief", mcp.call(ws, "deadlines", {"days": 30}))
         self.both(check)
 
+
+class BackupBoundaryTests(unittest.TestCase):
+    def test_no_backup_command_opens_a_workspace_or_a_backup_for_an_assistant(self):
+        cache = TempCache().__enter__()
+        self.addCleanup(cache.__exit__)
+        commands = (["create", "private-copy", "-w", "private-workspace"], ["create", "private-copy"],
+                    ["verify", "private-copy"], ["restore", "private-copy", "private-restore"])
+        with patch.object(W, "open_workspace", side_effect=AssertionError), patch.object(W, "find_workspace", side_effect=AssertionError):
+            for args in commands:
+                with self.subTest(args=args), patch("collator.backup." + args[0], side_effect=AssertionError):
+                    code, text = run(["backup", *args, "--json"], assistant=True)
+                    self.assertEqual(code, 2)
+                    self.assertIn("Only the authorized person", text)
+                    self.assertNotIn("private-", text)
+
+
 class OnlyThePersonLiftsAFenceTests(unittest.TestCase):
     """Everything above keeps fenced material from an assistant. None of it holds if an assistant can take the
     fence off, or put its own file in a fenced one's place. Each workspace here is its own, since these change it."""
@@ -2105,6 +2121,36 @@ class PreparedPhotosTests(unittest.TestCase):
     """The run that prepares what the photo tabs show: an assistant's reads nothing fenced from it, and what it is told
     of a person's is counts."""
 
+    def test_a_run_error_that_names_a_photo_stays_private_after_its_fence_closes(self):
+        from collator import photo_auto
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), TempCache(), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                fence = AI_FENCE[profile]
+                W.set_fence_policy(ws.root, fence, [])
+                ws = W.open_workspace(ws.root)
+                sid = media.add(ws, [png(root / "zinnia.png", (1, 2, 3))], "site", fences=[fence], text="skip")["captures"][0]["source_id"]
+                why = f"Cannot read {sid}: zinnia.png"
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    note = photo_auto._Note(ws, "assistant", None)
+                    note.step("looks", (), lambda tell: {"waiting": why})
+                    note.step("readings", (), lambda tell: {"skipped": why})
+                    note.end()
+                    (photo_auto._folder(ws) / "unanswered.json").write_text(json.dumps({"at": time.time(), "why": why}))
+                args = ["media", "auto", "--status", "-w", str(ws.root)]
+                W.set_fence_policy(ws.root, fence, ["ai"])
+                with patch.object(photo_auto, "_kept", return_value={"left": {"readings": ["open"]}}):
+                    self.assertEqual(photo_auto.unanswered(ws)["why"], why)
+                    self.assertNotIn(sid, photo_auto.unanswered(ws, "assistant")["why"])
+                for how in ([], ["--json"]):
+                    self.assertIn(why, run([*args, *how])[1])
+                    code, out = run([*args, *how], True)
+                    self.assertEqual(code, 0)
+                    self.assertNotIn(sid, out)
+                    self.assertNotIn("zinnia", out)
+
     def test_an_assistants_run_reads_no_fenced_photo_and_is_told_counts(self):
         from collator import media, photo_auto, photo_fits, photo_looks
 
@@ -2150,6 +2196,116 @@ class PreparedPhotosTests(unittest.TestCase):
                     private(out)
                 self.assertEqual(json.loads(run(["media", "auto", "--status", "--json", *w], True)[1])["steps"][0]["stopped"], "Something stopped it, which the person can read.")
                 self.assertFalse(photo_auto.running(ws))
+
+    def place_case(self):
+        from test_photo_places import PlaceTests
+
+        PlaceTests.setUpClass()
+        self.addCleanup(PlaceTests.tearDownClass)
+        case = PlaceTests("run_all")
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.alone()
+        W.set_fence_policy(case.ws.root, "health", ["ai"])
+        W.set_fence_policy(case.ws.root, "identifying", ["ai"])
+        case.ws = W.open_workspace(case.ws.root)
+        return case
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_an_assistant_leaves_pairs_with_closed_photos_for_a_person_even_without_places(self):
+        from collator import photo_auto, photo_fits, photo_sites
+        from test_photo_sites import Shot, SiteTests
+
+        SiteTests.setUpClass()
+        self.addCleanup(SiteTests.tearDownClass)
+        case = SiteTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        W.set_fence_policy(case.ws.root, "health", ["ai"])
+        case.ws = W.open_workspace(case.ws.root)
+        closed = case.photo(0, Shot(450, 450, 300), "2026-03-01T10:00:00", fences=["health"])
+        photo_sites.catch_up(case.ws)
+        new = case.photo(0, Shot(470, 440, 380, 25), "2026-03-09T10:00:00")
+        kept = photo_fits.Kept(case.ws)
+        with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(photo_sites.catch_up(case.ws)["made"], 1)
+            self.assertEqual(photo_sites.catch_up(case.ws)["made"], 0)
+            self.assertEqual(photo_auto.waiting(case.ws)["sites"], 0)
+            self.assertNotIn(closed, json.dumps(case.index()))
+            self.assertFalse(kept.tried())
+        self.assertEqual(photo_auto.waiting(case.ws)["sites"], 1)
+        self.assertEqual(photo_sites.catch_up(case.ws)["fitted"], 1)
+        self.assertEqual(case.held(), [sorted([closed, new])])
+        self.assertEqual(photo_sites.catch_up(case.ws)["made"], 0)
+        with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(photo_sites.catch_up(case.ws)["made"], 0)
+            self.assertNotIn(closed, json.dumps(case.index()))
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_an_assistant_compares_a_returning_photo_with_what_arrived_while_it_was_away(self):
+        from collator import photo_auto, photo_fits, photo_regions
+        from test_photo_places import Shot
+
+        case = self.place_case()
+        one = case.days(days=(1, 9))[0][0]
+        hidden = case.photo(1, Shot(445, 455, 320), "2026-03-20T10:00:00", place="hood", fences=["health"])
+        case.run_all()
+        kept = photo_fits.Kept(case.ws)
+        before = kept.tried_by_place()
+
+        def move(here, there):
+            photo_regions.answer(case.ws, [one], here, None, "no")
+            photo_regions.answer(case.ws, [one], there, None, "yes")
+
+        move("hood", "roof")
+        later = case.photo(0, Shot(455, 440, 330, 20), "2026-04-02T10:00:00", place="hood")
+        with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(case.run_all()["by_place"], 3)
+        move("roof", "hood")
+        with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(photo_auto.by_place(W.open_workspace(case.ws.root)), 1)
+            self.assertEqual(case.run_all()["by_place"], 1)
+            self.assertEqual(case.run_all()["made"], 0)
+            self.assertNotIn(hidden, json.dumps(case.index()))
+        views = case.views()
+
+        def pair(sid):
+            return tuple(sorted(views[name + "#image"]["pixels"] for name in (sid, later)))
+
+        tried = kept.tried_by_place() - before
+        self.assertIn(pair(one), tried)
+        self.assertNotIn(pair(hidden), tried)
+        self.assertEqual(case.run_all()["by_place"], 1)
+        self.assertIn(pair(hidden), kept.tried_by_place())
+
+    @unittest.skipUnless(sys.platform == "darwin", "ImageIO")
+    def test_an_assistant_compares_newly_visible_photos_with_those_it_compared_while_they_were_closed(self):
+        from collator import photo_auto, photo_fits
+        from test_photo_places import Shot
+
+        case = self.place_case()
+        case.days(days=(1, 9))
+        fences = ("health", "identifying")
+        hidden = [case.photo(0, Shot(432 + k, 445, 305), "2026-03-20T10:00:00", place="hood", fences=[fence]) for k, fence in enumerate(fences)]
+        case.run_all()
+        later = case.photo(0, Shot(450, 440, 323), "2026-04-02T10:00:00", place="hood")
+        views = case.views()
+        kept = photo_fits.Kept(case.ws)
+        with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(case.run_all()["by_place"], 4)
+            for sid in hidden:
+                self.assertNotIn(sid, json.dumps(kept.compared("assistant")))
+        for sid, fence in zip(hidden, fences):
+            pair = tuple(sorted(views[name + "#image"]["pixels"] for name in (sid, later)))
+            self.assertNotIn(pair, kept.tried_by_place())
+            W.set_fence_policy(case.ws.root, fence, [])
+            case.ws = W.open_workspace(case.ws.root)
+            with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                self.assertEqual(photo_auto.waiting(case.ws)["sites"], 1)
+                self.assertEqual(case.run_all()["by_place"], 1)
+                self.assertEqual(case.run_all()["made"], 0)
+                self.assertIn(pair, kept.tried_by_place())
+        self.assertEqual(case.run_all()["by_place"], 0)
 
     def test_an_assistant_is_told_only_of_the_clips_it_may_see(self):
         from collator import media, photo_auto

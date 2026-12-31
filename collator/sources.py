@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from . import textfmt
-from .fsutil import read_json, write_json_atomic, write_text_atomic
+from .fsutil import read_json, write_bytes_atomic, write_json_atomic, write_text_atomic
 from .locators import SOURCE_ID_RE, Locator
 from .workspace import Workspace, WorkspaceError, now_utc
 
@@ -184,8 +185,11 @@ def write_meta(ws: Workspace, meta: dict, why: str) -> None:
     """Writes a source's meta.json and notes it in the sources journal, so the store picks it up."""
     from . import store
 
-    write_json_atomic(ws.sources_dir / meta["id"] / "meta.json", meta)
-    store.note_source(ws, meta["id"], why)
+    with store.source_update(ws) as marker:
+        write_text_atomic(marker, meta["id"] + " " + why)
+        write_json_atomic(ws.sources_dir / meta["id"] / "meta.json", meta)
+        store.note_source(ws, meta["id"], why)
+        marker.unlink()
 
 
 def _walk(paths, ws: Workspace, result: AddResult, skip_dirs=(), skip_names=()):
@@ -357,7 +361,7 @@ def _take_in(ws, result, labels, note, path=None, data=None, name=None, derived_
     folder = ws.sources_dir / sid
     meta_path = folder / "meta.json"
     if meta_path.exists():
-        meta = read_json(meta_path)
+        meta = load_meta(ws, sid)
         if meta["sha256"] != sha:
             raise WorkspaceError(f"Two different files share the id {sid}; nothing was added.")
         changed = False
@@ -644,6 +648,13 @@ def list_sources(ws: Workspace) -> List[dict]:
 
 
 def load_meta(ws: Workspace, source_id: str) -> dict:
+    from . import store
+
+    store.recover_source(ws)
+    return _read_meta(ws, source_id)
+
+
+def _read_meta(ws, source_id):
     if not isinstance(source_id, str) or not SOURCE_ID_RE.fullmatch(source_id):
         raise WorkspaceError(f"No source {source_id} in this workspace.")
     meta_path = ws.sources_dir / source_id / "meta.json"
@@ -702,10 +713,14 @@ def set_fences(ws: Workspace, source_id, add=(), remove=(), why: Optional[str] =
 
 def _change_fences(ws, todo, add, remove, why, by):
     """Apply a decision to these sources and their attachments while the workspace is locked."""
-    from . import records as R
+    from . import records as R, rules, store
 
-    everything = list_sources(ws)
-    seen, changed = set(), []
+    known = {meta["id"]: meta for meta in list_sources(ws)}
+    attached = {}
+    for meta in known.values():
+        if meta.get("derived_from"):
+            attached.setdefault(meta["derived_from"].split("#")[0], []).append(meta)
+    seen, changed, decisions = set(), [], []
     while todo:
         meta = todo.pop()
         if meta["id"] in seen:
@@ -713,18 +728,162 @@ def _change_fences(ws, todo, add, remove, why, by):
         seen.add(meta["id"])
         new = sorted(set(meta["fences"]).union(add).difference(remove))
         if new != meta["fences"]:
-            have = twin_file(ws, meta)
-            R._append(ws, {"op": "source_fence", "record": meta["id"], "fences": new, "was": list(meta["fences"]),
-                           "why": (why or "").strip() or "fences changed", "by": R.who(by), "at": now_utc()})
-            meta["fences"] = new
-            meta.setdefault("fence_history", []).append({"at": now_utc(), "fences": new})
-            want = ws.twin_path(meta["id"], new, bool(meta.get("table")))
-            if have and have != want:
-                os.replace(have, want)
-            write_meta(ws, meta, "fenced")
+            decisions.append({"op": "source_fence", "record": meta["id"], "fences": new, "was": list(meta["fences"]),
+                              "why": (why or "").strip() or "fences changed", "by": R.who(by), "at": now_utc()})
             changed.append(meta)
-        todo.extend(m for m in everything if (m.get("derived_from") or "").startswith(meta["id"] + "#"))
+        todo.extend(attached.get(meta["id"], ()))
+    if not changed:
+        return []
+
+    # Acquire the source lock after the log's pre-write sync, which may itself need to recover a change.
+    with contextlib.ExitStack() as stack:
+        marker = intent = None
+
+        def prepare(offset, data):
+            nonlocal marker, intent
+            marker = stack.enter_context(store.source_update(ws))
+            stage = _fence_stage(ws)
+            if stage.exists():
+                raise WorkspaceError("An earlier fence change is still staged.")
+            intent = f"fences {offset} {len(data)} {hashlib.sha256(data).hexdigest()}"
+            write_text_atomic(marker, intent + " writing")
+            write_bytes_atomic(stage, data)
+
+        R._append_batch(ws, decisions, before_write=prepare)
+        write_text_atomic(marker, intent)
+        for meta, decision in zip(changed, decisions):
+            _apply_fence(ws, meta, decision)
+            known[meta["id"]] = meta
+        rules.write_source_settings(ws, known.values())
+        _fence_stage(ws).unlink()
+        marker.unlink()
     return changed
+
+
+def _apply_fence(ws, meta, decision):
+    from . import store
+
+    sid, new = decision["record"], decision["fences"]
+    if meta["id"] != sid or meta["fences"] not in (decision["was"], new):
+        raise WorkspaceError("The pending fence change does not match the source.")
+    if meta["fences"] != new:
+        have = twin_file(ws, meta)
+        want = ws.twin_path(sid, new, bool(meta.get("table")))
+        if have and have != want:
+            os.replace(have, want)
+        meta["fences"] = new
+        meta.setdefault("fence_history", []).append({"at": decision["at"], "fences": new})
+        write_json_atomic(ws.sources_dir / sid / "meta.json", meta)
+    store.note_source(ws, sid, "fenced")
+
+
+def _fence_stage(ws):
+    # Reasons can be private. Staged bytes stay under the fenced text rules and outside snapshots.
+    path = ws.fenced_text_dir / ".tmp-source-fences"
+    if ws.text_dir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise WorkspaceError("The pending fence change needs a regular file in the fenced text folder.")
+    return path
+
+
+def _check_fence_log(ws, completion=b""):
+    from . import records
+
+    try:
+        problems = records.verify_log(ws, completion=completion)
+    except UnicodeDecodeError:
+        raise WorkspaceError("The change log cannot be read.") from None
+    if problems:
+        raise WorkspaceError("The change log is damaged. Check it before recovering the pending fence change.")
+
+
+def _finish_fence_append(ws, size, missing):
+    """Only extend a verified prefix. A second interruption leaves a longer prefix to finish."""
+    _check_fence_log(ws, missing)
+    fd = os.open(ws.records_log, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        while missing:
+            if os.fstat(fd).st_size != size:
+                raise WorkspaceError("The change log changed while recovering the pending fence change.")
+            n = os.write(fd, missing)
+            if n <= 0:
+                raise OSError("The pending fence change could not be completed.")
+            size += n
+            missing = missing[n:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unrelated_append(log, offset):
+    """The verified log continues with a different batch. No privacy decision can be discarded."""
+    log.seek(offset)
+    for n, line in enumerate(log):
+        entry = json.loads(line)
+        if entry.get("op") == "source_fence" or (n == 0 and entry.get("batch", {}).get("index", 0)):
+            return False
+    return log.tell() > offset
+
+
+def _recover_fences(ws, pending):
+    """Finish only the exact logged decision, even if the previous run stopped partway through its sources."""
+    from . import store
+
+    intent = pending.removesuffix(" writing")
+    match = re.fullmatch(r"fences ([0-9]{1,19}) (?:([1-9][0-9]{0,18}) )?([a-f0-9]{64})", intent)
+    if not match:
+        raise WorkspaceError("The pending fence change cannot be read.")
+    offset = int(match[1])
+    size = ws.records_log.stat().st_size if ws.records_log.exists() else 0
+    length = int(match[2]) if match[2] else size - offset
+    stage = _fence_stage(ws)
+    staged = stage.read_bytes() if stage.exists() else None
+    if staged is not None and (len(staged) != length or hashlib.sha256(staged).hexdigest() != match[3]):
+        raise WorkspaceError("The staged fence change does not match its fingerprint.")
+    if size == offset and pending != intent:  # the append never started or was rolled back
+        _check_fence_log(ws)
+        stage.unlink(missing_ok=True)
+        return
+    if size < offset or length <= 0:
+        raise WorkspaceError("The change log is shorter than the pending fence change.")
+    with ws.records_log.open("rb") as log:
+        if offset:
+            log.seek(offset - 1)
+            if log.read(1) != b"\n":
+                raise WorkspaceError("The pending fence change does not start at a log entry.")
+        data = log.read(length)
+        if 0 < len(data) < length and staged is not None and staged.startswith(data):
+            _finish_fence_append(ws, size, staged[len(data):])
+            log.seek(offset)
+            data = log.read(length)
+        _check_fence_log(ws)
+        if len(data) != length or not data.endswith(b"\n") or hashlib.sha256(data).hexdigest() != match[3]:
+            # An older writer can append after the marker was made but before the first decision was written.
+            if pending != intent and match[2] and _unrelated_append(log, offset):
+                stage.unlink(missing_ok=True)
+                return
+            raise WorkspaceError("The pending fence change does not match the change log.")
+        decisions = [json.loads(line) for line in data.splitlines()]
+        first = decisions[0].get("batch", {})
+        if first.get("index", 0) != 0 or first.get("count", 1) != len(decisions):
+            raise WorkspaceError("The pending fence change must cover exactly one complete batch.")
+        affected = set()
+        for decision in decisions:
+            sid = decision.get("record")
+            if (decision.get("op") != "source_fence" or decision.get("carried")
+                    or not isinstance(sid, str) or not SOURCE_ID_RE.fullmatch(sid) or sid in affected):
+                raise WorkspaceError("Expected a fence decision in the change log.")
+            affected.add(sid)
+        # Another writer may have appended unrelated changes without seeing the pending marker.
+        for line in log:
+            later = json.loads(line)
+            if later.get("op") == "source_fence" and later.get("record") in affected:
+                raise WorkspaceError("A later fence decision affects a source in the pending change.")
+    if pending != intent:
+        write_text_atomic(store._pending_meta(ws), intent)
+    store.repair_journal_tail(ws)
+    for decision in decisions:
+        _apply_fence(ws, _read_meta(ws, decision["record"]), decision)
+    stage.unlink(missing_ok=True)
 
 
 def carry_fences(ws: Workspace, why: str, by: Optional[str] = None) -> dict:

@@ -48,7 +48,7 @@ Install exact dependencies first; Collator does not install them implicitly. Act
 
 ### A map of the subject
 
-`visual.map` says what regions a subject has, so that the page's Regions tab can list a subject's photos by region and draw a figure to choose one on. It is data only: names, words, and outlines.
+`visual.map` says what regions a subject has, so that **Media → Regions** can list a subject's photos by region and draw a figure to choose one on. It is data only: names, words, and outlines.
 
 ```json
 "map": {
@@ -67,7 +67,7 @@ Install exact dependencies first; Collator does not install them implicitly. Act
 }
 ```
 
-- `title` names the tab, in up to 40 characters, where the package's map is the only one installed.
+- When this is the only map installed, `title` replaces **Regions** in the **Media** menu. It can be up to 40 characters long.
 - `regions`: up to 200, each with an `id`, a `name`, and optionally `within` (the region it is part of), `sided` (it comes in a pair), and `words` (up to 60 other words or phrases it goes by). A recorded region is read by the longest name in it, plurals included. "Back of the left hand" is the hand, a region named beside one within it gives way to the narrower one, and no word may name two regions. A region with `"narrow": false` has parts that a picture seldom tells apart, such as the two faces of a flat panel: no reading narrows a photo placed there to one of them, and one made before the map said so counts only as far as that region, with nothing asked again. Words still name the parts.
 - `sides`: 2 to 8 one-word values, such as left and right, and optionally the fixed attribute that holds a side. A side is read from that attribute or from the recorded words, and only for a `sided` region.
 - `apart`: kinds of capture that show no region, each told by the fixed values of one attribute, by `words`, or by both. They are listed apart, and a person can still say where one came from.

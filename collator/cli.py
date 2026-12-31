@@ -1272,6 +1272,7 @@ def build_parser(words=()) -> argparse.ArgumentParser:
     from .cli_relations import add_parsers as add_relation_parsers
     from .cli_tables import add_parsers as add_table_parsers
     from .cli_time import add_parsers as add_time_parsers
+    from .cli_backup import add_parsers as add_backup_parsers
     from .cli_viewers import add_parsers as add_viewer_parsers
     from .cli_results import add_parsers as add_results_parsers
 
@@ -1286,6 +1287,7 @@ def build_parser(words=()) -> argparse.ArgumentParser:
     add_format_parsers(sub, common, _workspace)
     add_originals_inventory_parsers(sub, common, _workspace)
     add_lead_parsers(sub, common, _workspace)
+    add_backup_parsers(sub, common, _workspace)
     add_viewer_parsers(sub, common, _workspace)
     add_results_parsers(sub, common, _workspace)
     add_hub_parsers(sub, common, _workspace)

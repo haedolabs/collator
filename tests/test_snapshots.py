@@ -7,8 +7,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from collator import hosted, snapshots as SN
+from collator import hosted, snapshots as SN, sources, store
 from collator import viewers as VW
 from collator import workspace as W
 
@@ -55,6 +56,46 @@ class Case(unittest.TestCase):
 
 
 class PushRestoreTests(Case):
+    def test_push_repairs_a_torn_journal_without_a_marker(self):
+        for profile in PROFILES:
+            with self.subTest(profile=profile):
+                fx = self.fixture(profile)
+                journal = store.journal_path(fx.ws)
+                good = journal.read_bytes()
+                with journal.open("ab") as stream:
+                    stream.write(b'{"id":')
+                SN.push(fx.ws, self.store)
+                back = self.restored(fx, f"back-{profile}")
+                self.assertEqual(store.journal_path(back).read_bytes(), good)
+                self.assertTrue(hosted.execute(back, ANN, "record", {"id": fx.record})["ok"])
+
+    def test_push_finishes_interrupted_changes_before_the_copy_becomes_read_only(self):
+        for profile in PROFILES:
+            for fence in (False, True):
+                with self.subTest(profile=profile, fence=fence):
+                    fx = self.fixture(profile, f"case-{fence}")
+                    if fence:
+                        with patch.object(sources, "_apply_fence", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                            sources.set_fences(fx.ws, fx.order, add=[AI_FENCE[profile]], why="private")
+                    else:
+                        meta = sources.load_meta(fx.ws, fx.order)
+                        with patch.object(store, "note_source", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                            sources.write_meta(fx.ws, meta, "read again")
+                        with store.journal_path(fx.ws).open("ab") as stream:
+                            stream.write(b'{"id":')
+                    self.assertTrue((fx.ws.root / SN.PENDING).exists())
+                    SN.push(fx.ws, self.store)
+                    back = self.restored(fx, f"back-{profile}-{fence}")
+                    self.assertFalse((fx.ws.root / SN.PENDING).exists())
+                    self.assertFalse((back.root / SN.PENDING).exists())
+                    if not fence:
+                        last = json.loads(store.journal_path(back).read_bytes().splitlines()[-1])
+                        self.assertEqual(last["why"], "read again")
+                    before = tree(back.root)
+                    result = hosted.execute(back, ANN, "record", {"id": fx.record})
+                    self.assertEqual(result["ok"], not fence)
+                    self.assertEqual(tree(back.root), before)
+
     def test_a_restored_workspace_is_the_same_files_and_answers_the_same(self):
         for profile in PROFILES:
             with self.subTest(profile=profile):
@@ -203,7 +244,8 @@ class TamperTests(Case):
         good = json.loads((self.store.root / done["snapshot"]).read_bytes())
         one = good["files"][0]
         for path in ("../escape.txt", "/etc/escape", "text/../../escape.txt", "sources/./x", "AGENTS.md", ".claude/settings.json",
-                     "drafts/x", "text", "text//x", "text/a\\b", "sources/\x00", "viewers.jsonl/x", "TEXT/x"):
+                     "drafts/x", "text", "text//x", "text/a\\b", "sources/\x00", "viewers.jsonl/x", "TEXT/x",
+                     "sources/.pending-meta", "sources/.PENDING-META", "sources/.pending-meta/x"):
             m = dict(good, files=good["files"] + [{"path": path, "sha256": one["sha256"], "size": one["size"]}])
             body = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
             digest = hashlib.sha256(body).hexdigest()

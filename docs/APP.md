@@ -8,7 +8,7 @@ It needs macOS 14 or later on Apple silicon.
 
 Double-click **Collator**. A small window says it is running, and Collator opens in your browser, on this computer only. **Open Collator** in the window opens it again. Closing the window, or quitting the app, stops it.
 
-Everything a workspace holds stays where it was. The app keeps its settings and caches in the same folders as a copy of Collator run from a terminal, so the two see the same workspaces and add-ons. Use one version of Collator on a workspace at a time.
+Everything a workspace holds stays where it was. The app keeps its settings and caches in the same folders as a copy of Collator run from a terminal, so the two see the same workspaces and add-ons. Use one version of Collator on a workspace at a time. [Make and verify a backup](BACKUPS.md) before upgrading or moving to another Mac.
 
 The commands are inside the app as well:
 
@@ -25,7 +25,7 @@ ln -s /Applications/Collator.app/Contents/Resources/engine/bin/collator /usr/loc
 ## What it does not carry
 
 - **Add-ons.** Add one as before, with `collator addon add FOLDER`. An add-on written in Python runs in the app's Python. One that brings a Swift helper needs that helper built, in a `prebuilt` folder beside its source and under the name Collator gives it, or Apple's Command Line Tools to build it on first use. A release of the app loads only libraries signed by its own maker, so an add-on cannot bring a compiled Python module.
-- **NumPy.** Matching photos works without it, more slowly.
+- **NumPy.** The app can match whole photos and individual details without NumPy. It uses Apple's Accelerate framework to compare whole views.
 - **OpenSSL.** Checking the signature of an outside timestamp needs OpenSSL 1.1, 3, or 4 on the computer, as it does for any copy of Collator. Without it a receipt says that the signature was not checked.
 
 ## Building it

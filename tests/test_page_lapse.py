@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_page_sites
-from collator import CollatorError, hub, page, page_days, page_frames, page_labels, page_lapse, page_sites, photo_auto, photo_lapse, photo_sites
+from collator import CollatorError, hub, page, page_days, page_frames, page_labels, page_lapse, page_sites, photo_auto, photo_lapse, photo_sites, photo_sweeps
 
 FIRST, SECOND = "site-000000000000", "site-000000000001"
 NAME = "time-lapse-2026-05-06-070809-0a1b2c3d.mp4"
@@ -421,8 +421,14 @@ class LapseTests(unittest.TestCase):
 
     def test_a_video_of_a_workspace_with_its_own_engine_plays_in_the_shared_page(self):
         ask = self.serve()
-        with mock.patch.object(hub, "registered_page", return_value={"port": 1, "open": "http://127.0.0.1:1/?t=theirs"}), \
-                mock.patch.object(page, "engine_request", return_value=(200, b"0123456789")) as sent:
+        (self.ws.root / "exports").mkdir(exist_ok=True)
+        (self.ws.root / "exports" / NAME).write_bytes(b"0123456789")
+        engine, url = page.start(page.App(self.ws, service=True))
+        self.addCleanup(engine.server_close)
+        self.addCleanup(engine.shutdown)
+        with mock.patch.object(hub, "registered_page", return_value={"port": engine.server_port, "open": url}), \
+                mock.patch.object(page, "engine_request", wraps=page.engine_request) as sent, \
+                mock.patch.object(page_lapse, "asked", return_value=b"picture"):
             status, data, headers = ask(f"/exports/{NAME}?t=TOKEN", Range="bytes=2-4")
             self.assertEqual((status, data, headers["Content-Type"], headers["Content-Range"]), (206, b"234", "video/mp4", "bytes 2-4/10"))
             self.assertEqual(ask(f"/views/{FIRST}-original-0123456789ab-{self.ids[0]}?t=TOKEN&side=800")[2]["Content-Type"], "image/jpeg")
@@ -456,6 +462,33 @@ class LapseTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "darwin", "osascript")
 class ScriptTests(unittest.TestCase):
+    def test_best_stills_opens_the_chosen_day_or_the_nearest_day_with_a_clip(self):
+        result = scripted(page_sites.JS, ("siLined", "siDays", "siClips"), """
+            const photo = d => ({view: "p" + d, day: d, at_ms: null, fit: {}, best_of_day: true});
+            const still = (d, ms) => ({view: "v" + d + ms, day: d, at_ms: ms, fit: {}});
+            const a = "2026-03-01", b = "2026-03-02", c = "2026-03-09";
+            const views = [photo(b), still(a, 0), photo(a), still(a, 4), still(c, 8),
+                           {...still(b, 1), fit: null}, still(null, 9)];
+            const days = siDays({views});
+            JSON.stringify([a, b, c, null].map(day => siClips(days, day)).concat([siClips(siDays({views: [photo(a)]}), a)]))
+        """)
+        self.assertEqual(result, [{"days": [0, 2], "at": at} for at in (0, 0, 1, 1)] + [{"days": [], "at": -1}])
+
+    def test_best_stills_leaves_room_for_the_frames_below_the_selector(self):
+        source = page_sites.JS
+        open_day = source[source.index("  function stills(day)"):source.index("  const best = rg.button")]
+        result = scripted(source, ("siClips",), open_day + """
+            const days = [{day: "2026-01-01", views: [{at_ms: 0}]}], picks = [{day: 0}], active = 0;
+            const leaves = () => {}, stop = () => {}, viewOf = () => days[0], show = () => {};
+            const calls = [], row = {scrollIntoView({block}) { calls.push("row " + block); }};
+            const target = {focus({preventScroll}) { calls.push(preventScroll); }, scrollIntoView({block}) { calls.push("stills " + block); }};
+            const info = {querySelector: () => target};
+            target.closest = name => name === ".si-clip-days" ? row : null; stills();
+            target.closest = () => null; stills();
+            JSON.stringify(calls)
+        """)
+        self.assertEqual(result, [True, "row start", True, "stills start"])
+
     def test_every_step_is_a_fade_but_the_way_back_to_the_first(self):
         """Sampled along the clock: each picture fades into the next with nothing behind them to be seen, and only the last goes through the background."""
         steps, waits = scripted(page_lapse.JS, ("LP_REST", "lpEase", "lpLong", "lpAt", "lpMove"), """
@@ -483,16 +516,124 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual([re.sub(r"\D+", " ", text).strip() for text in apart], ["1", "55", "8 954 24 5"])
 
     def test_a_refused_picture_has_its_choice_read_again(self):
-        """Two pictures refused together, then a third: what the two readings lead to. Another choice is taken, and a site with no two pictures left is told, also where the first
+        """Two pictures refused in turn: what the two readings lead to. Another choice is taken, and a site with no two pictures left is told, also where the first
         reading found nothing changed or its connection dropped."""
         got = scripted(page_lapse.JS, ("lpFull", "lpAgain"), """
             let reads = 0, answers = []; globalThis.lpRead = async () => { const answer = answers[Math.min(reads++, answers.length - 1)]; if (answer instanceof Error) throw answer; return answer; };
             const time = (mark, n, ready = true) => ({ready, mark, pictures: Array(n).fill(0)}), gone = new Error("This site is no longer there."), dropped = new TypeError("Load failed"), same = time("a", 3), one = time("b", 1);
             const asked = async (now, {alone = false, moves = false} = {}) => { let shown = time("a", 3); const led = []; reads = 0; answers = now; const again = lpAgain(() => shown, d => { led.push("take " + d.pictures.length); shown = d; }, alone ? undefined : () => led.push("lost"));
-              const both = [again(), again()]; if (moves) shown = time("c", 3); await Promise.all(both); if (!moves) await again(); return [led.join(", "), reads]; };
+              const first = again(); if (moves) shown = time("c", 3); await first; if (!moves) await again(); return [led.join(", "), reads]; };
             return [await asked([time("b", 2)]), await asked([same]), await asked([same, one]), await asked([dropped, one]), await asked([dropped]), await asked([same, time("b", 3, false)]), await asked([same, gone]),
               await asked([one], {alone: true}), await asked([gone], {alone: true}), await asked([one], {moves: true})];""", waits=True)
         self.assertEqual(got, [["take 2", 2], ["", 2], ["lost", 2], ["lost", 2], ["", 2], ["lost", 2], ["lost", 2], ["take 1", 2], ["", 2], ["", 1]])
+
+    def test_a_refusal_while_reading_is_followed_up_once(self):
+        got = scripted(page_lapse.JS, ("lpFull", "lpAgain"), """
+            const a = {ready: true, mark: "a", pictures: [1, 2]}, b = {...a, mark: "b"};
+            const tryIt = async (first, second, move) => {
+              let answer, count = 0, shown = a;
+              globalThis.lpRead = () => ++count === 1 ? new Promise(ok => { answer = ok; }) : second;
+              const again = lpAgain(() => shown, d => { shown = d; }, () => { shown = null; });
+              const waiting = again(); await again(); await again(); if (move) shown = b;
+              answer(first); await waiting; return [count, shown && shown.mark];
+            };
+            return [await tryIt(a, b), await tryIt(a, null), await tryIt(a, a), await tryIt(b, a), await tryIt(a, null, true)];""", waits=True)
+        self.assertEqual(got, [[2, "b"], [2, None], [2, "a"], [1, "b"], [1, "b"]])
+
+    def test_the_source_clip_opens_on_the_frame_drawn_in_the_sweep(self):
+        sides = [{"pass": {"source": sid}} for sid in ("a", "b")]
+        times = [[233.3, 266.7], [4866.7, 4833.3]]
+        info = {"sources": ["a", "b"], "rate": 30, "count": 2, "shown": times}
+        with mock.patch.object(photo_sweeps, "kept", return_value=(None, info)):
+            def read():
+                return photo_sweeps.ask(None, None, {"mark": "one", "sides": sides})
+            self.assertEqual(read()["moments"], times)
+            for bad in (None, times[:1], [times[0], [4866.7]], [times[0], [None, 4833.3]], [times[0], [float("nan"), 4833.3]]):
+                info["shown"] = bad
+                self.assertNotIn("moments", read())
+        source = page_frames.JS
+        clock = source[source.index("function swAt("):source.index("// The best frames of a day")]
+        opening = re.search(r"^function siOpen\(.*?^}", page_sites.JS, re.M | re.S)[0]
+        result = scripted(source, (), clock + opening + f"""
+            const film = {{moments: {json.dumps(times)}}}, rg = {{item: () => ({{}})}}, video = {{readyState: 2}}, brOpen = () => {{}}, document = {{querySelector: () => video}};
+            JSON.stringify([0, 1].map(i => {{ const view = {{at_ms: Math.round(swMoment(film, i, 0))}}; siOpen(rg, [view], view); return video.currentTime * 1000; }}))""")
+        for ms, start in zip(result, (700 / 3, 14600 / 3)):
+            self.assertTrue(start <= ms < start + 1, ms)
+
+    def test_the_selected_view_explains_the_limits_of_the_adjustment(self):
+        result = scripted(page_lapse.JS + page_frames.JS, ("LP_NOTE", "SW_NOTE"), """
+            JSON.stringify([LP_NOTE.original, LP_NOTE.normalized, SW_NOTE.steadied, SW_NOTE.filmed])""")
+        self.assertNotIn("color", result[0])
+        self.assertIn("color", result[1])
+        self.assertIn("Original", result[1])
+        self.assertIn("drift", result[2])
+        self.assertIn("camera moves", result[3])
+
+    def test_the_clock_begins_again_on_the_first_frame_of_a_new_loop(self):
+        sides = [{"from_ms": 0, "to_ms": end} for end in (12000, 3500)]
+        photo_sweeps._looped(sides)
+        clock = re.search(r"^function swAt.*$", page_frames.JS, re.M)[0]
+        result = scripted(page_frames.JS, (), clock + f"""
+            const side = {json.dumps(sides[1])};
+            JSON.stringify([317, 318, 319].map(k => Math.round(swAt(side, k * 1000 / 30))))""")
+        self.assertEqual(result, [3500, 0, 33])
+
+    def test_a_pending_video_yields_to_the_latest_pair_and_frame(self):
+        source = page_frames.JS
+        state = source[source.index("  let on = false, d ="):source.index("  pic.append(...days, wait)")]
+        seek = source[source.index("  const at = () => shown"):source.index("  function play(")]
+        stands = source[source.index("  const moments = x =>"):source.index("  function drawn()")]
+        load = source[source.index("  async function load(retry)"):source.index("  function clear()")]
+        result = scripted(source, (), state + seek + stands + load + """
+            const SW = {apart: false, how: "steadied"}, BR = {fenced: false}, v = {root: {isConnected: true}, site: () => ({id: "one"})};
+            const swKeep = () => {}, url = x => x.mark, again = {}, rail = {}, wait = {}, coverage = {}, pic = {prepend() {}}, lpPut = Object.assign;
+            const el = () => ({currentTime: 0, pause() {}, removeAttribute() {}, remove() {}, load() {}, classList: {remove() {}}, setAttribute() {}});
+            const tells = () => {}, about = () => {}, drawn = () => { wait.textContent = ""; }, setTimeout = () => {}, URLSearchParams = class {};
+            const answer = (mark, source = mark, ready = true) => ({mark, sides: [{source, clock: []}], rate: 30, count: 120, ready, coming: !ready});
+            let reply = answer("a"); const api = async () => reply; on = true;
+            await load(); want.video.onloadeddata();
+            reply = answer("b"); await load(); const late = want.video.onloadeddata;
+            reply = answer("c", "c", false); load(); await Promise.resolve(); await Promise.resolve(); late();
+            const before = [shown.mark, d.mark, !!wait.textContent];
+            reply = answer("c"); await load(); want.video.onloadeddata(); seek(9);
+            reply = answer("as filmed", "c"); await load(); const other = want.video;
+            other.onloadeddata(); step(1); other.onseeked(); if (want) other.onseeked();
+            return [before, shown.mark, at(), sought];
+        """, waits=True)
+        self.assertEqual(result, [["a", "c", True], "as filmed", 10, 10])
+
+    def test_overlap_seeks_the_visible_matched_sweep_only(self):
+        source = page_frames.JS
+        controls = source[source.index("  const coverage = el("):source.index("  coverage.append(")]
+        result = scripted(source, (), """
+            const calls = [], rg = {button(cls, name, title, act) { return act; }}, el = () => ({});
+            const play = on => calls.push(on), seek = frame => calls.push(frame), SW = {how: "steadied", apart: false};
+            const d = {ready: true, mark: "b", how: "steadied", timed: true, overlap: {frame: 17, percent: 88}};
+            let shown = null;
+        """ + controls + """
+            jump(); shown = {mark: "a"}; jump(); shown = d;
+            SW.apart = true; jump(); SW.apart = false; SW.how = "filmed"; jump();
+            SW.how = d.how; d.timed = false; jump(); d.timed = true; jump();
+            JSON.stringify(calls)
+        """)
+        self.assertEqual(result, [False, 17])
+
+    def test_the_note_and_return_point_follow_the_passes_on_screen(self):
+        source = page_frames.JS
+        about = source[source.index("  function about()"):source.index("  function films()")]
+        last = source[source.index("  const last = "):source.index("  rail.oninput")]
+        overlap = re.search(r"^  const overlap = .*$", source, re.M)[0]
+        result = scripted(source + page_lapse.JS, ("SW_NOTE", "lpPut"), overlap + about + last + """
+            const coverage = {};
+            const on = true, SW = {how: "filmed", films: {}}, v = {site: () => ({id: "one"})};
+            const times = {mark() {}, querySelectorAll: () => []}, speeds = times, ways = times;
+            const run = {}, prev = {}, next = {}, rail = {}, save = {}, pairs = {}, note = {}, picks = [], info = [], extra = {}, lpRedraw = () => {};
+            const d = {days: [], pair: "pair", pairs: [{id: "pair", seconds: 60}], sides: [{view: "next", from_ms: 0, to_ms: 60000}], how: "filmed", second: "two", alike: true, timed: false};
+            let shown = {...d, how: "steadied", timed: true, pairs: [{id: "pair", seconds: 69}], sides: [{view: "first", from_ms: 500, to_ms: 60500}]};
+            const line = () => { about(); return [last(), note.textContent.includes("together for 60.0 s"), note.textContent.includes(SW_NOTE.steadied), note.textContent.includes("do not travel")]; };
+            const before = line(); shown = d; const whole = line(); shown = {...d, alike: false};
+            JSON.stringify([before, whole, line()])""")
+        self.assertEqual(result, [["first", True, True, False], ["next", False, False, False], ["next", False, False, True]])
 
     def test_each_reason_for_a_day_has_words_of_its_own(self):
         reasons = [*photo_lapse.WHY, *page_days.WHY]

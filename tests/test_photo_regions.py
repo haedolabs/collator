@@ -3,6 +3,7 @@ look-alikes as leads, and the groups of photos nobody placed."""
 import contextlib
 import copy
 import io
+import itertools
 import json
 import math
 import os
@@ -465,6 +466,68 @@ class RegionTests(unittest.TestCase):
                 work()
             self.assertEqual(stamped.call_count, once, "no more for more photos, and no fewer the second time")
             self.assertGreater(once, 0)
+
+    def test_all_donors_count_before_choosing_the_region_they_share(self):
+        chart = region_maps.Map(PARTS, {"side": SIDES})
+        for order in itertools.permutations((("roof", "hood"), ("roof", "lamp"), ("hood",))):
+            state = {n: {"capture": {"captured_at": "2026-01-01T12:00:00", "subject": "a"}} for n in range(4)}
+            places = {n: [{"region": r, "side": None, "basis": "label"} for r in names] for n, names in enumerate((*order, ()))}
+            cards = {n: {"kind": "photo", "places": some, "apart": None, "map": "vehicle"} for n, some in places.items()}
+            photo_regions._together(state, {"vehicle": chart}, cards)
+            self.assertEqual([p["region"] for p in cards[3]["places"]], ["front"], order)
+            shared, _ = photo_regions._agreed(chart, [(i, 0.1) for i in range(3)], places.get)
+            self.assertEqual(shared, [{"region": "front", "side": None}], order)
+
+    def test_shared_places_stay_in_the_order_of_the_first_photo(self):
+        chart = region_maps.Map(PARTS, {"side": SIDES})
+        groups = [[{"region": r, "side": None} for r in names]
+                  for names in (("hood", "handle"), ("lamp", "sill"), ("door", "front"))]
+        for first in (groups[0], groups[0][::-1]):
+            choices = photo_regions._shared(chart, [first, *groups[1:]])
+            self.assertEqual([p["region"] for p in choices], ["front", "door"] if first == groups[0] else ["door", "front"])
+
+    def test_every_placed_neighbor_at_the_same_second_counts(self):
+        self.take("10:00:00", view("roof"))
+        self.take("10:00:00", view("hood"))
+        before, after = self.take("09:59:50"), self.take("10:00:10")
+        self.assertEqual((self.places(before), self.places(after)), ([], []))
+        self.take("11:00:00", view("left door"))
+        self.take("11:00:00", view("right door"))
+        self.assertEqual(self.places(self.take("11:00:10")), [("door", None, "near")])
+        self.take("12:00:00", view("hood"))
+        self.take("12:00:00", view("hood"))
+        self.assertEqual(self.places(self.take("12:00:10")), [("hood", None, "near")])
+
+    def test_a_photo_set_apart_does_not_place_a_sitting_by_time(self):
+        part = self.take("10:00:00", view("roof", view="part"))
+        image = self.close("10:05:00")
+        self.assertEqual(self.places(image), [])
+        photo_pairs.answer(self.ws, [image], [part], "yes", "looked at both", "Robin")
+        self.assertEqual(self.places(image), [("roof", None, "with")])
+
+    def test_three_looks_borne_out_stand_before_the_time(self):
+        self.install(PARTS, "2.0.0")
+        donors = [self.take(f"{hour:02d}:00:00", view("hood")) for hour in (8, 9, 10)]
+        self.take("11:00:00", view("front"))
+        loose = self.take("11:00:10")
+        for n, sid in enumerate([*donors, loose]):
+            self.look(sid, 1.0, n / 50)
+            self.looked(sid, "hood")
+        self.assertEqual(self.places(loose), [("hood", None, "alike")])
+        self.looked(donors[0], None, "thing")
+        self.assertEqual(self.places(loose), [("front", None, "near")])
+
+    def test_a_wider_look_never_takes_a_part_or_a_side_away(self):
+        self.install(PARTS, "2.0.0")
+        for n, (label, place, part, side) in enumerate((("front", "hood", "hood", None), ("door", "left door", "door", "left"))):
+            day = f"2026-04-0{n + 1}"
+            donors = [self.take(f"{hour:02d}:00:00", view(label), day=day) for hour in (8, 9, 10)]
+            self.take("11:00:00", view(place), day=day)
+            loose = self.take("11:00:10", day=day)
+            for i, sid in enumerate([*donors, loose]):
+                self.look(sid, 1.0 - n, n + i / 50)
+                self.looked(sid, part)
+            self.assertEqual(self.places(loose), [(part, side, "near")])
 
     def test_photos_taken_seconds_apart_share_a_place_where_their_neighbors_agree(self):
         a = self.take("10:00:00", view("left door"))
@@ -1486,6 +1549,49 @@ class RegionTests(unittest.TestCase):
             log.write(b'{"manifest":{"id":"late","version":"1.0.0"},"record":"package:late"')
         self.assertEqual([m["id"] for m in packages.installed(self.ws, from_log=True)], ["garage"], "a line still being written is not read")
 
+    def test_mistakes_keep_the_map_and_recover_the_last_photo(self):
+        from collator import page_browse, page_regions, photo_sites
+
+        sid = self.take("09:00:00", view("left door"))
+        self.say(sid, "roof")
+        before = self.places(sid)
+        self.look(sid, 0, 1, 0)
+        page_regions.mistakes(self.ws, {"ids": [sid], "hidden": True})
+        ws = workspace.open_workspace(self.ws.root)
+        got = page_regions.listing(ws)
+        self.assertEqual(got["mistakes"], {sid: {"map": "garage", "subject": "S"}})
+        self.assertEqual([m["id"] for m in got["maps"]], ["garage"])
+        self.assertEqual((got["photos"], got["groups"], got["unread"]), ({}, [], []))
+        self.assertEqual(photo_sites.index(ws)["counts"]["views"], 0)
+        self.assertEqual([r["id"] for r in page_browse.listing(ws)["items"]], [sid])
+        page_regions.mistakes(ws, {"ids": [sid], "hidden": False})
+        self.assertEqual(self.places(sid), before)
+        self.assertEqual(page_regions.listing(ws)["mistakes"], {})
+
+    def test_mistakes_are_a_persons_choice_and_only_changed_photos_are_undone(self):
+        from collator import page_regions
+
+        a, b = self.take("09:00:00", package=None), self.take("10:00:00", subject="T")
+
+        def mark(ids, hidden=True):
+            return page_regions.mistakes(self.ws, {"ids": ids, "hidden": hidden})
+
+        for ids, flag in (([a, "src-000000000000"], True), ([a], 1), ([a], "false"), (a, True), ([], True), ([None], True)):
+            with self.assertRaises(CollatorError):
+                mark(ids, flag)
+        with mock.patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}), self.assertRaises(CollatorError):
+            mark([a])
+        self.assertEqual(set(self.found()["photos"]), {a, b})
+        self.assertEqual(mark([a, a])["changed"], [a])
+        self.assertEqual(mark([a])["changed"], [])
+        changed = mark([a, b])["changed"]
+        self.assertEqual(changed, [b])
+        got = page_regions.listing(self.ws)
+        self.assertEqual(got["mistakes"], {a: {"map": "", "subject": "S"}, b: {"map": "garage", "subject": "T"}})
+        self.assertEqual({m["id"] for m in got["maps"]}, {"", "garage"})
+        mark(changed, False)
+        self.assertEqual(set(self.found()["photos"]), {b})
+
     def test_the_page_lists_regions_and_takes_a_persons_answers_within_its_fences(self):
         import urllib.error
         import urllib.request
@@ -1525,6 +1631,13 @@ class RegionTests(unittest.TestCase):
         self.assertEqual((set(got["photos"]), got["run"]["of"]), ({held, door, loose}, 1), "the photo now shown is compared in the background")
         photo_regions._RUNS[str(self.ws.root)]["thread"].join(120)
         self.assertEqual(ask("/api/regions/looks")[1], {"running": False, "done": 1, "of": 1})
+        # The background reader produces a full Vision print. The two synthetic directions start at 16 floats.
+        kept = photo_looks.on_file(self.ws, {held: sources.load_meta(self.ws, held)})
+        width = len(photo_looks.read(kept)[held])
+        if width != 16:
+            self.assertEqual(ask("/api/regions?fenced=1")[1]["looks"], {"compared": 2, "of": 3, "closed": 0})
+            self.look(door, 0, 1, 0, *([0] * (width - 3)))
+            self.look(loose, 0, 1, .05, *([0] * (width - 3)))
         self.assertEqual(ask("/api/regions?fenced=1")[1]["looks"], {"compared": 3, "of": 3, "closed": 0})
         self.assertEqual(ask("/api/regions/place", {"ids": [loose], "region": "door", "side": "left"})[0], 200)
         self.assertEqual(self.places(loose), [("door", "left", "said")])
@@ -1533,6 +1646,16 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(ask("/api/regions/place", {"ids": [loose], "region": "door", "side": "left", "answer": None})[0], 200)
         self.assertNotEqual(ask("/api/regions/place", {"ids": [held], "region": "roof"})[0], 200)
         self.assertEqual(ask("/api/regions/place", {"ids": [held], "region": "roof", "fenced": True})[0], 200)
+        path = "/api/regions/mistakes"
+        change = {"ids": [loose, held], "hidden": True}
+        self.assertEqual(ask(path, change, key="nope")[0], 403)
+        self.assertNotEqual(ask(path, change)[0], 200)
+        self.assertIn(loose, ask("/api/regions")[1]["photos"])
+        self.assertEqual(ask(path, {**change, "fenced": True})[1]["changed"], [loose, held])
+        got = ask("/api/regions")[1]
+        self.assertNotIn(held, json.dumps(got))
+        self.assertEqual(set(got["mistakes"]), {loose})
+        self.assertEqual(set(ask("/api/regions?fenced=1")[1]["mistakes"]), {loose, held})
         for body in ({"ids": loose, "region": "roof"}, {"ids": [], "region": "roof"}, {"ids": [loose], "region": 3}, {"ids": [loose], "region": "roof", "answer": "maybe"},
                      {"ids": [loose], "region": "trunk"}, {"ids": [loose]}, {"ids": [loose], "region": "roof", "side": 1}):
             self.assertNotEqual(ask("/api/regions/place", body)[0], 200, body)

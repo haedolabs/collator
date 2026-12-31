@@ -88,8 +88,15 @@ const lbMany = (n, one) => n.toLocaleString() + " " + one + (n === 1 ? "" : "s")
 const LB_KNOWN = {};
 function lbKnown(field, again) {
   const id = "lb-known-" + field; let list = $(id); if (!list) { list = el("datalist"); list.id = id; document.body.append(list); }
-  if (again || !LB_KNOWN[field]) LB_KNOWN[field] = api("/api/labels?by=" + field + (BR.fenced ? "&fenced=1" : "")).then(d => {
-    list.replaceChildren(...d.labels.slice(0, 1000).map(r => { const o = el("option"); o.value = r.name; return o; })); }).catch(() => { LB_KNOWN[field] = null; });
+  const fenced = BR.fenced, previous = LB_KNOWN[field];
+  if (!previous || previous.fenced !== fenced) list.replaceChildren();
+  else if (!again) return id;
+  const request = LB_KNOWN[field] = {fenced};
+  const forget = () => { if (LB_KNOWN[field] === request) delete LB_KNOWN[field]; };
+  api("/api/labels?by=" + field + (fenced ? "&fenced=1" : "")).then(d => {
+    if (LB_KNOWN[field] !== request || BR.fenced !== fenced) return forget();
+    list.replaceChildren(...d.labels.slice(0, 1000).map(r => { const o = el("option"); o.value = r.name; return o; }));
+  }).catch(forget);
   return id;
 }
 function lbAdder(act, where) {  // a small form: the label, where it is if that is asked, and Add

@@ -9,7 +9,7 @@ from unittest import mock
 
 import test_page_lapse
 import test_page_sites
-from collator import media, page, page_days, page_sites, photo_lapse, photo_regions, photo_sites, region_maps
+from collator import media, page, page_days, page_frames, page_regions, page_sites, photo_lapse, photo_regions, photo_sites, region_maps
 from test_photo_regions import PARTS
 
 SITE = "site-{:012x}".format
@@ -355,6 +355,175 @@ class DaysTests(unittest.TestCase):
         for path in (f"/views/whole-{sid}?t=TOKEN&side=999", f"/views/whole-{sid}?t=TOKEN", f"/views/whole-{sid}-100?t=TOKEN&side=800", f"/views/whole-{held}?t=TOKEN&side=800", "/views/whole-src-0123456789ab?t=TOKEN&side=800"):
             self.assertEqual(ask(path)[0], 404, path)
         self.assertEqual(ask(f"/views/whole-{held}?t=TOKEN&side=800&fenced=1")[0], 200)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "osascript")
+class RegionScriptTests(unittest.TestCase):
+    def script(self, body):
+        source = page_regions.JS
+        reads = source[source.index("  let d = null, chart"):source.index("  if (!await read())")]
+        watches = source[source.index("  function follow()"):source.index("  // Drawn again by itself")]
+        sites = source[source.index("  function followSites("):source.index("  let sitesBox")]
+        reading = source[source.index("  function followReading("):source.index("  function drawGroups")]
+        return test_page_lapse.scripted(source, (), reads + watches + sites + reading + """
+            const root = {isConnected: true}, RG = {}, BR = {picked: new Set()}, STATE = {workspace: {sites: true}}, SI = {d: null};
+            const told = {}, lining = {}, readingLine = {}, errors = [], say = text => errors.push(text), timers = [];
+            const setTimeout = (action, ms) => { timers.push(action); return timers.length; }, clearTimeout = () => {};
+            const URLSearchParams = class {}, drawPhotos = () => {}, marks = () => {}, drawnSites = () => "", sitesBox = null;
+            const run = {running: true, of: 5, done: 2}, done = {running: false};
+            d = {run, reading: run, looks: {of: 5}}; SI.d = {run, readings: {of: 5}};
+        """ + body, waits=True)
+
+    def test_opening_a_day_keeps_its_picture_and_only_the_last_site_read(self):
+        source = page_sites.JS
+        picks = source[source.index("  const viewOf ="):source.index("  const urls =")] + source[source.index("  const pickDay ="):source.index("  // What can take the place")]
+        take = source[source.index("  async function again("):source.index("  // A picture over the page")]
+        opening = page_days.JS[page_days.JS.index("function dyOpen("):page_days.JS.index("const dySays =")]
+        found = test_page_lapse.scripted(source, ("siLined", "siDays"), picks + take + opening + """
+            const SI = {}, LP = {}, root = {isConnected: true}, strip = {}, rg = {opened() {}}, sweeps = {take() {}}, lapse = {take() { LP.open = null; }};
+            const header = () => {}, cells = () => {}, show = () => {}, plays = () => false, go = () => {};
+            const waiting = [], read = () => new Promise((ok, fail) => waiting.push({ok, fail}));
+            let reading = null, site = null, comparison = null, days = [], apart = [], active = 0, picks = [{day: 0, at: 0}];
+            const views = ["01", "01", "03"].map((day, i) => ({day: "2026-01-" + day, site: "A", from: "site", view: "picture" + i, fit: {}}));
+            dyOpen(rg, views[1], views);
+            const a = again("A"); waiting[0].ok({id: "A", views}); await a;
+            const opened = viewOf(picks[active]).view, b = again("B"), c = again("C");
+            waiting[2].ok({id: "C", views}); await c; waiting[1].ok({id: "B", views}); await b;
+            const failed = again("D"), next = again("E"); waiting[3].fail(new Error("late")); let error = null; try { await failed; } catch (e) { error = e.message; }
+            root.isConnected = false; waiting[4].ok({id: "E", views}); await next;
+            return [opened, SI.at, error];
+        """, waits=True)
+        self.assertEqual(found, ["picture1", "C", None])
+
+    def test_a_refresh_during_undo_keeps_the_return_picture_for_that_site_only(self):
+        source = page_sites.JS
+        again = source[source.index("  async function again("):source.index("  function take(now,")]
+        found = test_page_lapse.scripted(source, (), again + """
+            const root = {isConnected: true}, LP = {}, SI = {}, waiting = [], taken = [];
+            const read = () => new Promise((ok, fail) => waiting.push({ok, fail}));
+            const take = (d, picture) => taken.push([d, picture || null]);
+            let reading = null;
+            const undo = again("A", "first"), refresh = again("A");
+            waiting[1].ok(2); await refresh; waiting[0].ok(1); await undo;
+            const ordinary = again("A"); waiting[2].ok(3); await ordinary;
+            const old = again("A", "first"), latest = again("A", "fourth");
+            waiting[3].ok(4); await old; waiting[4].ok(5); await latest;
+            const leaving = again("A", "first"), other = again("B");
+            waiting[5].ok(6); waiting[6].ok(7); await Promise.all([leaving, other]);
+            const failed = again("B", "fifth"); waiting[7].fail(new Error("lost")); try { await failed; } catch (e) {}
+            const back = again("B"); waiting[8].ok(9); await back;
+            return taken;
+        """, waits=True)
+        self.assertEqual(found, [[2, "first"], [3, None], [5, "fourth"], [7, None], [9, None]])
+
+    def test_a_video_shortcut_follows_only_the_first_read_of_its_site_even_on_refresh(self):
+        source = page_sites.JS
+        again = source[source.index("  async function again("):source.index("  function take(now,")]
+        found = test_page_lapse.scripted(source, (), again + """
+            const root = {isConnected: true}, LP = {}, SI = {video: {id: "A", part: "sweeps"}};
+            const waiting = [], read = () => new Promise(ok => waiting.push(ok)), opened = [];
+            const take = (site, picture, part) => opened.push([site, part || null]);
+            let reading = null;
+            const click = again("A"), refresh = again("A");
+            waiting[1]("A"); await refresh; waiting[0]("A"); await click;
+            const next = again("A"); waiting[2]("A"); await next;
+            SI.video = {id: "A", part: "stills"};
+            const old = again("A"), other = again("B");
+            waiting[4]("B"); waiting[3]("A"); await Promise.all([old, other]);
+            return opened;
+        """, waits=True)
+        self.assertEqual(found, [["A", "sweeps"], ["A", None], ["B", None]])
+
+    def test_revisiting_a_day_finds_frames_that_were_not_ready(self):
+        stills = page_frames.JS[page_frames.JS.index("const SW_BEST ="):page_frames.JS.index("// The player in a site")]
+        found = test_page_lapse.scripted(page_frames.JS, (), stills + """
+            const site = {id: "A", views: []}, BR = {fenced: false}, SI = {}, SI_CELL = 100;
+            const siUrl = () => "", siEdge = () => "", swClock = String, rg = {button: () => ({})};
+            const v = {site: () => site, few: list => ({count: list.length})}, seen = [];
+            const el = () => ({isConnected: true, append() {}, replaceChildren(_, cells) { seen.push(cells.count || 0); }});
+            const open = () => swStills(rg, v, "2026-01-01");
+            let ready = false;
+            const api = async () => ready ? {order: ["frame"], stills: [{view: "frame", at_ms: 500}]} : {order: [], stills: []};
+            const first = open(); await Promise.resolve(); first.isConnected = false; ready = true;
+            const second = open(); await Promise.resolve(); second.isConnected = false;
+            open(); await Promise.resolve();
+            return seen;
+        """, waits=True)
+        self.assertEqual(found, [0, 0, 1, 1])
+
+    def test_an_old_list_of_stills_cannot_replace_the_one_on_screen(self):
+        stills = page_frames.JS[page_frames.JS.index("const SW_BEST ="):page_frames.JS.index("// The player in a site")]
+        found = test_page_lapse.scripted(page_frames.JS, (), stills + """
+            const waiting = [], api = () => new Promise(ok => waiting.push(ok)), BR = {fenced: false};
+            const el = () => ({isConnected: true, append() {}, replaceChildren() { this.drawn = true; }});
+            let site = {id: "A", views: []};
+            const v = {site: () => site, few: () => ({children: []})}, rg = {button: () => ({})};
+            const open = () => swStills(rg, v, "2026-01-01"), old = open(), answer = revision => ({revision, order: [], stills: []});
+            old.isConnected = false; site = {...site}; const fresh = open();
+            waiting[1](answer(2)); await Promise.resolve(); waiting[0](answer(1)); await Promise.resolve();
+            const same = open(), cached = SW_BEST.get("A 2026-01-01 false").said.revision;
+            site = {...site}; const changed = open();
+            return [cached, !!old.drawn, !!fresh.drawn, !!same.drawn, !!changed.drawn, waiting.length];
+        """, waits=True)
+        self.assertEqual(found, [2, False, True, True, False, 4])
+
+    def test_an_offer_of_one_side_is_not_shown_on_the_other(self):
+        source = page_regions.JS
+        places = source[source.index("  const fits = (p, side)"):source.index("  const waiting = apart")]
+        result = test_page_lapse.scripted(source, (), places + """
+            const RG = {}, within = id => new Set([id]);
+            const card = (side, no = []) => ({places: [], offers: [{region: "door", side, not: no}]});
+            const mine = {a: card("left"), b: card("right"), c: card(null), d: card(null, ["right"])};
+            const shown = side => offered("door", side).map(x => x.sid).join("");
+            const all = [shown(null), shown("left"), shown("right")]; RG.checked = true;
+            JSON.stringify([...all, shown(null)])""")
+        self.assertEqual(result, ["abcd", "acd", "bc", ""])
+
+    def test_a_dropped_progress_request_does_not_end_a_run_on_the_page(self):
+        result = self.script("""
+            let ended = 0; const again = () => { ended++; }, calls = {};
+            const api = async path => {
+              if (path.startsWith("/api/sites?")) return {sites: [], run: done};
+              calls[path] = (calls[path] || 0) + 1; if (calls[path] === 1) throw new TypeError("Load failed");
+              return done;
+            };
+            follow(); followSites(Date.now()); followReading();
+            for (let i = 0; i < 20; i++) { while (timers.length) timers.shift()(); await Promise.resolve(); }
+            return [Object.values(calls), ended, SI.d.run.running, errors];""")
+        self.assertEqual(result, [[2, 2, 2], 2, False, []])
+
+    def test_the_last_list_can_be_retried_but_a_stopped_run_stays_stopped(self):
+        result = self.script("""
+            let calls = 0, ended = 0; const again = () => { ended++; }, api = async path => {
+              calls++; if (calls === 1) return done; if (calls === 2) throw new TypeError("Load failed");
+              return {run: done, id: "final"};
+            };
+            followSites(Date.now());
+            for (let i = 0; i < 20; i++) { while (timers.length) timers.shift()(); await Promise.resolve(); }
+            d.run = run; follow(); const pending = timers.shift()(); d.run = done; follow(); await pending;
+            return [calls, ended, SI.d.id, errors];""")
+        self.assertEqual(result, [4, 0, "final", []])
+
+    def test_only_background_reads_retry_and_only_after_a_dropped_connection(self):
+        result = self.script("""
+            const paths = [], api = async path => {
+              paths.push(path); if (path.includes("looks")) throw new Error("Stopped");
+              throw new TypeError("Load failed");
+            };
+            await readSites(); follow(); followReading();
+            for (let i = 0; i < 30; i++) { while (timers.length) timers.shift()(); await Promise.resolve(); }
+            return [paths.filter(p => p.includes("read")).length, paths.length, errors];""")
+        self.assertEqual(result, [5, 7, ["Load failed", "Stopped", "Load failed"]])
+
+    def test_a_slow_list_cannot_replace_a_newer_one_or_follow_a_page_that_closed(self):
+        result = self.script("""
+            const pending = [], api = () => new Promise(ok => pending.push(ok));
+            const first = readSites(), second = readSites();
+            pending[1]({run: done, id: "new"}); await second;
+            pending[0]({run: done, id: "old"}); await first; const after = SI.d.id;
+            const last = readSites(); root.isConnected = false; pending[2]({run: done, id: "gone"}); await last;
+            return [after, SI.d.id];""")
+        self.assertEqual(result, ["new", "new"])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "osascript")

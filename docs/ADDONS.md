@@ -45,7 +45,7 @@ A package asks for a measurement by naming it under `extensions`. With an add-on
 
 ## Work done by itself
 
-After photos come in, Collator prepares what its photo tabs show in the background ([Prepared by itself](MEDIA.md#prepared-by-itself)). An add-on that works something out from the same photos can have a step there. It declares `prepares` and gives two functions:
+After photos come in, Collator prepares what its media views show in the background ([Prepared by itself](MEDIA.md#prepared-by-itself)). An add-on that works something out from the same photos can have a step there. It declares `prepares` and gives two functions:
 
 - `unprepared(ws)` returns a list of names, one for each piece of work that waits, and an empty list where nothing does. Collator asks this whenever it says what is still to be prepared, so it should be quick. Name the work by what it is made from, so that it has a new name when that changes: a piece that was tried and still waits under the same name is left to the next run.
 - `prepare(ws, progress)` does that work and returns a dict of whole numbers, by names in lowercase letters and underscores, and `errors`, a list. The numbers and the count of errors are shown with the other steps. Call `progress(done, of)` now and then, at least at each piece: it shows how far the step is, and returns true once the step should stop and give way to photos that came in meanwhile. Keep each piece as it is made, since a run can be stopped at any moment.

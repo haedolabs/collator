@@ -238,7 +238,8 @@ function dyEnds(rg) {
 // Its site, with the time-lapse at that picture where that shows it; a whole picture opens in the viewer.
 function dyOpen(rg, v, list) {
   if (v.from === "whole") return siOpen(rg, list, v);
-  if (v.from === "lapse") LP.open = {id: v.site, view: v, play: false, goes: true, days: false, lent: null}; go("regions/" + v.site);
+  LP.open = v.from === "lapse" ? {id: v.site, view: v, play: false, goes: true, days: false, lent: null} : {id: v.site, still: v.view};
+  go("regions/" + v.site);
 }
 const dySays = d => dyCount(d.pictures.length, "day") + " shown" + (d.pictures.length ? ": " + [d.lined && d.lined.toLocaleString() + " lined up", d.lined < d.pictures.length && (d.pictures.length - d.lined).toLocaleString() + " as taken"].filter(Boolean).join(", ") : "") + (d.left.length ? ". " + d.left.length.toLocaleString() + " not shown" : "");
 // Under the stage: the days of the region's parts, which are listed there and not here, then the region's own days as small pictures, with how many there are of each kind and the reasons.

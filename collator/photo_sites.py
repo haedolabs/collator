@@ -1608,22 +1608,9 @@ def _print_name(key) -> str:
 def _near(ws, views, prints=None) -> dict:
     """The look-alikes of each view, from the prints on file: {view: {view: distance}}. Worked out once for one set."""
     prints = _prints(ws, views) if prints is None else prints
-    if len(prints) < 2:
-        return {}
-    clips = any(views[view]["kind"] == "still" for view in prints)
-    mark = hashlib.sha256(json.dumps([photo_looks.METHOD, LOOKED, clips, sorted((v, place.name, _group(views[v])) for v, place in prints.items())]).encode()).hexdigest()
-    cache = ws.cache_dir / "sites" / "nearest.json"
-    try:
-        saved = json.loads(cache.read_text(encoding="utf-8"))
-        if saved.get("mark") == mark:
-            return {view: dict(rows) for view, rows in saved["nearest"].items()}
-    except (OSError, ValueError):
-        pass
-    alike = photo_looks.nearest(photo_looks.read(prints), {view: _group(views[view]) for view in prints}, LOOKED * (5 if clips else 1))
-    found = {view: [row for row in rows if views[row[0]]["source"] != views[view]["source"]][:LOOKED] for view, rows in alike.items()}
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    write_bytes_atomic(cache, json.dumps({"mark": mark, "nearest": found}).encode("utf-8"))
-    return {view: dict(map(tuple, rows)) for view, rows in found.items()}
+    alike = photo_looks.table(ws, prints, {view: _group(views[view]) for view in prints}, LOOKED,
+                              sources={view: views[view]["source"] for view in prints})
+    return {view: dict(rows) for view, rows in alike.items() if rows}
 
 
 _REGIONS, _FOUND, _GRAPHS = {}, {}, {}
@@ -1633,7 +1620,7 @@ _WORKING = threading.RLock()  # the sites are worked out one at a time, and what
 def _regions(ws, metas, state) -> tuple:
     """(where each capture was taken, as photo_regions reads it; the photo each microscope image goes with by the time).
     Both are kept a while: a person's word on sites changes neither, so only the log's other entries make them again."""
-    key = (str(ws.root), assistant_mode(), hash(frozenset((sid, *meta["fences"]) for sid, meta in metas.items())))
+    key = (str(ws.root), assistant_mode(), ws.profile.view_key, frozenset((sid, *meta["fences"]) for sid, meta in metas.items()))
     try:
         size, settings = ws.records_log.stat().st_size, (ws.root / "workspace.json").stat().st_mtime_ns
     except OSError:
@@ -2132,7 +2119,7 @@ _RECENT = {}
 
 
 def _stamp(ws) -> tuple:
-    out = [assistant_mode()]
+    out = [assistant_mode(), ws.profile.view_key]
     for path in (ws.records_log, ws.root / "workspace.json"):
         try:
             seen = path.stat()
@@ -2411,11 +2398,22 @@ def unread(ws, metas, state) -> list:
     return _unread(ws, _views(ws, state, metas, cards), cards, metas, photo_fits.Kept(ws))[0]
 
 
+_RESTRICTED = "assistant-fits"
+
+
+def _settled_pixels(ws, store, metas, state=None) -> set:
+    """A restricted run can settle a view only against the other views it was allowed to see."""
+    settled = store.settled()
+    if (some := store.compared(_RESTRICTED)) and (closed := photo_places._closed(ws, metas, state)):
+        settled.update(key for key, mark in some.items() if mark == closed)
+    return settled
+
+
 def _unread(ws, views, cards, metas, store) -> tuple:
     """(the views not yet tried against all they may show the same place as and the clips not yet looked over, how many
     there are of both). One that only waits for others of its place is named with what it is compared by, so that it waits
     anew once that changes."""
-    settled = store.settled()
+    settled = _settled_pixels(ws, store, metas)
     clips = _clips(ws, metas, cards)
     try:
         scans = clip_stills.on_file(ws, clips) if clips else {}
@@ -2423,7 +2421,7 @@ def _unread(ws, views, cards, metas, store) -> tuple:
         scans = {}
     told, through = store.told_of_glass(), _through_glass(views)
     left = [view for view, row in views.items() if row["pixels"] not in settled or told.get(row["pixels"]) != (photo_fits.GLASS if row["pixels"] in through else None)]
-    left += [sid for sid in clips if sid not in scans and "clip:" + metas[sid]["sha256"] not in settled]
+    left += [sid for sid in clips if sid not in scans]
     there = set(left)
     left += [f"{view}{_BESIDE}{mark}" for view, mark in photo_places.waiting(ws, views, cards, metas, store) if view not in there]
     return left, len(views) + len(clips)
@@ -2524,8 +2522,6 @@ def catch_up(ws, only=None, progress=None, clips=True) -> dict:
     out = {"made": 0, "marked": 0, "fitted": 0, "looked_again": 0, "settled": 0, "offered": 0, "brought": 0, "by_place": 0, "errors": [], "of": 0}
     store = photo_fits.Kept(ws)
     clips = {sid: meta for sid, meta in _clips(ws, metas, cards).items() if only is None or sid in only} if clips else {}
-    settled = store.settled()
-    clips = {sid: meta for sid, meta in clips.items() if "clip:" + meta["sha256"] not in settled}
     seen = len(clips)
     try:
         with ws.alone("sites"):
@@ -2533,12 +2529,11 @@ def catch_up(ws, only=None, progress=None, clips=True) -> dict:
                 try:
                     scanned = clip_stills.catch_up(ws, clips, lambda done, of: told(seen - of + done, seen + len(state)))
                     out["errors"] += scanned["errors"]
-                    store.settle("clip:" + metas[row["source_id"]]["sha256"] for row in scanned["errors"])
                 except CollatorError as e:
                     out["clips"], seen = str(e), 0
             views = _views(ws, state, metas, cards)
             store.tell_glass(_through_glass(views), {row["pixels"] for row in views.values()})
-            settled = store.settled()
+            settled = _settled_pixels(ws, store, metas, state)
             new = {view for view, row in views.items() if row["pixels"] not in settled and (only is None or row["source"] in only)}
             near = [view for view, _ in photo_places.waiting(ws, views, cards, metas, store) if view not in new and (only is None or views[view]["source"] in only)]
             out["of"] = seen + len(new) + len(near)
@@ -2626,7 +2621,11 @@ def _settle_views(ws, store, views, new, metas, state, out, failed, told):
     work({(view, site["anchor"]) for site in (one for held in sites for one in (held, *held["groups"])) for view, row in views.items() if view != site["anchor"] and _group(row) == _group(views[site["anchor"]])
           and view not in site["reached"] and (view in new or site["anchor"] in new)}, 0.75, 0.95)
     work(_through(_graph(views, store.found(), fits), new), 0.95, 1.0)
-    store.settle(views[view]["pixels"] for view in new)
+    keys = (views[view]["pixels"] for view in new)
+    if assistant_mode() and store.settled().difference(row["pixels"] for row in views.values()) and (closed := photo_places._closed(ws, metas, state)):
+        store.add_by_place([], _RESTRICTED, ((key, key, closed) for key in keys))
+    else:
+        store.settle(keys)
     told(1.0)
     out["made"] = len(new)
 

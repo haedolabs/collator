@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ROOT, CollatorError, addons, clip_stills, hub, media, parallel, photo_fits, photo_frames, photo_lapse, photo_regions, photo_sites, program, setting, workspace
+from . import ROOT, CollatorError, addons, clip_stills, hub, media, media_jobs, parallel, photo_fits, photo_frames, photo_lapse, photo_regions, photo_sites, program, setting, workspace
 from .fsutil import write_json_atomic
 from .hub import LAUNCH
 from .rules import assistant_mode
@@ -45,6 +45,7 @@ READERS = ("person", "assistant")
 DOING = {"looks": "comparing photos by their look", "sites": "lining photos and clips up", "readings": "asking the local model where photos were taken",
          "pictures": "cutting the pictures of each site", "frames": "lining up the frames of clips", "lapse": "making time-lapses"}
 NO_MODEL = "No local model is set up on this computer."
+UNANSWERED = "The person can read why the model did not answer."
 _STARTED = []   # kept until they end, so that a caller that stays up leaves no process unwaited for
 
 
@@ -302,9 +303,15 @@ def finish(ws, told=None):
 
 def _round(ws, who, told) -> dict:
     ws = workspace.open_workspace(ws.root)  # its fences may have changed since
+    retry = _any(_doing(ws, who))
     clips = _take(ws, who)
-    note, known = _Note(ws, who, told), set(photo_regions.visible(ws)[0])
-    done = [note.step("looks", ("looks",), lambda tell: photo_regions.catch_up(ws, progress=lambda n: tell(n, 0))), *_shown(ws, note, clips)]
+    note = _Note(ws, who, told, clips, retry)
+    with note.queue:
+        return _prepare(ws, who, note, clips)
+
+
+def _prepare(ws, who, note, clips):
+    known = set(photo_regions.visible(ws)[0])
     unread = None  # the photos and clips that could not be read, once a model was asked about all that waited
 
     def read(tell):
@@ -313,7 +320,12 @@ def _round(ws, who, told) -> dict:
         unread = out.pop("unread", None)
         return out
 
-    readings = note.step("readings", ("seen", "clips"), read)
+    done = note.queue.perform([
+        ("looks", lambda: note.step("looks", ("looks",), lambda tell: photo_regions.catch_up(ws, progress=lambda n: tell(n, 0)))),
+        *_site_tasks(ws, note, clips),
+        ("readings", lambda: note.step("readings", ("seen", "clips"), read)),
+    ])
+    readings = done[-1]
     if readings.get("read") and not readings.get("gave_way"):  # where a photo was taken may settle what a site shows
         done += _shown(ws, note, clips)
     if not any("stopped" in row for row in done if row["step"] in ("looks", "sites")):
@@ -326,6 +338,7 @@ def _round(ws, who, told) -> dict:
         never["lapses"] = sorted(note.lapses.intersection(left["lapses"]))
         never.update({step: sorted(names.intersection(left.get(step, ()))) for step, names in note.tried.items()})
         write_json_atomic(_left_file(ws, who), {"never": never, "mark": mark, "left": left})
+    note.queue.finish()
     if not any(row.get("gave_way") for row in note.state["steps"]):
         for file in _doing(ws, who):
             file.unlink(missing_ok=True)
@@ -334,11 +347,15 @@ def _round(ws, who, told) -> dict:
 
 def _shown(ws, note, clips) -> list:
     """The steps a site is shown by. One that changes what a site holds comes before "lapse", which is made from it."""
-    return [note.step("sites", ("sites", "clips"), lambda tell: photo_sites.catch_up(ws, progress=tell, clips=clips)),
-            note.step("pictures", (), lambda tell: _cut(ws, tell)),
-            _frames(ws, note),
-            _lapse(ws, note),
-            *(row for addon in addons.preparing() if (row := _by_addon(ws, note, addon)))]
+    return note.queue.perform(_site_tasks(ws, note, clips))
+
+
+def _site_tasks(ws, note, clips):
+    return [("sites", lambda: note.step("sites", ("sites", "clips"), lambda tell: photo_sites.catch_up(ws, progress=tell, clips=clips))),
+            ("pictures", lambda: note.step("pictures", (), lambda tell: _cut(ws, tell))),
+            ("frames", lambda: _frames(ws, note)),
+            ("lapse", lambda: _lapse(ws, note)),
+            *(("addon", lambda addon=addon: _by_addon(ws, note, addon)) for addon in addons.preparing())]
 
 
 def _unmade(ws, sites) -> list:
@@ -412,7 +429,8 @@ def _by_addon(ws, note, addon):
 class _Note:
     """How far a run is, in a file that any other command or the page reads."""
 
-    def __init__(self, ws, who, told):
+    def __init__(self, ws, who, told, clips=False, retry=False):
+        self.queue = media_jobs.Queue(ws, who, clips, retry)
         self.ws, self.path, self.told, self.at, self.lock = ws, _folder(ws) / "state.json", told, 0.0, threading.Lock()
         self.tried = {}  # what each add-on was asked to prepare in this round, by its step
         self.frames = set()  # the passes of clips this round was to line up
@@ -423,6 +441,10 @@ class _Note:
         with self.lock:
             self.state.update(changed)
             self.at = time.monotonic()
+            if "step" not in changed and "waits" in changed:
+                self.queue.update("waiting" if self.state["waits"] else "running")
+            elif "step" not in changed and "done" in changed:
+                self.queue.update("running", self.state["done"], self.state["of"])
             write_json_atomic(self.path, self.state)
             if self.told:
                 self.told(dict(self.state))
@@ -430,6 +452,9 @@ class _Note:
     def far(self, done, of):
         if time.monotonic() - self.at >= EVERY:
             self.write(done=done, of=of)
+        else:
+            with self.lock:
+                self.queue.update("running", done, of, save=False)
 
     def step(self, name, jobs, work, patient=None) -> dict:
         """Do one step. What stops it is noted, and the steps after it are still done."""
@@ -456,6 +481,7 @@ class _Note:
         for _ in range(3):
             while True:
                 try:
+                    self.queue.update("running", trying=True)
                     out = work()
                 except WorkspaceError as e:
                     out = {"waiting": str(e)}
@@ -632,7 +658,10 @@ def _left_file(ws, who):
 
 def _mark(ws, who) -> list:
     """What changes when more photos come in or more of them are read, and when an add-on comes, goes, or makes something."""
-    out = []
+    from . import photo_joins, photo_lay, photo_looks, photo_seen
+
+    out = [[clip_stills.METHOD, photo_looks.METHOD, photo_looks.RANKING, photo_fits.METHOD, photo_joins.METHOD, photo_lay.METHOD, photo_frames.METHOD, photo_frames.meeting_key(),
+            photo_seen.PROMPT, photo_seen.PART_PROMPT, *photo_seen.LOOKS.values()]]
     for path in (ws.records_log, ws.root / "workspace.json", ws.cache_dir / "sites" / "looks", ws.cache_dir / "sites" / "seen", ws.cache_dir / "sites" / "clips"):
         try:
             seen = path.stat()
@@ -743,7 +772,7 @@ def unanswered(ws, who=None):
     that starts by itself asks "again", and whether one is "set_up" here: with none, nothing is asked by itself}."""
     said = _silent(ws)
     n = len(_kept(ws, who)["left"]["readings"]) if said else 0
-    return {"photos": n, "why": said["why"], "again": said["at"] + AGAIN, "set_up": _set_up()} if n else None
+    return {"photos": n, "why": UNANSWERED if (who or _who()) == "assistant" else said["why"], "again": said["at"] + AGAIN, "set_up": _set_up()} if n else None
 
 
 def _json(ws, name) -> dict:
@@ -800,14 +829,21 @@ def ahead(ws, step):
 
 
 def status(ws) -> dict:
-    """All there is to say of it, in counts: how far a run is, what waits, and what each step of the last one did. An
-    assistant is not told what stopped a person's run, which may name a file."""
+    """All there is to say of it, in counts: how far a run is, what waits, and what each step of the last one did. Even
+    an assistant's own run may have named a file that a fence now covers."""
     now, state, who = progress(ws), _state(ws), _who()
     steps = state["steps"]
-    if who == "assistant" and state.get("as") == "person":
-        steps = [{key: "Something stopped it, which the person can read." if key == "stopped" else value for key, value in row.items()
-                  if not row["step"].startswith(ADDON) or key in ("step", "seconds", "errors", "stopped")} for row in steps]
-    out = {**now, "asked": asked(ws), "steps": steps, "ended": state.get("ended")}
+    if who == "assistant":
+        private = {"stopped": "Something stopped it, which the person can read.", "skipped": "The person can read why this step was skipped."}
+        steps = [{key: private.get(key, value) for key, value in row.items()
+                  if state.get("as") == "assistant" or not row["step"].startswith(ADDON) or key in ("step", "seconds", "errors", "stopped")} for row in steps]
+    active = running(ws) and state.get("as") == who
+    pending = [_asked(ws, who)]
+    if not active:
+        pending.append(_doing(ws, who))
+    queued = next((kind for kind, files in zip(("all", "page"), zip(*pending)) if _any(files)), None)
+    jobs = {"queued": queued, "history": media_jobs.history(ws, who, active)}
+    out = {**now, "asked": asked(ws), "steps": steps, "ended": state.get("ended"), "jobs": jobs}
     if not now["running"]:
         out["waiting"] = waiting(ws)
         if beside := by_place(ws):

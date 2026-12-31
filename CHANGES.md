@@ -1,5 +1,41 @@
 # Changes
 
+## 1.0.0: verified local backups and stable interfaces
+
+- Make, verify and restore a [local workspace backup](docs/BACKUPS.md). Restore checks the files and change log before making the new folder available. The restored workspace keeps the identity used by receipts and gets its own cache and local service settings.
+- The [1.x compatibility policy](docs/COMPATIBILITY.md) covers documented commands, JSON answers, workspace data, packages and add-ons. Rebuilding the search index leaves the evidence and its history intact.
+- [Two walkthroughs](docs/FIRST-STEPS.md) show how to check a draft and verify a sealed research record from beginning to end.
+- Workspace menus follow the available add-ons, media, and saved results. Find **Check a draft** under **More**.
+- Search guides you from the first file to a verified passage. Trace keeps held passages hidden until you choose to reveal them.
+- Browse reuses the catalog between pages, even for large photo and video collections.
+- Sealing two maps or matrices in the same second preserves both copies. Backups of older workspaces identify any receipts whose copies were already overwritten.
+
+## 0.61.0: browse large collections and resume media preparation
+
+- Browse loads photos and clips 200 at a time. Search and filters cover the whole collection. Video players can seek through a shared page without downloading the whole clip.
+- Find look-alikes in collections of more than 1,500 pictures without installing NumPy. Large comparisons use bounded batches, and independent passes of a clip can be lined up in parallel.
+- See recent preparation runs, progress and retries with `media auto --status --json`. Interrupted runs reuse completed work.
+- Recover interrupted changes to source details and privacy settings before reading or copying a workspace. Opening a single record or photo no longer requires reading every item's history.
+
+## 0.60.0: hide accidental photos on the map
+
+- Drag a photo or selection to *Mistakes* to hide it from the map, sites and comparisons. Open *Mistakes* to restore it, or use *Undo*. Original files and recorded placements stay intact.
+
+## 0.59.0: compare stills and sweeps at a site
+
+- A site card with video leads straight to *Best stills* or *Sweeps*. From either pass, *Best stills* goes to that day.
+- *Compare dates* shows two days of the same site together. Choose a different frame on either side. *Crop detail* compares the detail and coverage of the video thumbnails in the current window. Both leave the time-lapse and recorded choices alone.
+- *Most overlap* pauses a steadied sweep with matched motion where the two frames keep the largest part of the same window in view for half a second. The estimate comes from the fitted frame edges.
+
+## 0.58.3: the frames and passes of one place
+
+- *Best stills* in a site goes to the day's frames or the nearest day with a clip. The arrows step between days with clips. A frame that supplied a missing day is there even when it falls outside the usual five. Returning to a day picks up frames that have finished lining up.
+- Where no picture of a day will do, a time-lapse can try a frame close to one already tried, even if the first would not open. A frame placed only by its neighbors cannot set the focus scale for those that compete. A less certain fit cannot claim a sharper view.
+- *Side by side* checks the movement and duration of both passes. A short match no longer hides a longer one. The checks between days follow the new choice of passes. The note, the time and *Open the clip here* follow the frames on screen, even when the shorter pass begins again. Slow clips keep their last frame. A pass played backward keeps the right picture and time where the frame rate changes.
+- The Regions tab follows a run through a dropped request. A late answer cannot take the place of a newer one. Undo keeps its return picture through a refresh. When pictures are refused together, the last choice gets another look. The notes explain what the lighting adjustment can hide.
+- Pictures taken in the same second must agree before placing another picture. A photo set apart cannot place a sitting by its time. Side-specific offers stay on the correct side.
+- A restricted run leaves unseen comparisons for a person. Saved errors stay private when a fence changes. An interrupted clip scan can be requested again. A missing duration or frame count calls for a new scan. Frame times out of order are read again before a pass is shown. A time-lapse missing its list of frames is made again.
+
 ## 0.58.2: every published add-on is listed
 
 - [The list of published add-ons](docs/ADDONS.md#published-add-ons) names all five, with the version of Collator each needs, and says where Collator Host is. Only the docs and the version changed.

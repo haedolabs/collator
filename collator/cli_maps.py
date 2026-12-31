@@ -3,8 +3,10 @@
 JSON, with a receipt on request (collator/graph.py and collator/mapdraw.py)."""
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
+import unicodedata
 from pathlib import Path
 from typing import List
 
@@ -27,21 +29,73 @@ def _made_by() -> str:
     return f"{product_name()} {VERSION}"
 
 
+def _name_key(name):
+    return unicodedata.normalize("NFC", str(name)).casefold()
+
+
+def _distinct(first, second):
+    if first and second:
+        left, right = Path(first), Path(second)
+        if (_name_key(left.resolve()) == _name_key(right.resolve())
+                or (left.exists() and right.exists() and left.samefile(right))):
+            raise GR.MapError("Choose a different output file for each format.")
+
+
 def _seal(ws, kind: str, title: str, written: List[str], statement: str, extra: dict, by=None):
     """A receipt for a map or a matrix: the files written (kept in the workspace too) and where the record stood."""
     import datetime as _dt
+    import secrets
     import shutil
+    import tempfile
 
     from . import receipts as RC
     from .records import who
 
-    keep = ws.root / "outputs" / f"{kind}-{_dt.datetime.now().strftime('%Y-%m-%d-%H%M%S')}"
-    keep.mkdir(parents=True, exist_ok=True)
+    stamp = _dt.datetime.now().strftime("%Y-%m-%d-%H%M%S-%f")
+    keep = ws.root / "outputs" / f"{kind}-{stamp}-{secrets.token_hex(4)}"
+    receipts = ws.root / "receipts"
+    try:
+        receipts.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=receipts, prefix=".seal-") as stage:
+            staged = None
+            keep.mkdir(parents=True)
+            try:
+                files = _keep_files(ws, keep, written)
+                receipt, staged = RC.make(stage, kind, title, files, statement, who(by), ws,
+                                          {**extra, "records": RC.log_head(ws)})
+                final = receipts / staged.name
+                staged.rename(final)
+                return receipt, final
+            except BaseException:
+                # A completed rename makes the receipt visible and commits its files.
+                if staged is None or staged.exists():
+                    shutil.rmtree(keep, ignore_errors=True)
+                raise
+    except OSError as exc:
+        raise GR.MapError(f"Cannot keep the sealed {kind}: {exc}") from None
+
+
+def _keep_files(ws, keep, written):
+    import shutil
+
+    from . import receipts as RC
+
     files = []
+    used = set()
     for p in written:
-        shutil.copyfile(p, keep / Path(p).name)
-        files.append(RC.entry(keep / Path(p).name, "output", bases=[ws.root]))
-    return RC.make(ws.root / "receipts", kind, title, files, statement, who(by), ws, {**extra, "records": RC.log_head(ws)})
+        src = Path(p)
+        name, number = src.name, 1
+        while _name_key(name) in used:
+            number += 1
+            # Appending to an already full filename can exceed the volume's limit.
+            suffix = src.suffix if len(src.suffix) <= 16 else ""
+            name = f"output-{number}{suffix}"
+        used.add(_name_key(name))
+        dest = keep / name
+        with src.open("rb") as source, dest.open("xb") as out:
+            shutil.copyfileobj(source, out)
+        files.append(RC.entry(dest, "output", bases=[ws.root]))
+    return files
 
 
 def _text(m: GR.Map) -> List[str]:
@@ -89,28 +143,30 @@ def cmd_map(ws, a):
         m.fill()
         for line in _text(m):
             print(line)
-        written = []
-        if a.html:
-            Path(a.html).write_text(MD.page(m, _made_by(), room=room), encoding="utf-8")
-            written.append(a.html)
-            print(f"The page: {a.html}")
-        if a.svg:
-            Path(a.svg).write_text(MD.standalone_svg(m), encoding="utf-8")
-            written.append(a.svg)
-            print(f"The drawing: {a.svg}")
-        if a.seal:
-            if not written:
-                keep = ws.root / "outputs" / "map.html"
-                keep.parent.mkdir(parents=True, exist_ok=True)
-                keep.write_text(MD.page(m, _made_by(), room=room), encoding="utf-8")
-                written.append(str(keep))
-            s = m.summary()
-            statement = (f"This receipt records a map of {m.scope}: {sum(s['items'].values()):,} items in {s['boxes']:,} boxes, "
-                         f"drawn from the record as it stood, with these files' fingerprints. The layout is computed, so the same "
-                         f"record draws the same picture. A map shows what rests on what and how each link was checked, never "
-                         f"whether anything is true.")
-            _, folder = _seal(ws, "map", f"Map of {m.scope}"[:120], written, statement, {"map": s}, a.by)
-            print(f"Receipt {folder.name}: the map's files, and where the record stood, sealed.")
+        _distinct(a.html, a.svg)
+        with ws.writing(wait=5) if a.seal else contextlib.nullcontext():
+            written = []
+            if a.html:
+                Path(a.html).write_text(MD.page(m, _made_by(), room=room), encoding="utf-8")
+                written.append(a.html)
+                print(f"The page: {a.html}")
+            if a.svg:
+                Path(a.svg).write_text(MD.standalone_svg(m), encoding="utf-8")
+                written.append(a.svg)
+                print(f"The drawing: {a.svg}")
+            if a.seal:
+                if not written:
+                    keep = ws.root / "outputs" / "map.html"
+                    keep.parent.mkdir(parents=True, exist_ok=True)
+                    keep.write_text(MD.page(m, _made_by(), room=room), encoding="utf-8")
+                    written.append(str(keep))
+                s = m.summary()
+                statement = (f"This receipt records a map of {m.scope}: {sum(s['items'].values()):,} items in {s['boxes']:,} boxes, "
+                             f"drawn from the record as it stood, with these files' fingerprints. The layout is computed, so the same "
+                             f"record draws the same picture. A map shows what rests on what and how each link was checked, never "
+                             f"whether anything is true.")
+                _, folder = _seal(ws, "map", f"Map of {m.scope}"[:120], written, statement, {"map": s}, a.by)
+                print(f"Receipt {folder.name}: the map's files, and where the record stood, sealed.")
         if not (a.html or a.svg or a.seal) and m.boxes:
             print(f"Draw it: {PROG} map {' '.join(a.items)}{' ' if a.items else ''}--html map.html")
         return 0
@@ -166,26 +222,28 @@ def cmd_matrix(ws, a):
         return 0
     for line in _matrix_text(mx):
         print(line)
-    written = []
-    if a.html:
-        Path(a.html).write_text(MD.matrix_page(mx, ws.name, _made_by()), encoding="utf-8")
-        written.append(a.html)
-        print(f"The page: {a.html}")
-    if a.csv:
-        Path(a.csv).write_text(_matrix_csv(mx), encoding="utf-8")
-        written.append(a.csv)
-        print(f"The CSV: {a.csv}")
-    if a.seal:
-        if not written:
-            keep = ws.root / "outputs" / "matrix.html"
-            keep.parent.mkdir(parents=True, exist_ok=True)
-            keep.write_text(MD.matrix_page(mx, ws.name, _made_by()), encoding="utf-8")
-            written.append(str(keep))
-        statement = (f"This receipt records a matrix of {len(mx['rows'])} questions and sentences against the "
-                     f"{len(mx['cols'])} columns of files they rest on, made from the record as it stood. Nothing in it is added up.")
-        _, folder = _seal(ws, "matrix", "What each question and sentence rests on", written, statement,
-                          {"matrix": {"rows": len(mx["rows"]), "columns": len(mx["cols"]), "cells": len(mx["cells"])}}, a.by)
-        print(f"Receipt {folder.name}: the matrix's files, and where the record stood, sealed.")
+    _distinct(a.html, a.csv)
+    with ws.writing(wait=5) if a.seal else contextlib.nullcontext():
+        written = []
+        if a.html:
+            Path(a.html).write_text(MD.matrix_page(mx, ws.name, _made_by()), encoding="utf-8")
+            written.append(a.html)
+            print(f"The page: {a.html}")
+        if a.csv:
+            Path(a.csv).write_text(_matrix_csv(mx), encoding="utf-8")
+            written.append(a.csv)
+            print(f"The CSV: {a.csv}")
+        if a.seal:
+            if not written:
+                keep = ws.root / "outputs" / "matrix.html"
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                keep.write_text(MD.matrix_page(mx, ws.name, _made_by()), encoding="utf-8")
+                written.append(str(keep))
+            statement = (f"This receipt records a matrix of {len(mx['rows'])} questions and sentences against the "
+                         f"{len(mx['cols'])} columns of files they rest on, made from the record as it stood. Nothing in it is added up.")
+            _, folder = _seal(ws, "matrix", "What each question and sentence rests on", written, statement,
+                              {"matrix": {"rows": len(mx["rows"]), "columns": len(mx["cols"]), "cells": len(mx["cells"])}}, a.by)
+            print(f"Receipt {folder.name}: the matrix's files, and where the record stood, sealed.")
     return 0
 
 

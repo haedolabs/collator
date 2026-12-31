@@ -14,7 +14,7 @@ import base64
 import re
 import threading
 
-from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_sites, sources
+from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_regions, photo_sites, sources
 from .fsutil import write_bytes_atomic
 from .locators import SOURCE_ID_RE
 
@@ -31,12 +31,12 @@ _gathering = threading.Lock()
 
 
 def _stamp(ws) -> tuple:
-    """What the sites were worked out from: the change log, the fences' settings, and how far the readings are."""
+    """What the sites were worked out from: the change log, the fences' settings, the fits on file and how far the readings are."""
     try:
         log, settings = ws.records_log.stat(), (ws.root / "workspace.json").stat()
     except OSError:
         return ()
-    return log.st_mtime_ns, log.st_size, settings.st_mtime_ns, photo_sites.progress(ws).get("done")
+    return log.st_mtime_ns, log.st_size, settings.st_mtime_ns, photo_fits.Kept(ws).state(), photo_sites.progress(ws).get("done")
 
 
 def _index(ws, fenced, again=False) -> dict:
@@ -61,8 +61,9 @@ def _gathered(ws, fenced, key) -> dict:
     from . import page_days
 
     stamp, state = _stamp(ws), media._state(ws)
-    metas = {meta["id"]: meta for meta in sources.list_sources(ws)
-             if meta["id"] in state and not meta.get("superseded_by") and (fenced or not page_browse._held(ws, meta))}
+    metas, _ = photo_regions.visible(ws, state)
+    if not fenced:
+        metas = {sid: meta for sid, meta in metas.items() if not page_browse._held(ws, meta)}
     found = photo_sites.index(ws, metas, state)
     state = {sid: state[sid] for sid in metas}
     found = {**found, "sites": narrowed(ws, found["sites"], metas, state), "days": page_days.gathered(ws, found["sites"], metas, state)}
@@ -134,6 +135,7 @@ def listing(ws, fenced=False, kept=False) -> dict:
         rows.append({**{key: site[key] for key in ("id", "map", "subject", "kind", "place", "name", "days", "first", "last", "counts", "goes_with", "offers", "anchor", "also")},
                      **({"by_place": True} if site.get("by_place") else {}),
                      "number": numbers.get(site["id"]), "window": site["window"],
+                     "clip_days": len({v["day"] for v in site["views"] if v["day"] and v["kind"] == "still" and v["fit"] and not v["fit"].get("mirror")}),
                      "covers": [{key: view[key] for key in ("view", "day", "fit")} for view in (strip[:1] + strip[-1:] if len(strip) > 1 else strip)],
                      "sources": list(dict.fromkeys(view["source"] for view in site["views"])), "lapse": lapses[site["id"]] and page_lapse.brief(ws, site, lapses[site["id"]])})
     # A clip nobody has looked through is left to a run that is asked for: on a tab's visit it is only said.
@@ -327,6 +329,16 @@ CSS = """
 .si-tag { position: absolute; left: 4px; bottom: 4px; padding: 0 5px; font-size: 11px; font-style: normal; color: #fff; background: rgba(0,0,0,.65); border-radius: 3px; }
 .si { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
 .si-head { flex: none; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 16px; } .si-head h2 { margin: 0; font-size: 18px; } .si-head .grow { flex: 1; min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.si-video { border-left: 1px solid var(--edge); padding-left: 12px; color: var(--muted); font-size: 13px; }
+.si-clip-days { display: flex; align-items: center; gap: 6px; margin: 12px 0 6px; }
+.si-clip-days select { min-width: 0; flex: 1; } .si-clip-days button { min-width: 36px; }
+.si-card-video { display: flex; gap: 4px; margin-top: 4px; } .si-card-video button { flex: 1; padding-inline: 4px; font-size: 13px; }
+.si-compare { width: 100%; margin-bottom: 8px; }
+.si-comparing .si-strip { display: none; } .si-comparing .si-panes.two .si-pane { cursor: default; }
+.si-pair-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.si-pair label { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.si-pair select { flex: 1; min-width: 0; } .si-pair > div + div { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.si-pair .sw-stills h3 { margin: 6px 0; font-size: 13px; }
 .si-main { position: relative; flex: 1; min-height: 0; display: flex; }
 .si-main > .rg-line { position: absolute; z-index: 2; left: 16px; bottom: 10px; min-height: 0; margin: 0; padding: 7px 12px; background: var(--plane); border: 1px solid var(--brand); border-radius: 8px; max-width: calc(100% - 332px); }
 .si-main > .rg-line:not(:has(> :not(:empty, .si-lining))), .si-main .si-lining { display: none; }
@@ -351,6 +363,20 @@ CSS = """
   border: var(--px) solid #fff; outline: var(--px) solid var(--brand); border-radius: 50%; color: #fff; font-size: calc(var(--px) * 8); line-height: calc(var(--px) * 13.5); text-align: center; text-shadow: 0 0 calc(var(--px) * 2) #000; }
 .si-over .br-stage { cursor: crosshair; } .si-over .br-stage > .si-tag { left: 10px; bottom: 10px; font-size: 13px; } .si button:disabled, .si-over button:disabled { opacity: .45; } .si-over .br-box.now { border-style: dashed; pointer-events: none; }
 @media (max-width: 760px) {
+  .si:not(.lapse):not(.sweeps) .si-main:has(.sw-stills) .si-panes { position: sticky; top: 0; z-index: 1; background: var(--plane); height: var(--si-stage-height, min(100vw, 39vh)); }
+  .si:has(.sw-stills) { scroll-padding-top: var(--si-stage-height, min(100vw, 39vh)); }
+  .si-clip-days :is(select, button), .si-card-video button, .si-compare, .si-pair-title button, .si-pair select { min-height: 44px; }
+  .si-head .si-video, .si-pair .sw-stills h3 { display: none; }
+  .si-head { column-gap: 6px; }
+  .si-comparing { --si-stage-height: min(50vw, 39vh); }
+  .si-comparing .si-pane figcaption { top: 3px; left: 3px; padding: 2px 5px; font-size: 11px; }
+  .si-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .si-pair > div + div { margin: 0; padding: 0; border: 0; }
+  .si-pair label { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .si-pair select { width: 100%; padding-inline: 4px; font-size: 13px; }
+  .si-pair .sw-stills .lb-seg { display: flex; } .si-pair .lb-seg button { flex: 1; min-width: 0; min-height: 44px; padding-inline: 3px; font-size: 12px; }
+  .si-pair .si-few .br-cell { width: calc(50% - 2px); } .si-pair .sw-stills button { max-width: 100%; white-space: normal; }
+  .si-clip-days select { -webkit-appearance: menulist-button; }
   .rg.site.placing { grid-template-columns: 1fr; grid-template-rows: 46% 1fr; } .si { overflow: auto; } .si-main { flex: none; flex-direction: column; }
   .si-panes { flex: none; height: min(100vw, 62vh); } .si-info { width: auto; overflow: visible; padding-top: 10px; } .si-strip { order: -1; } .si-head { order: -2; } .si-head .grow:not(:empty) { order: 1; flex-basis: 100%; text-align: left; white-space: normal; } .si-main > .rg-line { position: fixed; bottom: 16px; max-width: calc(100% - 32px); }
 }
@@ -397,7 +423,14 @@ function siCard(rg, s, acts, note) {
   s.covers.forEach(view => { const one = el("span"), img = siSmall(); img.src = siUrl(s, view, "close", SI_CELL); img.style.clipPath = siEdge(s, view, "close"); one.append(img); if (s.covers.length > 1) one.append(el("i", "si-tag", siShort(view.day))); two.append(one); });
   const close = s.counts.close + (s.kind === "photo" ? s.goes_with.reduce((n, id) => n + (by[id] ? by[id].counts.close : 0), 0) : 0);
   open.append(two, el("strong", "", siName(rg, s)), el("small", "", siWhen(s)), el("small", "", siCounts(s, close)), ...(s.counts.by_window ? [el("small", "", s.counts.by_window + " placed by " + (s.counts.by_window === 1 ? "its" : "their") + " own window")] : []), ...(s.counts.brought ? [el("small", "", s.counts.brought + " brought in by several pairs of pictures")] : []), ...(s.counts.by_place ? [el("small", "", s.counts.by_place.toLocaleString() + " found through " + (s.counts.by_place === 1 ? "its" : "their") + " region")] : []), ...(siBegan(s) ? [el("small", "", siBegan(s))] : []), ...(siClash(s) ? [el("small", "", siClash(s))] : []), ...(note ? [el("small", "", note)] : [])); open.dataset.site = s.id;
-  card.append(open); if (acts) card.append(acts); return card;
+  card.append(open);
+  if (s.clip_days) {
+    const row = el("div", "si-card-video"), see = part => { SI.video = {id: s.id, part}; go("regions/" + s.id); };
+    row.append(rg.button("si-card-best", "Best stills", "Video stills from " + lbMany(s.clip_days, "day"), () => see("stills")),
+      rg.button("si-card-sweeps", "Sweeps", "Watch this site's video passes", () => see("sweeps")));
+    card.append(row);
+  }
+  if (acts) card.append(acts); return card;
 }
 // Cards for some sites: those seen on several days first, since they show a change; ordinary pictures before the microscope's.
 function siCards(rg, box, list, acts) {
@@ -416,7 +449,8 @@ function siCards(rg, box, list, acts) {
 // Pictures opened in the viewer at one of them; a still opens its clip at that moment.
 function siOpen(rg, views, view) {
   brOpen(views.map(v => rg.item(v.source) || {id: v.source, kind: v.at_ms != null ? "video" : "image", name: v.source, taken: v.when}), views.indexOf(view)); if (view.at_ms == null) return;
-  const video = document.querySelector(".br-view video"); if (video) { const seek = () => { video.currentTime = view.at_ms / 1000; }; if (video.readyState) seek(); else video.addEventListener("loadedmetadata", seek, {once: true}); }
+  // A frame's timestamp rounded down to milliseconds can still be in the preceding frame.
+  const video = document.querySelector(".br-view video"); if (video) { const seek = () => { video.currentTime = (view.at_ms + .5) / 1000; }; if (video.readyState) seek(); else video.addEventListener("loadedmetadata", seek, {once: true}); }
 }
 const siLined = (site, view) => Boolean(view.fit) || view.view === site.anchor;
 // Draws a row again but for what stays as it was, so that a press on that is not lost when something beside it comes or goes.
@@ -437,6 +471,25 @@ function siDays(site) {
   const days = new Map(); site.views.filter(v => v.day && siLined(site, v)).forEach(v => days.set(v.day, [...(days.get(v.day) || []), v]));
   const rank = v => [v.best_of_day ? 1 : 0, v.covers || 0, v.sharp || 0], better = (x, y) => { const a = rank(x), b = rank(y), at = a.findIndex((n, i) => n !== b[i]); return at >= 0 && b[at] > a[at] ? y : x; };
   return [...days].sort(([a], [b]) => a.localeCompare(b)).map(([day, views]) => ({day, views, best: views.indexOf(views.reduce(better))}));
+}
+function siClips(days, day) {
+  const clips = days.map((d, i) => d.views.some(v => v.at_ms != null && !(v.fit && v.fit.mirror)) ? i : -1).filter(i => i >= 0);
+  const gap = i => Math.abs(Date.parse(days[i].day) - Date.parse(day));
+  const at = clips.reduce((best, i, n) => best < 0 || !day || gap(i) < gap(clips[best]) ? n : best, -1);
+  return {days: clips, at};
+}
+// Keep the selected day where possible. Choosing the day on the opposite side swaps the two.
+function siPairDates(dates, day, old, side) {
+  if (old && old.every(d => dates.includes(d))) {
+    if (side == null) return old;
+    if (old[1 - side] === day) return [old[1], old[0]];
+    return old.map((d, i) => i === side ? day : d);
+  }
+  const last = dates[dates.length - 1];
+  return [day !== last && dates.includes(day) ? day : dates[0], last];
+}
+function siStillChoice(list, key) {
+  return list.find(x => x.view === key) || list.find(x => x.plainer) || list.find(x => x.at_ms != null);
 }
 // A square the pictures are shown in, one over another: the next is raised once it is decoded, so that nothing blinks or moves.
 function siPane() {
@@ -469,7 +522,7 @@ const siBrief = (site, view) => view.kind === "still" ? "▶ " + brTime(view.at_
 function siView(rg) {
   const root = el("section", "si"), head = el("div", "si-head"), main = el("div", "si-main"), stage = el("div", "si-panes"), info = el("aside", "si-info"), strip = el("div", "si-strip"), panes = [siPane(), siPane()];
   root.append(head, main, strip); main.append(stage, info); stage.append(panes[0].box);
-  let site = null, days = [], apart = [], sight = [], picks = [{day: 0, at: 0}, {day: 0, at: 0}], active = 0, two = false, timer = null, queue = 0, last = null;
+  let reading = null, site = null, days = [], apart = [], sight = [], picks = [{day: 0, at: 0}, {day: 0, at: 0}], active = 0, two = false, timer = null, queue = 0, last = null;
   const rowOf = view => rg.item(view.source) || {id: view.source, kind: view.at_ms != null ? "video" : "image", name: view.source, taken: view.when};
   const viewOf = pick => pick.apart != null ? apart[pick.apart] : days[pick.day] && days[pick.day].views[pick.at];
   const pickOf = key => { const at = apart.findIndex(v => v.view === key); if (at >= 0) return {apart: at}; for (let d = 0; d < days.length; d++) { const k = days[d].views.findIndex(v => v.view === key); if (k >= 0) return {day: d, at: k}; } return null; };
@@ -495,10 +548,11 @@ function siView(rg) {
   }
   const pickDay = i => ({day: i, at: days[i].best});
   // What can take the place of the picture and its strip, one of them at a time.
-  const inside = {root, stage, strip, info, site: () => site, picked: () => viewOf(picks[active]), header: () => header(), stop: () => stop(), alone: () => leaves(), fix: (...x) => fix(...x), few: (...x) => few(...x), open: view => open(view),
+  let comparison = null, resume = null;
+  const inside = {root, stage, strip, info, stills, site: () => site, picked: () => viewOf(picks[active]), header: () => header(), stop: () => stop(), alone: () => leaves(), fix: (...x) => fix(...x), few: (...x) => few(...x), open: view => open(view),
     peek: view => { stop(); peeked = view.view; info.querySelectorAll(".si-few [aria-pressed=true]").forEach(c => c.setAttribute("aria-pressed", false)); panes[two ? active : 0].show(...urls(view), dated(view)); holds(view.view); },
     back: view => { stage.replaceChildren(...(two ? panes : panes.slice(0, 1)).map(p => p.box)); stage.classList.toggle("two", two); if (view) { const at = days.findIndex(d => d.day === view.day); picks[active] = pickOf(view.view) || (at >= 0 ? pickDay(at) : picks[active]); } detailed = null; header(); cells(); show(); }};
-  const lapse = lpSite(rg, inside), sweeps = swSite(rg, inside), plays = () => lapse.on() || sweeps.on(), leaves = () => { lapse.leave(); sweeps.leave(); };
+  const lapse = lpSite(rg, inside), sweeps = swSite(rg, inside), plays = () => lapse.on() || sweeps.on() || Boolean(comparison), leaves = () => { lapse.leave(); sweeps.leave(); closeComparison(); };
   function step(n) { const p = picks[active];
     if (p.apart != null) { const to = p.apart + n; if (to < 0 && days.length) picks[active] = pickDay(days.length - 1); else if (apart[to]) picks[active] = {apart: to}; else return; }
     else { if (!days[p.day + n]) return; picks[active] = pickDay(p.day + n); }
@@ -516,12 +570,63 @@ function siView(rg) {
   panes.forEach((p, i) => { p.box.onclick = () => { if (two && active !== i) { active = i; show(); } }; });
   const seg = (choices, value, act) => { const s = el("span", "lb-seg"); for (const [key, text, label] of choices) { const b = rg.button("", text, label, () => act(key)); b.setAttribute("aria-pressed", key === value); s.append(b); } return s; };
   function level(to) { leaves(); if (SI.level === to) return; SI.level = to; header(); cells(); show(); }
+  function closeComparison() {
+    if (!comparison) return;
+    comparison = null; root.classList.remove("si-comparing");
+    resume = peeked; inside.back(); resume = null;
+    const button = info.querySelector(".si-compare");
+    if (button) { button.focus({preventScroll: true}); button.scrollIntoView({block: "nearest"}); }
+  }
+  // Only the two dates on screen ask for stills. Changing one side leaves the other pane and its selection in place.
+  function compare(saved) {
+    stop();
+    const dates = siClips(days).days.map(i => days[i].day);
+    if (dates.length < 2) return closeComparison();
+    const day = inside.picked().day;
+    const state = comparison = {dates: siPairDates(dates, day, saved && saved.dates), chosen: saved ? saved.chosen : new Map([[day, peeked]])};
+    const box = el("div", "si-pair"), title = el("div", "si-pair-title"), done = rg.button("", "Done", "Return to the site's pictures (Esc)", closeComparison);
+    title.append(el("strong", "", "Compare video stills"), done);
+    stage.replaceChildren(); stage.classList.add("two"); root.classList.add("si-comparing");
+    info.replaceChildren(title, box); info.scrollTop = 0;
+    const sides = [0, 1].map(i => {
+      const name = i ? "Right" : "Left", side = el("div"), label = el("label", "", name), menu = el("select"), stills = el("div"), pane = siPane();
+      for (const d of dates) { const option = el("option", "", lpDate(d)); option.value = d; menu.append(option); }
+      menu.setAttribute("aria-label", name + " video day");
+      menu.onchange = () => { state.dates = siPairDates(dates, menu.value, state.dates, i); sides.forEach(draw => draw()); };
+      label.append(menu); stage.append(pane.box); box.append(side); side.append(label, stills);
+      const display = x => pane.show(...urls(x), dated(x));
+      let date;
+      return () => {
+        if (date === state.dates[i]) return;
+        menu.value = date = state.dates[i];
+        const peek = x => { state.chosen.set(date, x.view); display(x); };
+        const start = list => { const x = siStillChoice(list, state.chosen.get(date)); if (x) peek(x); return x; };
+        display(days.find(d => d.day === date).views.find(v => v.at_ms != null && !(v.fit && v.fit.mirror)));
+        stills.replaceChildren(swStills(rg, {...inside, start, peek}, date));
+      };
+    });
+    sides.forEach(draw => draw());
+    header();
+    if (!saved) { done.focus({preventScroll: true}); title.scrollIntoView({block: "start"}); }
+  }
+  function stills(day) {
+    leaves(); stop();
+    const picked = viewOf(picks[active]), clips = siClips(days, day || (picked && picked.day));
+    if (clips.at < 0) return;
+    const i = clips.days[clips.at];
+    if (picks[active].day !== i) picks[active] = pickDay(i);
+    show();
+    const target = info.querySelector(".si-clip-days select, .sw-stills");
+    if (target) { target.focus({preventScroll: true}); (target.closest(".si-clip-days") || target).scrollIntoView({block: "start"}); }
+  }
+  const best = rg.button("si-best", "Best stills", "Show the best video frames on this day or the nearest day with a clip", () => stills());
   function header() {
     const on = plays(), note = el("span", "grow muted", lapse.note()); note.title = lapse.note(); lpPut(run, {title: lapses() ? "Play the time-lapse (space)" : "Step through the days by itself (space)", disabled: days.length < 2});
     siRow(head, [rg.button("", "‹ " + rg.title(), "Back to the photos (Esc)", () => rg.leave()), el("h2", "", siName(rg, site)), el("span", "muted", siWhen(site) + " · " + siCounts(site)), note,
       ...(loose().length && !on ? [rg.button("", loose().length + " not lined up", "Show the pictures that are not lined up", () => { stop(); picks[active] = {apart: apart.indexOf(loose()[0])}; show(); })] : []),
       ...(own().length && !on ? [rg.button("", own().length + " by " + (own().length === 1 ? "its" : "their") + " own window", "Show the pictures the others do not line up with: each lies where its own site's window put it", () => { stop(); const list = own(), at = list.findIndex(v => v === viewOf(picks[active])); picks[active] = pickOf(list[(at + 1) % list.length].view); show(); })] : []),
-      ...(on ? [] : [run]), seg([["close", "Close", "The place itself (C)"], ["wide", "Wide", "With what is around it (C)"]], on ? null : SI.level, level), seg([[false, "One", "One picture (T)"], [true, "Two", "Two days side by side (T)"]], on ? null : two, pair), ...lapse.button(), ...sweeps.button()]);
+      ...(on ? [] : [run]), seg([["close", "Close", "The place itself (C)"], ["wide", "Wide", "With what is around it (C)"]], on ? null : SI.level, level), seg([[false, "One", "One picture (T)"], [true, "Two", "Two days side by side (T)"]], on ? null : two, pair), ...lapse.button(),
+      ...(site.sweeps ? [...(siClips(days).days.length ? [best] : []), el("span", "si-video", "Sweeps"), ...sweeps.button()] : [])]);
   }
   function cells() {
     const at = strip.scrollLeft, near = picks[active].apart == null ? picks[active].day : days.length; let year = null; strip.replaceChildren(); sight = [];
@@ -550,6 +655,20 @@ function siView(rg) {
     info.append(el("h3", "", rgDay(view.when || view.day)), el("p", "muted", [since(view), view.when && view.when.length > 10 ? view.when.slice(11, 16) : "", d ? "day " + (pick.day + 1) + " of " + days.length + (loose().length && !own().length ? " lined up" : "") : ""].filter(Boolean).join(" · ")),
       el("p", "", (still ? "Still from a clip, at " + brTime(view.at_ms) : view.kind === "close" ? "Microscope image" : "Photo") + ". " + (view.view === site.anchor ? "" : siReason(view))), el("p", "", siHow(site, view)),
       acts(rg.button("", still ? "Open the clip at " + brTime(view.at_ms) : "Open the photo", "Open the whole original", () => open(view))));
+    if (d && site.sweeps && d.views.some(v => v.at_ms != null && !(v.fit && v.fit.mirror))) {
+      const key = resume, start = list => { const x = list.find(x => x.view === key); if (x) inside.peek(x); return x; };
+      const clips = siClips(days, d.day), strip = swStills(rg, key ? {...inside, start} : inside, d.day); strip.tabIndex = -1;
+      if (clips.days.length > 1) {
+        const nav = el("div", "si-clip-days"), menu = el("select");
+        menu.setAttribute("aria-label", "Day with video stills");
+        clips.days.forEach(i => { const o = el("option", "", lpDate(days[i].day)); o.value = days[i].day; menu.append(o); });
+        menu.value = d.day; menu.onchange = () => stills(menu.value);
+        const move = (n, text, title) => { const i = clips.days[clips.at + n], b = rg.button("", text, title, () => stills(days[i].day)); b.disabled = i == null; return b; };
+        nav.append(move(-1, "‹", "Previous day with video stills"), menu, move(1, "›", "Next day with video stills"));
+        info.append(nav, rg.button("si-compare", "Compare dates", "Choose one video still from each of two days", () => compare()));
+      }
+      info.append(strip);
+    }
     const other = site.views.find(v => v.view !== view.view && siLined(site, v)) || site.views.find(v => v.view !== view.view), wrong = [];
     if (other) wrong.push(rg.button("", "Not this site", "This " + one + " shows another place", () => fix("Taken out of " + siName(rg, site) + ".", "answer", {views: [view.view], said: "apart", anchor: view.view === site.anchor ? other.view : site.anchor})));
     if (view.view !== site.anchor) {
@@ -557,10 +676,10 @@ function siView(rg) {
       wrong.push(rg.button("", "Line up…", "Mark the same points in both pictures", () => lineUp(view)));
       if (view.fit && view.fit.basis === "person") wrong.push(rg.button("", "As it was read", "Go back to how Collator placed it", () => fix("Back to how Collator placed it.", "fit", {view: view.view, anchor: site.anchor, pairs: null, quarter: null})));
     }
+    wrong.push(rg.button("", still ? "Hide whole clip" : "Hide as mistake", "Hide this source from all sites on the map", () => { stop(); rg.hide(view.source); }));
     const title = el("h3", "", "Is this wrong?"), moments = (view.stills || []).length ? few(view.stills.map(ms => [ms, brUrl("thumb", view.source + "-" + ms), brTime(ms), "Show this moment here instead"]), null, ms => another(view, ms)) : null;
     bound = {view: view.view, title, acts: [...wrong, ...(moments ? moments.children : [])].map(b => [b, b.title])}; info.append(title, acts(...wrong));
     if (d && d.views.length > 1) info.append(el("h3", "", lbMany(d.views.length, "picture") + " this day"), few(d.views.map((v, i) => [i, siUrl(site, v, SI.level, SI_CELL), v.at_ms == null ? "" : "▶ " + brTime(v.at_ms), "Show this one (↑ ↓)", siEdge(site, v, SI.level)]), pick.at, i => { stop(); picks[active] = {day: pick.day, at: i}; show(); }));
-    if (d && site.sweeps && d.views.some(v => v.at_ms != null)) info.append(swStills(rg, inside, d.day));
     if (moments) info.append(el("h3", "", "Other moments of the clip"), moments);
     const place = site.place || {}, set = [rg.button(siPlaced(site) ? "" : "btn", siPlaced(site) ? "Elsewhere…" : "Name this place…", "Choose where on the figure or in the list", () => { stop(); rg.placeSite(site); }), rg.button("", "New window…", "Choose the part of the picture to show", reframe)];
     if (site.window.set_by === "person") set.push(rg.button("", "Window as it was read", "Go back to the part Collator chose", () => fix("Back to the window Collator chose.", "window", {anchor: site.anchor, box: null, level: SI.level})));
@@ -588,14 +707,30 @@ function siView(rg) {
   }
   // Reads the site again and stays at the picture shown, or at its place in time where it is gone.
   async function again(id, then) {
-    if (!id) return rg.leave("Too few pictures are left there to make a site.");
-    const now = await read(id); if (root.isConnected) take(now, then);
+    // A background refresh can overtake Undo before the return picture reaches the player.
+    if (!then && reading && reading.id === id) then = reading.view;
+    const part = SI.video && SI.video.id === id ? SI.video.part : reading && reading.id === id && reading.part; SI.video = null;
+    const mine = reading = {id, view: then, part}, late = () => mine !== reading || !root.isConnected;
+    try {
+      if (!id) return rg.leave("Too few pictures are left there to make a site.");
+      let now; try { now = await read(id); } catch (e) { if (!late()) throw e; return; }
+      if (late()) return;
+      if (LP.open && LP.open.still) { if (LP.open.id === id && !then) then = LP.open.still; LP.open = null; }
+      take(now, then, part);
+    } finally { if (reading === mine) reading = null; }
   }
-  function take(now, then) {
+  function take(now, then, part) {
     const keys = picks.map(p => site && viewOf(p) && viewOf(p).view), was = picks.map(p => p.day || 0), first = !site; site = now; SI.at = now.id;
     days = siDays(site); apart = [...site.views.filter(v => siLined(site, v) && !v.day), ...site.views.filter(v => !siLined(site, v))].filter(v => !v.repeats);
     picks = picks.map((p, i) => (then && i === active && pickOf(then)) || (keys[i] && pickOf(keys[i])) || (days.length ? pickDay(first ? days.length - 1 : Math.min(was[i], days.length - 1)) : {apart: 0}));
-    rg.opened(site); lapse.take(first, then); sweeps.take(); header(); if (plays()) return; cells(); if (first) strip.scrollLeft = strip.scrollWidth; show();
+    rg.opened(site); lapse.take(first, then);
+    if (part) SW.back = part === "sweeps" ? site.id : null;
+    sweeps.take(); header();
+    if (comparison) { if (site.sweeps) return compare(comparison); closeComparison(); }
+    if (plays()) return;
+    cells(); if (first) strip.scrollLeft = strip.scrollWidth;
+    if (part && !site.sweeps) say("No video passes are lined up for this site yet.");
+    if (part === "stills" && site.sweeps && siClips(days).days.length) stills(); else show();
   }
   // A picture over the page to work on, with the viewer's zoom and pan.
   function over(title, press) {
@@ -633,9 +768,10 @@ function siView(rg) {
   const keys = e => {
     if (!root.isConnected) return document.removeEventListener("keydown", keys);
     if (!site || RG.placing || e.metaKey || e.ctrlKey || e.altKey || document.querySelector("[role=dialog]") || ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) || (e.key === " " && e.target.closest("button, a")) || (lapse.on() && lapse.key(e)) || (sweeps.on() && sweeps.key(e))) return;
+    if (comparison && e.key === "Escape") { e.preventDefault(); return closeComparison(); }
     const act = {ArrowLeft: () => step(-1), ArrowRight: () => step(1), ArrowUp: () => within(-1), ArrowDown: () => within(1), Home: () => { if (days.length) { picks[active] = pickDay(0); show(); } }, End: () => { if (days.length) { picks[active] = pickDay(days.length - 1); show(); } },
       c: () => level(plays() || SI.level === "close" ? "wide" : "close"), t: () => pair(plays() || !two), " ": play, Escape: () => rg.leave()}[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!act || (plays() && /^Arrow/.test(e.key))) return; e.preventDefault(); if (/^(Arrow|Home|End)/.test(e.key)) stop(); act();
+    if (!act || (plays() && /^Arrow/.test(e.key)) || (comparison && ["Home", "End", " "].includes(e.key))) return; e.preventDefault(); if (/^(Arrow|Home|End)/.test(e.key)) stop(); act();
   };
   document.addEventListener("keydown", keys);
   // A button used with the pointer gives the keyboard back, so that the space bar plays and never gives an answer a second time.

@@ -125,13 +125,24 @@ def read_log(ws: Workspace) -> List[dict]:
     return entries
 
 
-def verify_log(ws: Workspace) -> List[str]:
-    """Problems with the chain of changes; an empty list means every line follows from the one before."""
+def _completed_lines(f, completion):
+    """Read the proposed log as lines even if the append stopped inside a character."""
+    for raw in f:
+        if raw.endswith(b"\n"):
+            yield raw
+        else:
+            completion = raw + completion
+    yield from completion.splitlines(keepends=True)
+
+
+def verify_log(ws: Workspace, *, completion: bytes = b"") -> List[str]:
+    """Check the chain of changes, optionally including the missing bytes of a pending append."""
     problems, prev, seq, numbered = [], "", 0, []
     if not ws.records_log.exists():
         return problems
     with open(ws.records_log, "rb") as f:
-        for n, raw in enumerate(f, 1):
+        lines = _completed_lines(f, completion) if completion else f
+        for n, raw in enumerate(lines, 1):
             line = raw.rstrip(b"\n")
             if not line.strip():
                 problems.append(f"line {n} is blank")
@@ -199,7 +210,7 @@ def next_change(ws: Workspace) -> int:
     return last["seq"] + 1 if last else 1
 
 
-def _append_batch(ws: Workspace, entries: List[dict]) -> List[dict]:
+def _append_batch(ws: Workspace, entries: List[dict], *, before_write=None) -> List[dict]:
     """Append a prepared group as one chained write, so related changes cannot interleave or partly apply."""
     if not entries:
         return []
@@ -231,6 +242,8 @@ def _append_batch(ws: Workspace, entries: List[dict]) -> List[dict]:
         payload.append(line + b"\n")
         seq, prev = seq + 1, _hash(line)
     data = b"".join(payload)
+    if before_write is not None:
+        before_write(original_size, data)
     fd = os.open(str(ws.records_log), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         try:
