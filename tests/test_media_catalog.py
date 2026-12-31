@@ -5,7 +5,7 @@ from functools import wraps
 from pathlib import Path
 from unittest import mock
 
-from collator import CollatorError, media, page_browse, photo_labels, photo_pairs, sources, store, workspace
+from collator import CollatorError, media, page_browse, page_regions, photo_labels, photo_pairs, sources, store, workspace
 from _helpers import PROFILES, TempCache, fence_for_index
 
 
@@ -112,6 +112,21 @@ class CatalogTests(unittest.TestCase):
                       {"kind": "sound"}, {"order": "other"}, {"to": "2025-02-29"}):
             with self.subTest(query=query), self.assertRaises(CollatorError):
                 page(ws, **query)
+
+    @both
+    def test_mistakes_stay_in_browse_without_moving_the_next_page(self, ws, photo, close, clip):
+        first = page(ws, limit="1")
+        self.assertEqual(ids(first), [photo])
+        self.assertFalse(first["items"][0]["mistake"])
+        for hidden in (True, False):
+            page_regions.mistakes(ws, {"ids": [photo, clip], "hidden": hidden})
+            with only_fold(photo, clip):
+                second = page(ws, limit="1", offset="1", revision=first["revision"])
+            self.assertEqual((second["offset"], ids(second)), (1, [clip]))
+            self.assertEqual(second["items"][0]["mistake"], hidden)
+            self.assertEqual(page(ws, q="trunk")["items"][0]["mistake"], hidden)
+            self.assertEqual(page_browse.detail(ws, photo)["mistake"], hidden)
+            self.assertFalse(page_browse.detail(ws, close)["mistake"])
 
     @both
     def test_long_speech_does_not_evict_display_pages(self, ws, photo, close, clip):

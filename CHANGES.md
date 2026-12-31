@@ -1,5 +1,9 @@
 # Changes
 
+## 1.1.0: mark mistakes in Browse
+
+- Choose *Hide as mistake* on an open photo or clip, or on a selection in Browse. A *Mistake* badge marks each thumbnail. *Restore to map* brings it back without changing your place in Browse.
+
 ## 1.0.0: verified local backups and stable interfaces
 
 - Make, verify and restore a [local workspace backup](docs/BACKUPS.md). Restore checks the files and change log before making the new folder available. The restored workspace keeps the identity used by receipts and gets its own cache and local service settings.

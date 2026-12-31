@@ -13,9 +13,11 @@ class BrowsePagingTests(unittest.TestCase):
             const el = (tag, cls, textContent) => ({tag, cls, textContent, isConnected: true, children: [], dataset: {},
               classList: {add() {}, toggle() {}}, style: {setProperty() {}}, setAttribute(k, v) { this[k] = v; },
               append(...nodes) { this.children.push(...nodes); }, replaceChildren(...nodes) { this.children = nodes; },
-              addEventListener() {}, removeEventListener() {}, remove() { this.isConnected = false; }});
+              querySelectorAll() { return []; }, addEventListener() {}, removeEventListener() {}, remove() { this.isConnected = false; }});
             const document = {...el(), body: el()}, window = el(), top = el(), v = el(), tab = () => ({top, v});
-            const STATE = {workspace: {labels: false}}, say = () => {}, clearTimeout = () => {}, clearInterval = () => {};
+            const Image = class {}, traceLink = () => el("a"), messages = [];
+            const ResizeObserver = class { observe() {} disconnect() {} };
+            const STATE = {workspace: {labels: false}}, say = text => messages.push(text), clearTimeout = () => {}, clearInterval = () => {};
             const TOKEN = "", scopedUrl = () => ({searchParams: {set() {}}});
             const URLSearchParams = class { constructor(params) { this.params = params; } toString() { return JSON.stringify(this.params); } };
             let scroll, slide, revision = "one", requests = [];
@@ -35,6 +37,22 @@ class BrowsePagingTests(unittest.TestCase):
             };
             const grid = () => v.children[0].children[0].children;
             const bar = name => top.children[0].children.find(c => c["aria-label"] === name || c.textContent === name);
+            const control = text => document.body.children.at(-1).children[0].children.find(b => b.textContent === text && !b.hidden);
+            const badge = cell => cell.children.find(c => c.cls === "br-mistake");
+            const choice = text => top.children[1].children.find(c => c.cls === "row").children.find(b => b.textContent === text);
+            const writes = [];
+            let post = async (path, body) => { writes.push([path, body]); return {changed: body.ids}; };
+            async function withMistakes() {
+              STATE.workspace.regions = true;
+              items[0].kind = "image"; items.forEach((r, i) => r.mistake = i === 1);
+              await browseView();
+              const cells = () => grid().filter(g => g.cls === "br-grid").flatMap(g => g.children);
+              v.children[0].children[0].querySelectorAll = () => cells();
+              v.children[0].querySelector = selector => {
+                const cell = cells().find(c => selector.includes('"' + c.dataset.id + '"'));
+                return cell && badge(cell);
+              };
+            }
         """ + body, waits=True)
 
     def test_hidden_suggestions_do_not_return_with_a_late_reply(self):
@@ -80,6 +98,62 @@ class BrowsePagingTests(unittest.TestCase):
         """)
         self.assertEqual(got, ["401 / 401  ·  Clip 400  ·  no date", "1 / 401  ·  Clip 0  ·  2024-02-02",
                                "201 / 401  ·  Clip 200  ·  2024-02-02", [0, 400, 200]])
+
+    def test_viewer_marks_the_photo_on_screen_and_restores_it_without_closing(self):
+        got = self.browse("""
+            BR.fenced = true; await withMistakes();
+            const first = grid()[1].children[0]; first.onclick({});
+            control("Slideshow").onclick(); await control("Hide as mistake").onclick();
+            const hidden = [badge(first).hidden, !!control("Slideshow"), !!control("Restore to map")];
+            await control("Restore to map").onclick();
+            await control("‹").onclick(); await control("Hide as mistake").onclick();
+            await scroll(); await scroll();
+            return [hidden, badge(first).hidden, badge(grid()[3].children[0]).hidden, writes];
+        """)
+        self.assertEqual(got, [[False, True, True], True, False, [
+            ["/api/regions/mistakes", {"ids": [sid], "hidden": hidden, "fenced": True}]
+            for sid, hidden in (("0", True), ("0", False), ("400", True))]])
+
+    def test_a_save_follows_its_photo_and_a_failed_save_can_be_retried(self):
+        got = self.browse("""
+            await withMistakes();
+            const first = grid()[1].children[0]; first.onclick({});
+            const send = post; let finish;
+            post = (path, body) => new Promise(done => { finish = () => done(send(path, body)); });
+            const pending = control("Hide as mistake").onclick();
+            await control("›").onclick(); await control("›").onclick();
+            finish(); await pending;
+            post = async () => { throw Error("Could not save"); };
+            await control("Hide as mistake").onclick();
+            const failed = [messages.at(-1), control("Hide as mistake").disabled, badge(grid()[1].children[2]).hidden];
+            post = send; await control("Hide as mistake").onclick();
+            return [badge(first).hidden, failed, !!control("Restore to map"), writes.map(w => w[1].ids)];
+        """)
+        self.assertEqual(got, [False, ["Could not save", False, True], True, [["0"], ["2"]]])
+
+    def test_late_details_cannot_undo_a_save_or_leave_a_stale_selection(self):
+        got = self.browse(page_labels.JS + """
+            await withMistakes();
+            let finish;
+            api = () => new Promise(done => { finish = () => done({...items[0], frames: [], speech: []}); });
+            const first = grid()[1].children[0]; first.onclick({shiftKey: true}); first.onclick({});
+            await control("Hide as mistake").onclick();
+            finish(); await Promise.resolve();
+            return [!badge(first).hidden, !!control("Restore to map"), !!choice("Restore to map")];
+        """)
+        self.assertEqual(got, [True, True, True])
+
+    def test_bulk_actions_change_only_the_matching_selection(self):
+        got = self.browse(page_labels.JS + """
+            await withMistakes();
+            const cells = grid()[1].children, pick = i => cells[i].onclick({metaKey: true});
+            pick(0); pick(1); pick(2); await choice("Hide as mistake (2)").onclick();
+            const marked = cells.slice(0, 3).map(c => !badge(c).hidden);
+            pick(0); pick(2); await choice("Restore to map").onclick();
+            return [marked, cells.slice(0, 3).map(c => !badge(c).hidden), BR.picked.size, writes.map(w => w[1])];
+        """)
+        self.assertEqual(got, [[True, True, True], [False, True, False], 0, [
+            {"ids": ["0", "2"], "hidden": hidden, "fenced": False} for hidden in (True, False)]])
 
     def test_new_revision_replaces_the_grid(self):
         got = self.browse("""

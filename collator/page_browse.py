@@ -87,7 +87,11 @@ _catalog = {}
 _CACHE_BYTES = 96 * 1024 * 1024
 
 
-_Row = namedtuple("_Row", "id kind taken subject width height ms name marks words")
+_Row = namedtuple("_Row", "id kind taken subject width height ms name marks mistake words")
+
+
+def _summary(sid, item, names):
+    return dict(_describe(sid, item, names), mistake=bool(item.get("mistake")))
 
 
 def _matches(row, words):
@@ -119,14 +123,16 @@ def _catalog_rows(ws, fenced, words):
         text_left = _CACHE_BYTES // 8
         display_left = _CACHE_BYTES - text_left
         digest = hashlib.sha256(repr((scope, withheld)).encode())
-        for sid, summary in media_catalog.summaries(ws, con, shown, previous, _describe):
+        for sid, summary in media_catalog.summaries(ws, con, shown, previous, _summary):
             seq, name, marks = shown[sid]
             if isinstance(summary, _Row):
                 row = summary._replace(name=name, marks=tuple(marks))
             else:
                 row = _Row(**summary, name=name, marks=tuple(marks))
             subjects.add(row.subject)
-            digest.update(repr((sid, seq, name, marks)).encode())
+            # Hiding a picture changes its badge, but leaves the order and search results intact.
+            digest.update(repr(row[:-2]).encode())
+            digest.update(hashlib.sha256(row.words.encode()).digest())
             matched = words and _matches(row, words)
             # Include the index entry, sequence number, tuple and list references in the allowance.
             display_left -= 192 + sys.getsizeof(row) + sum(map(sys.getsizeof, row[:-1])) + sum(map(sys.getsizeof, marks))
@@ -248,7 +254,7 @@ def detail(ws, sid, fenced=False) -> dict:
     return {"id": sid, "name": meta["original_name"], "kind": capture["media_type"], "taken": capture["captured_at"],
             "date_source": capture.get("date_source"), "subject": capture["subject"], "width": capture["width"],
             "height": capture["height"], "ms": capture.get("duration_ms"), "marks": meta["fences"], "sha256": meta["sha256"],
-            "size": size, "frames": frames, "beside": _beside(ws, sid, fenced),
+            "size": size, "frames": frames, "beside": _beside(ws, sid, fenced), "mistake": bool(item.get("mistake")),
             "speech": [s for heard in item.get("speech", {}).values() for s in heard["segments"]]}
 
 
@@ -302,6 +308,7 @@ main:has(#view .br) { max-width: none; }
 .br-cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .br-cell.picked { outline: 3px solid var(--brand); outline-offset: -3px; }
 .br-cell small { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; font-size: 11px; color: #fff; background: rgba(0,0,0,.65); border-radius: 3px; }
+.br-cell .br-mistake { inset: 4px auto auto 4px; }
 .br-view { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto 1fr; background: var(--plane); }
 body:has(.br-view) #msg:not(:empty) { position: fixed; z-index: 21; left: 0; right: 0; bottom: 0; margin: 0; padding: 8px 12px; background: var(--plane); }
 .br-view header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ring); }
@@ -314,7 +321,11 @@ body:has(.br-view) #msg:not(:empty) { position: fixed; z-index: 21; left: 0; rig
 .br-pan img { pointer-events: none; }
 .br-box { position: absolute; border: var(--px, 1px) solid #fff; outline: var(--px, 1px) solid var(--brand); }
 .br-info { width: 320px; flex: none; overflow: auto; padding: 10px 14px; border-left: 1px solid var(--ring); font-size: 13px; overflow-wrap: anywhere; }
-@media (max-width: 760px) { .br-body { flex-direction: column; } .br-info { width: auto; max-height: 35vh; border-left: 0; } }
+@media (max-width: 760px) {
+  .br-view header button { padding-inline: 8px; }
+  .br-body { flex-direction: column; }
+  .br-info { width: auto; max-height: 35vh; border-left: 0; }
+}
 """
 
 JS = r"""
@@ -333,6 +344,7 @@ function brChoose(items, f) {
   return f.order === "new" ? rows.reverse() : rows;
 }
 const BR_LIMIT = 200;
+const brMistakeText = marked => marked ? "Restore to map" : "Hide as mistake";
 function brPages(first, read, changed) {
   // The viewer can wrap to the last page without reading every intervening page into the grid.
   const rows = [...first.items];
@@ -388,20 +400,54 @@ async function browseView() {
   const fence = el("button"); fence.hidden = true;
   fence.onclick = () => { BR.fenced = !BR.fenced; browseView(); }; bar.append(fence);
   const label = el("div", "lb-form"); top.append(bar, label);
+  // The viewer can reach a picture before the grid has loaded its page.
+  const saved = new Map(), choices = el("span", "row");
+  const marked = row => saved.get(row.id) ?? row.mistake;
+  const reflect = (ids, hidden) => {
+    for (const id of ids) {
+      saved.set(id, hidden);
+      const badge = root.querySelector('.br-cell[data-id="' + id + '"] .br-mistake');
+      if (badge) badge.hidden = !hidden;
+    }
+    if (ids.some(id => BR.picked.has(id))) drawChoices();
+  };
+  const setMistake = async (ids, hidden, pickedButton) => {
+    say("");
+    try { await post("/api/regions/mistakes", {ids, hidden, fenced: BR.fenced}); }
+    catch (e) { if (root.isConnected) say(e.message); return; }
+    if (!root.isConnected) return;
+    if (pickedButton?.isConnected) { BR.picked.clear(); grid.repick(); }
+    reflect(ids, hidden);
+  };
+  const mistakes = STATE.workspace.regions ? {marked, reflect, setMistake} : null;
+  function drawChoices() {
+    choices.replaceChildren();
+    const picked = shown.filter(r => BR.picked.has(r.id));
+    for (const markedNow of [false, true]) {
+      const ids = picked.filter(r => marked(r) === markedNow).map(r => r.id);
+      if (!ids.length) continue;
+      const b = el("button", "", brMistakeText(markedNow) + (ids.length === picked.length ? "" : " (" + ids.length + ")"));
+      b.onclick = async () => { b.disabled = true; await setMistake(ids, !markedNow, b); b.disabled = false; };
+      choices.append(b);
+    }
+  }
   const grid = brGrid(v, root, () => {
-    const n = BR.picked.size; compare.disabled = n !== 2; label.replaceChildren(); if (!n || !STATE.workspace.labels) return;
+    const n = BR.picked.size; compare.disabled = n !== 2; label.replaceChildren(); if (!n || !(STATE.workspace.labels || mistakes)) return;
     const none = el("button", "", "Pick none"); none.onclick = () => { BR.picked.clear(); grid.repick(); };
-    label.append(el("span", "", lbMany(n, "picture") + " picked"), lbAdder(async name => {
+    label.append(el("span", "", lbMany(n, "picture") + " picked"));
+    if (STATE.workspace.labels) label.append(lbAdder(async name => {
       const ids = [...BR.picked], d = await post("/api/labels/add", {ids, label: name, fenced: BR.fenced});
       if (!root.isConnected) return;
       if (legacy) legacy.items.forEach(r => { if (ids.includes(r.id)) r.words += " " + d.label.toLocaleLowerCase(); });
       BR.picked.clear(); grid.repick();
       label.replaceChildren(el("span", "muted", "“" + d.label + "” added to " + lbMany(d.added.length, "picture") + (d.already ? "; " + d.already + " had it" : "") + "."));
-    }), none);
-  });
+    }));
+    if (mistakes) { drawChoices(); label.append(choices); }
+    label.append(none);
+  }, mistakes);
   const draw = (typing = false) => {
     const mine = ++turn, here = () => mine === turn && root.isConnected;
-    clearTimeout(timer); say(""); BR.picked.clear(); compare.disabled = true; label.replaceChildren();
+    clearTimeout(timer); say(""); BR.picked.clear(); saved.clear(); compare.disabled = true; label.replaceChildren();
     grid.draw([]); count.textContent = "Reading the photos…";
     const filters = {...BR.filters, ...(BR.fenced ? {fenced: 1} : {})};
     const read = (offset, revision) => api("/api/browse?" + new URLSearchParams({...filters, limit: BR_LIMIT, offset,
@@ -439,6 +485,9 @@ function brGrid(v, box = v, picks = null, action = null) {
   const cell = (r, rows, at) => {
     const c = el("button", "br-cell"); c.title = r.name + (r.taken ? " · " + r.taken.replace("T", " ").slice(0, 16) : ""); c.dataset.id = r.id;
     const img = el("img"); img.loading = "lazy"; img.alt = r.name; img.src = brUrl("thumb", r.id); c.append(img);
+    if (action?.marked && typeof r.mistake === "boolean") {
+      const badge = el("small", "br-mistake", "Mistake"); badge.hidden = !action.marked(r); c.append(badge);
+    }
     if (r.kind === "video") c.append(el("small", "", "▶ " + brTime(r.ms)));
     if (r.note) c.append(el("i", "", r.note));
     if (picks && BR.picked.has(r.id)) c.classList.add("picked");
@@ -533,10 +582,11 @@ function brOpen(rows, at, pair = false, action = null, pages = null) {
   let shown = [], show = 0, timer = null;
   let relabeled = false;
   const stop = () => { clearInterval(timer); timer = null; play.textContent = "Slideshow"; };
-  const close = () => { stop(); document.removeEventListener("keydown", keys); window.removeEventListener("resize", refit); window.removeEventListener("hashchange", close); view.remove();
+  const close = () => { stop(); sizes.disconnect(); document.removeEventListener("keydown", keys); window.removeEventListener("hashchange", close); view.remove();
     if (relabeled && LB.again && document.querySelector("#view .lb")) LB.again();
     if (relabeled && RG.again && document.querySelector("#view .rg")) RG.again(); };
   const refit = () => shown.forEach(s => s.fitted && s.fit());
+  const sizes = new ResizeObserver(refit);
   const total = pages ? pages.matched : rows.length;
   let target = at, moving = 0;
   const step = async n => {
@@ -603,9 +653,20 @@ function brOpen(rows, at, pair = false, action = null, pages = null) {
     const turn = ++show, now = pair ? rows : [row];
     say(""); stages.innerHTML = ""; info.innerHTML = ""; shown = now.map(brStage); shown.forEach(s => stages.append(s.stage)); shown.forEach(s => s.fit());
     title.textContent = pair ? now.map(r => r.name).join("  ·  ") : (at + 1) + " / " + total + "  ·  " + now[0].name + "  ·  " + (now[0].taken ? now[0].taken.slice(0, 10) : "no date");
+    updateMistake();
     info.classList.toggle("hidden", !BR.info);
     if (!pair) for (const n of [1, -1]) { const r = rows[(at + n + total) % total]; if (r && r.kind !== "video") new Image().src = brUrl("large", r.id); }
-    for (const s of shown) { try { const d = await api("/api/browse/item?id=" + s.row.id + (BR.fenced ? "&fenced=1" : "")); if (turn !== show) return; s.detail = d; details(s); boxes(s, d); } catch (e) { say(e.message); } }
+    for (const s of shown) {
+      const before = mistake && action.marked(s.row);
+      try {
+        const d = await api("/api/browse/item?id=" + s.row.id + (BR.fenced ? "&fenced=1" : ""));
+        if (turn !== show || !view.isConnected) return;
+        if (mistake && typeof d.mistake === "boolean" && d.mistake !== before && action.marked(s.row) === before) {
+          action.reflect([s.row.id], d.mistake); updateMistake();
+        }
+        s.detail = d; details(s); boxes(s, d);
+      } catch (e) { say(e.message); }
+    }
   };
   const button = (text, label, act) => { const b = el("button", "", text); b.title = label; b.setAttribute("aria-label", label); b.onclick = act; head.append(b); return b; };
   head.append(title, el("span", "grow"));
@@ -618,7 +679,20 @@ function brOpen(rows, at, pair = false, action = null, pages = null) {
   const play = button("Slideshow", "Slideshow (space)", () => { if (timer) return stop(); timer = setInterval(() => step(1), 3000); play.textContent = "Pause"; });
   if (pair) play.classList.add("hidden");
   button("Full screen", "Full screen (F)", () => { if (document.fullscreenElement) document.exitFullscreen(); else view.requestFullscreen(); });
-  if (action && !pair) button(action.text, action.text, () => { const row = rows[at]; close(); action.run(row.id); });
+  if (action?.run && !pair) button(action.text, action.text, () => { const row = shown[0].row; close(); action.run(row.id); });
+  const mistake = action?.setMistake && !pair ? button("", "", async () => {
+    const row = shown[0].row;
+    stop(); mistake.disabled = true;
+    await action.setMistake([row.id], !action.marked(row));
+    mistake.disabled = false; updateMistake();
+  }) : null;
+  function updateMistake() {
+    if (!mistake) return;
+    const row = shown[0].row, marked = action.marked(row);
+    mistake.hidden = typeof marked !== "boolean";
+    mistake.textContent = brMistakeText(marked); mistake.setAttribute("aria-label", mistake.textContent);
+    mistake.title = marked ? "Restore to map" : row.kind === "video" ? "Hide the whole clip from the map" : "Hide this photo from the map";
+  }
   button("Close", "Close (Esc)", close);
   const keys = e => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === "VIDEO") return;
@@ -632,7 +706,7 @@ function brOpen(rows, at, pair = false, action = null, pages = null) {
     const b = [...head.querySelectorAll("button")].find(x => x.textContent === press || (press === "Slideshow" && x === play)); if (b) b.click();
   };
   info.addEventListener("focusin", e => { if (e.target.tagName === "INPUT") stop(); });  // a slideshow does not turn the page on someone typing
-  document.addEventListener("keydown", keys); window.addEventListener("resize", refit); window.addEventListener("hashchange", close);
-  document.body.append(view); draw();
+  document.addEventListener("keydown", keys); window.addEventListener("hashchange", close);
+  document.body.append(view); sizes.observe(stages); draw();
 }
 """

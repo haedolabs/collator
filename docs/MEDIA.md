@@ -47,6 +47,8 @@ A file or folder that cannot be read is named with its reason, the rest are regi
 
 **Browse** searches every visible photo and clip, including those beyond the current page. Search by file name, label, description, or transcribed speech. Each word must match. A renamed label still matches its recorded name. Filter by subject, kind, or date. The grid loads 200 items at a time as you scroll. If the list changes between pages, Browse starts again at the top.
 
+Open a photo or clip and choose *Hide as mistake* to hide it from the map. The whole clip, including its stills, counts as one item. The thumbnail stays in Browse with a *Mistake* badge. Choose *Restore to map* to bring it back. To change several together, Command-click, Ctrl-click, or Shift-click their thumbnails and choose the action above the grid.
+
 The first time you play a clip, Collator checks the whole file against its fingerprint from intake. This can take a moment for a long clip. Collator keeps a fingerprint for each block in memory. When you jump to another moment, it checks and streams the requested parts using those fingerprints. Playback stops if the file changes.
 
 ## What shows no surface of the subject
@@ -198,7 +200,7 @@ An answer can displace an earlier one: a yes takes back each no it contradicts, 
 
 `--evaluate` asks every photo its own labels place whether the photo it looks most like, among those their own labels place, shows the same region, one within the other, or another. It counts look-alikes taken the same day apart from those taken another day, since photos taken together look alike for more reasons than their place, and a pair with an undated photo apart from both. It also counts by how far apart the two look, and it asks the rule that places a photo: where the three nearest agree and a second look bears them out, those taken within seconds left out, is that the photo's own region? With `--subject` it asks one subject's photos. The measure is of the workspace's own photos.
 
-**Mistakes.** Drag an accidental photo from a group or region to *Mistakes* at the top of the map. Command-click or Ctrl-click several photos in a region and drag one of the picked photos to move them together. You can also open a photo from the map and press *Hide as mistake*. A clip is hidden as a whole, including its stills and sweeps. Dropping a site asks first because the same picture can be in several sites.
+**Mistakes.** Drag an accidental photo from a group or region to *Mistakes* at the top of the map. Command-click or Ctrl-click several photos in a region and drag one of the picked photos to move them together. You can also open a photo from the map or [Browse](#browsing-photos-and-clips) and press *Hide as mistake*. A clip is hidden as a whole, including its stills and sweeps. Dropping a site asks first because the same picture can be in several sites.
 
 Hidden pictures stay in *Browse*. They no longer contribute to regions, sites, day pictures, time-lapses or sweeps. The map keeps a separate *Mistakes* list for each subject, even if every picture is hidden. Press *Undo* right away, or open *Mistakes*, open a picture and choose *Restore to map*. You can also pick several to restore together. Hiding and restoring are recorded in the log and leave the originals, labels and previous answers intact.
 

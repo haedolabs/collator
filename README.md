@@ -15,9 +15,9 @@ Collator is a private evidence engine. It takes in a pile of records, keeps ever
 <a href="docs/shots/check.webp"><img src="docs/shots/check.webp" width="49%" alt="The page: a draft checked against the record, with what to fix before it leaves"></a>
 </p>
 
-Example data, in version 1.0.0.
+Example data, in version 1.1.0.
 
-**Collator 1.0** keeps documented commands, JSON fields, and workspace formats compatible throughout 1.x. See [what stays compatible](docs/COMPATIBILITY.md) and [what changed](CHANGES.md).
+**Collator 1.1** keeps documented commands, JSON fields, and workspace formats compatible throughout 1.x. See [what stays compatible](docs/COMPATIBILITY.md) and [what changed](CHANGES.md).
 
 **Getting started.** [Check a draft or verify a research record](docs/FIRST-STEPS.md) with made-up material. Before working with your own records, [make and verify a backup](docs/BACKUPS.md).
 
