@@ -92,11 +92,11 @@ async function matchesView() {
     if (MA.list) return matched();
     if (!waits.length) {
       const p = el("div", "ma-list"); v.append(p);
-      p.append(el("p", "", d.groups.length ? "You have skipped the rest for now." : !c.images || !c.photos ? "Nothing to compare yet." : "No microscope image is waiting for an answer."));
+      p.append(el("p", "", d.groups.length ? "You have skipped the rest for now." : !c.images || !c.photos ? "Nothing to compare yet." : "No close-up image is waiting for an answer."));
       if (d.groups.length) p.append(button("Show the skipped ones", "", () => { MA.skipped.clear(); MA.at = 0; draw(); }));
-      if (!c.images || !c.photos) p.append(el("p", "muted", "Collator compares photos registered with --modality photo with microscope images registered with --modality microscope. There are " + (c.photos || 0) + " of the first and " + (c.images || 0) + " of the second here."));
+      if (!c.images || !c.photos) p.append(el("p", "muted", "Collator compares photos registered with --modality photo with close-up images registered with --modality microscope, or with an add-on's own names for them. There are " + (c.photos || 0) + " of the first and " + (c.images || 0) + " of the second here."));
       const left = [[c.alone, "with no photo taken " + within.selectedOptions[0].textContent.toLowerCase()], [c.refused, "that you said go with none of the photos near them"]].filter(x => x[0]);
-      left.forEach(([n, text]) => p.append(el("p", "muted", lbMany(n, "microscope image") + " " + text + ".")));
+      left.forEach(([n, text]) => p.append(el("p", "muted", lbMany(n, "close-up image") + " " + text + ".")));
       if (c.untimed) p.append(el("p", "muted", lbMany(c.untimed, "picture") + " with no time of day, so not compared."));
       return;
     }
@@ -111,7 +111,7 @@ async function matchesView() {
     const kept = () => g.images.filter(x => !out.has(x));
     const stage = (hold, id) => { const s = brStage(d.items[id]); hold.replaceChildren(s.stage); s.fit(); new ResizeObserver((_, watch) => { if (!s.stage.isConnected) watch.disconnect(); else if (s.fitted) s.fit(); }).observe(hold); return s; };
     const question = () => {
-      const n = kept().length, p = g.photos[photo], yes = button(n === g.images.length ? "Yes" : "Yes, " + (n === 1 ? "this one" : "these " + n), "They go with this photo (Y)", async () => {
+      const n = kept().length, p = g.photos[photo], word = (...ids) => brWords(ids.map(x => d.items[x])), these = word(...(n ? kept() : g.images)), yes = button(n === g.images.length ? "Yes" : "Yes, " + (n === 1 ? "this one" : "these " + n), "They go with this photo (Y)", async () => {
         if (left.box && !name.value.trim()) { say("Name the spot you marked, or clear it."); return name.focus(); }
         const body = {images: kept(), photos: [p.id], left_out: [...out], answer: "yes"}; if (spot) body.name = spot; else if (left.box) Object.assign(body, {name: name.value, box: left.box});
         if (await send(body)) { MA.last = {images: g.images, photos: [p.id]}; if (await read()) draw(); } }, "btn");
@@ -122,14 +122,14 @@ async function matchesView() {
       const mark = button(left.box || spot ? "Clear the spot" : "Mark the spot", "Say where on the photo they were taken from (M)", () => {
         if (left.marking || left.box || spot) { spot = null; left.unmark(); name.value = ""; return question(); }
         left.mark(() => { question(); name.focus(); }); mark.textContent = "Drag on the photo…"; mark.setAttribute("aria-pressed", "true"); });
-      ask.replaceChildren(el("strong", "", "Do" + (n === 1 ? "es this microscope image" : " these " + n + " microscope images") + " match this photo?"), yes, refuse);
+      ask.replaceChildren(el("strong", "", "Do" + (n === 1 ? "es this " + these + " image" : " these " + n + " " + these + " images") + " match this photo?"), yes, refuse);
       if (g.photos.length > 1) ask.append(button("None of these " + g.photos.length + " photos", "They go with none of the photos near them", () => no(g.photos.map(x => x.id))));
       ask.append(skip, mark);
       if (spot) ask.append(el("span", "", "at “" + spot + "”")); else if (left.box) ask.append(name, known);
       keys = {y: yes, n: refuse, s: skip, m: mark};
-      what[0].replaceChildren(el("strong", "", "Photo"), el("span", "muted", " · " + maWhen(d.items[p.id].taken) + " · " + (p.before_s >= 0 ? maApart(p.before_s) + " before the first microscope image" : maApart(p.before_s) + " after the last microscope image")));
+      what[0].replaceChildren(el("strong", "", "Photo"), el("span", "muted", " · " + maWhen(d.items[p.id].taken) + " · " + (p.before_s >= 0 ? maApart(p.before_s) + " before the first " + word(g.images[0]) + " image" : maApart(p.before_s) + " after the last " + word(g.images.at(-1)) + " image")));
       const id = g.images[image], drop = button(out.has(id) ? "Put it back" : "Leave this one out", "Say it does not go with this photo (X)", () => { if (!out.delete(id)) out.add(id); images(); question(); });
-      what[1].replaceChildren(el("strong", "", "Microscope"), el("span", "muted", " · " + maWhen(d.items[id].taken) + " · " + (image + 1) + " of " + g.images.length + " "));
+      what[1].replaceChildren(el("strong", "", brCap(word(id))), el("span", "muted", " · " + maWhen(d.items[id].taken) + " · " + (image + 1) + " of " + g.images.length + " "));
       if (g.images.length > 1) { what[1].append(drop); keys.x = drop; }
     };
     const photos = () => strips[0].replaceChildren(...g.photos.map((p, i) => { const b = thumb(p.id, maApart(p.before_s) + (p.before_s >= 0 ? " before" : " after"), () => toPhoto(i)); b.setAttribute("aria-pressed", String(i === photo)); return b; }));
@@ -148,7 +148,7 @@ async function matchesView() {
     if (!d.matched.length) root.append(el("p", "muted", "Nothing has been matched yet."));
     for (const m of d.matched) {
       const row = el("div", "ma-pair"), shots = el("div", "ma-shots"), told = el("div", "ma-told"), p = d.items[m.photo], cell = (id, rows, at) => { const c = button("", d.items[id].name, () => brOpen(rows, at), "br-cell"), img = el("img"); img.alt = d.items[id].name; img.loading = "lazy"; img.src = brUrl("thumb", id); c.append(img); return c; };
-      told.append(el("div", "", p.name), el("div", "muted", maWhen(p.taken) + " · " + lbMany(m.images.length, "microscope image") + (m.detail_ids.length ? " · at “" + m.detail_ids.join("”, “") + "”" : "")), button("Take back", "Ask about these again", () => back({images: m.images, photos: [m.photo]})));
+      told.append(el("div", "", p.name), el("div", "muted", maWhen(p.taken) + " · " + lbMany(m.images.length, brWords(m.images.map(id => d.items[id])) + " image") + (m.detail_ids.length ? " · at “" + m.detail_ids.join("”, “") + "”" : "")), button("Take back", "Ask about these again", () => back({images: m.images, photos: [m.photo]})));
       const all = [m.photo, ...m.images].map(id => d.items[id]); shots.append(...m.images.slice(0, 12).map((id, i) => cell(id, all, i + 1))); row.append(cell(m.photo, all, 0), told, shots); if (m.images.length > 12) shots.append(el("span", "muted", "and " + (m.images.length - 12) + " more"));
       root.append(row);
     }

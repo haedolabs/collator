@@ -39,7 +39,7 @@ Before 0.42.0 the code and packages of Finance, Divorce, and Dermatology were pa
 
 ## Photos
 
-Collator tells three ways of taking a photo apart (`media add --modality`): `photo`, `microscope`, and `section`, a thin slice of a thing under a microscope. An add-on can give them its field's own names.
+Collator tells three ways of taking a photo apart (`media add --modality`): `photo`, `microscope`, and `section`, a thin slice of a thing under a microscope. An add-on can give them its field's own names. The details of an open picture give the name it was registered under: `slice` is a *slice image*, not a thin section. Regions, Matches, time-lapses, and the commands call a microscope image by its name too.
 
 A package asks for a measurement by naming it under `extensions`. With an add-on that provides it, `media add` measures the photos as they are taken in, and `--no-measure` leaves that for later. Without one, the photos are registered all the same, and `media add` says what is missing. What an add-on recorded stays in the workspace's log after it is removed, and Collator keeps it with the photo. A photo taken in under one of its names is then of a kind no one here explains: `media analyze` leaves it out, and says so, where the package sorts every view and has no place for a thin section.
 

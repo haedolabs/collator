@@ -45,7 +45,7 @@ A file or folder that cannot be read is named with its reason, the rest are regi
 
 ## Browsing photos and clips
 
-**Browse** searches every visible photo and clip, including those beyond the current page. Search by file name, label, description, or transcribed speech. Each word must match. A renamed label still matches its recorded name. Filter by subject, kind, or date. The grid loads 200 items at a time as you scroll. If the list changes between pages, Browse starts again at the top.
+**Browse** searches every visible photo and clip, including those beyond the current page. Search by file name, label, description, transcribed speech, or kind of photo, such as `microscope`. Each word must match. A renamed label still matches its recorded name. Filter by subject, kind, or date. The grid loads 200 items at a time as you scroll. If the list changes between pages, Browse starts again at the top.
 
 Open a photo or clip and choose *Hide as mistake* to hide it from the map. The whole clip, including its stills, counts as one item. The thumbnail stays in Browse with a *Mistake* badge. Choose *Restore to map* to bring it back. To change several together, Command-click, Ctrl-click, or Shift-click their thumbnails and choose the action above the grid.
 
@@ -132,7 +132,7 @@ A new name is a layer over the recorded words, kept in the change log with who g
 
 A person photographs a place, then looks closer at it, or at what came from it, under a microscope. **Media → Matches** suggests which photo each microscope image goes with. It shows the two side by side and asks whether they match.
 
-- **What is compared.** Photos registered with `--modality photo` and microscope images with `--modality microscope`, of one subject, that have a time of day. Only the times are compared, never the pictures, so a camera whose clock is wrong gives wrong suggestions: correct its dates at intake. Clips are not matched.
+- **What is compared.** Photos registered with `--modality photo` and microscope images with `--modality microscope`, or with [an add-on's own names](ADDONS.md#photos) for them, of one subject, that have a time of day. Only the times are compared, never the pictures, so a camera whose clock is wrong gives wrong suggestions: correct its dates at intake. Clips are not matched.
 - **How it suggests.** Microscope images taken in a row are one sitting. It ends when a photo is taken, or after 10 minutes without an image. Photos are ranked by the gap to the sitting. A photo taken afterward counts three times as far away. Up to 24 are shown. The limit is 60 minutes unless another is chosen, up to 24 hours.
 - **Answering.** *Yes* (Y), *No* (N), *None of these*, or *Skip* (S). The arrow keys step through the sitting's images, and *Leave this one out* (X) keeps one out of a yes; it is asked about again with the other photos. *Mark the spot* (M) outlines the place on the photo and names it. The name becomes the detail ID of that spot, and the images are then said to be of it, as `--detail-id` at intake does.
 - **What is kept.** Only the answers, each in the change log with who gave it and why. A match shows in the viewer under *Goes with*, and the page's *Matched* list takes one back.

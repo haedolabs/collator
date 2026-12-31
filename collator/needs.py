@@ -41,7 +41,7 @@ TITLES = {"wrong": "Quotes that are wrong where they are cited", "owed": "Correc
           "confirm": "Quotes to read in the original", "missing": "Files named by rows that are not here",
           "tables": "What the tables' rules find", "leads": "Links proposed and not yet confirmed",
           "areas": "Photos whose areas wait to be chosen",
-          "pairs": "Microscope images that may go with a photo",
+          "pairs": "Close-up images that may go with a photo",
           "prepare": "Photos the photo tabs are not ready for",
           "notes": "Notes a model left", "contested": "Contested records", "unread": "Files that could not be read",
           "dangling": "Links whose ends are missing", "proposals": "Research proposals awaiting the person"}
@@ -249,7 +249,7 @@ def build(ws: Workspace, exclude_ai: Optional[bool] = None) -> dict:
 
     sittings, withheld["pairs"] = photo_pairs.waiting(ws, exclude_ai)
     for subject, n in sorted(sittings.items()):
-        groups["pairs"].append(_entry(subject, f"{n} set(s) of microscope images taken near a photo: say whether they go with it",
+        groups["pairs"].append(_entry(subject, f"{n} set(s) of close-up images taken near a photo: say whether they go with it",
                                       f"{PROG} page, then Matches"))
     from . import media, photo_auto
 

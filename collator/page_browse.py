@@ -16,7 +16,7 @@ import threading
 from collections import namedtuple
 from datetime import date
 
-from . import CollatorError, media, media_catalog, photo_pairs, playback, sources
+from . import CollatorError, addons, media, media_catalog, photo_pairs, playback, sources
 from .fsutil import write_bytes_atomic
 from .locators import SOURCE_ID_RE
 
@@ -57,7 +57,9 @@ def _describe(sid, item, names):
                 words += [_noted(row), *row.get("recorded", {}).values()]
     for heard in item.get("speech", {}).values():
         words += [s["text"] for s in heard["segments"]]
-    return {"id": sid, "kind": capture["media_type"], "taken": capture["captured_at"], "subject": capture["subject"],
+    modality = capture.get("modality")
+    words.append(modality)
+    return {"id": sid, "kind": capture["media_type"], "modality": modality, "taken": capture["captured_at"], "subject": capture["subject"],
             "width": capture["width"], "height": capture["height"], "ms": capture.get("duration_ms"),
             "words": " ".join(dict.fromkeys(w for w in words if w)).casefold()}
 
@@ -87,7 +89,7 @@ _catalog = {}
 _CACHE_BYTES = 96 * 1024 * 1024
 
 
-_Row = namedtuple("_Row", "id kind taken subject width height ms name marks mistake words")
+_Row = namedtuple("_Row", "id kind modality taken subject width height ms name marks mistake words")
 
 
 def _summary(sid, item, names):
@@ -252,6 +254,7 @@ def detail(ws, sid, fenced=False) -> dict:
     except OSError:
         raise CollatorError("not found") from None
     return {"id": sid, "name": meta["original_name"], "kind": capture["media_type"], "taken": capture["captured_at"],
+            "called": addons.called(capture["modality"]) if capture.get("modality") else None,
             "date_source": capture.get("date_source"), "subject": capture["subject"], "width": capture["width"],
             "height": capture["height"], "ms": capture.get("duration_ms"), "marks": meta["fences"], "sha256": meta["sha256"],
             "size": size, "frames": frames, "beside": _beside(ws, sid, fenced), "mistake": bool(item.get("mistake")),
@@ -331,6 +334,9 @@ body:has(.br-view) #msg:not(:empty) { position: fixed; z-index: 21; left: 0; rig
 JS = r"""
 // Browse: every photo and clip in a grid by month, and a viewer with zoom, pan, turning, areas, labels, details, a slideshow, and two side by side.
 const BR = {picked: new Set(), filters: {q: "", kind: "", subject: "", from: "", to: "", order: "old"}, size: 160, fenced: false, boxes: false, info: true};
+// A microscope image goes by the word it was registered with, which can be a field's own name for it.
+const brCap = text => text[0].toUpperCase() + text.slice(1);
+const brWords = rows => [...new Set(rows.map(r => r.modality || "microscope"))].join(" and ");
 const brUrl = (kind, id) => { const u = scopedUrl("/views/" + kind + "-" + id); u.searchParams.set("t", TOKEN); if (BR.fenced) u.searchParams.set("fenced", "1"); return u.href; };
 const brDay = t => t ? t.slice(0, 10) : "";
 const brMonth = t => t ? new Date(+t.slice(0, 4), +t.slice(5, 7) - 1, 1).toLocaleDateString(undefined, {month: "long", year: "numeric"}) : "No date";
@@ -627,7 +633,7 @@ function brOpen(rows, at, pair = false, action = null, pages = null) {
   const details = s => {
     const d = s.detail, at = info.scrollTop, part = el("section"); if (s.part) s.part.replaceWith(part); else info.append(part); s.part = part;
     const line = (k, x) => { if (x) { const p = el("p"); p.append(el("span", "muted", k + " "), el("span", "", x)); part.append(p); } };
-    part.append(el("h3", "", d.name)); line("Taken", d.taken ? d.taken.replace("T", " ") + " (" + d.date_source + ")" : "unknown"); line("Subject", d.subject);
+    part.append(el("h3", "", d.name)); line("Taken", d.taken ? d.taken.replace("T", " ") + " (" + d.date_source + ")" : "unknown"); line("Subject", d.subject); line("Kind", d.called && brCap(d.called));
     line("Size", d.width + " × " + d.height + ", " + (d.size / 1048576).toFixed(1) + " MB" + (d.ms ? ", " + brTime(d.ms) : "")); line("Marked", (d.marks || []).join(", ")); line("Source", d.id);
     const trace = traceLink(d.id, "Open its trace"); trace.addEventListener("click", close); part.append(trace);
     if ((d.beside || []).length) { const many = d.beside.length > 6, all = el(many ? "details" : "div"); if (many) all.append(el("summary", "", lbMany(d.beside.length, "picture"))); part.append(el("h3", "", "Goes with"), all); d.beside.forEach(o => { const a = el("a", "", o.name); a.href = "#matches"; a.onclick = e => { e.preventDefault(); close(); brOpen([o], 0); }; const p = el("p"); p.append(a); all.append(p); }); }

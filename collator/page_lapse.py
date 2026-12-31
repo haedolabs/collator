@@ -358,7 +358,7 @@ function lpPlayer(rg, pic, told) {
   return {line, rail, acts, note, take, lend, clear, play, mark: () => way(LP.how), playing: () => playing, data: () => d, front: () => d && front != null ? d.pictures[front] : null, count: () => [front, n],
     key: e => { const act = !(e.metaKey || e.ctrlKey || e.altKey) && !(e.key === " " && e.target.closest("button, a")) && keys[e.key.length === 1 ? e.key.toLowerCase() : e.key]; if (act) { e.preventDefault(); act(); } return Boolean(act); }};
 }
-const lpWhy = x => LP_WHY[x.why] || DY_WHY[x.why] || "Not as clear as the other days";
+const lpWhy = x => LP_WHY[x.why] || (x.why === "close" && x.views && "Only " + brWords(x.views) + " images") || DY_WHY[x.why] || "Not as clear as the other days";
 // The first and the latest picture side by side: of a site, as its time-lapse draws them, or of a region, as they were taken (`whole`). Both change at once, when both are decoded.
 const lpEnds = d => ({id: d.id, mark: d.mark, pair: [d.pictures[0], d.pictures[d.pictures.length - 1]]});
 function lpTwo(rg, press, lost) {
@@ -406,7 +406,7 @@ function lpStage(rg) {
     if (asked === s.id) return; asked = s.id;
     try { const d = await lpFollow(s, () => asked === s.id && box.isConnected, () => {}); if (d && d.ready) await rg.sites(true); } catch (e) { /* the list says it when it is read again */ } finally { if (asked === s.id) asked = null; }
   }
-  const here = () => [RG.map, RG.subject, RG.at, RG.side].join("|"), name = x => siName(rg, x) + (x.kind === "close" ? " · microscope" : "");
+  const here = () => [RG.map, RG.subject, RG.at, RG.side].join("|"), name = x => siName(rg, x) + (x.kind === "close" ? " · " + siWords(x) : "");
   // One button for each, or the first few with the one that is shown. They stand below the controls, which more of them do not move, and are kept as long as they say the same.
   function choices(list, s, tells) {
     const place = here(), few = all === place || list.length <= LP_FEW ? list : list.slice(0, LP_FEW).includes(s) ? list.slice(0, LP_FEW) : [...list.slice(0, LP_FEW - 1), s], says = JSON.stringify([few.map(x => [x.id, name(x), tells(x)]), list.length]); lpPut(sites, {hidden: list.length < 2});

@@ -151,11 +151,20 @@ def _sites(ws, subject=None):
     if subject:
         metas = {sid: meta for sid, meta in metas.items() if state[sid]["capture"]["subject"] == subject}
     found = photo_sites.index(ws, metas, state)
-    return {**found, "sites": page_sites.narrowed(ws, found["sites"], metas, state)}, hidden
+    return {**found, "sites": page_sites.narrowed(ws, page_sites.worded(found["sites"], state), metas, state)}, hidden
 
 
-def _count_line(counts):
-    return ", ".join(f"{counts[kind]:,} {name}(s)" for kind, name in (("photo", "photo"), ("still", "clip still"), ("close", "microscope image")) if counts.get(kind))
+def _count_line(site):
+    counts = [("photo", site["counts"].get("photo")), ("clip still", site["counts"].get("still")),
+              *((f"{word} image", n) for word, n in site.get("modalities", {}).items())]
+    return ", ".join(f"{n:,} {name}(s)" for name, n in counts if n)
+
+
+def _image_line(state, images):
+    """How many microscope images there are, by the word each was registered as."""
+    from . import photo_pairs
+
+    return ", ".join(f"{n} {word} image(s)" for word, n in Counter(photo_pairs.word(state[sid]) for sid in images).most_common())
 
 
 def _span(first, last):
@@ -197,7 +206,7 @@ def show_sites(ws, a):
     if n.get("by_place") or n.get("sites_by_place"):
         print(f"Found through their region: {n['by_place']:,} view(s) added to sites, and {n['sites_by_place']:,} site(s) made of such views.")
     for site in sorted(found["sites"], key=lambda s: (s["subject"], not s["place"]["region"], s["name"], s["kind"] != "photo", -s["days"], s["id"])):
-        print(f"  {site['id']}  {site['name']}  {site['subject']}  {site['days']} day(s), {_span(site['first'], site['last'])}: {_count_line(site['counts'])}"
+        print(f"  {site['id']}  {site['name']}  {site['subject']}  {site['days']} day(s), {_span(site['first'], site['last'])}: {_count_line(site)}"
               + ("; it may be the same place as " + ", ".join(o["site"] for o in site["offers"]) if site["offers"] else ""))
     clips = found["readings"].get("clips", 0)
     beside = found["readings"].get("by_place", 0)
@@ -229,7 +238,7 @@ def show_site(ws, a):
     if emit(a, {**site, "fenced": hidden}):
         return
     place = site["place"]
-    print(f"{site['id']}  {site['name']}  {site['subject']}: {site['days']} day(s), {_span(site['first'], site['last'])}; {_count_line(site['counts'])}")
+    print(f"{site['id']}  {site['name']}  {site['subject']}: {site['days']} day(s), {_span(site['first'], site['last'])}; {_count_line(site)}")
     if place["region"]:
         chart = region_maps.installed(ws).get(site["map"])
         print(f"  Placed: {_placed(place, lambda region: chart.name(region, None) if chart else region)}.")
@@ -576,15 +585,15 @@ def show_pairs(ws, a):
         return
     for row in out["matched"] if a.matched else ():
         print(f"{row['photo']}  {metas[row['photo']]['original_name']}" + (f", at {', '.join(row['detail_ids'])}" if row["detail_ids"] else ""))
-        print(f"    {len(row['images'])} microscope image(s): {' '.join(row['images'])}")
+        print(f"    {_image_line(state, row['images'])}: {' '.join(row['images'])}")
     for group in () if a.matched else out["groups"]:
-        print(f"{group['start'].replace('T', ' ')}  {len(group['images'])} microscope image(s): {' '.join(group['images'])}")
+        print(f"{group['start'].replace('T', ' ')}  {_image_line(state, group['images'])}: {' '.join(group['images'])}")
         for row in group["photos"][:3]:
             print(f"    {row['id']}  {_apart(row['before_s'])}  {metas[row['id']]['original_name']}")
         if len(group["photos"]) > 3:
             print(f"    and {len(group['photos']) - 3} more photo(s)")
     n = out["counts"]
-    print(f"{n.get('waiting', 0)} microscope image(s) may go with a photo; {n.get('matched', 0)} placed; "
+    print(f"{n.get('waiting', 0)} close-up image(s) may go with a photo; {n.get('matched', 0)} placed; "
           f"{n.get('alone', 0)} with no photo within {a.within} minutes; {n.get('untimed', 0)} photo(s) with no time of day.")
     if hidden:
         print(f"{hidden} source(s) are fenced from assistants.")
@@ -758,7 +767,7 @@ def run(ws, a):
         out = photo_pairs.answer(ws, a.images, a.photos, said, a.why, a.by, left_out=a.left_out, name=a.spot,
                                  box=_box(a.box) if a.box else None)
         if not emit(a, _follow(ws, a, out, out["images"])):
-            print(f"{out['images']} microscope image(s) " + {"yes": "go with that photo", "no": "do not go with that", None: "wait for an answer again"}[said]
+            print(f"{out['images']} close-up image(s) " + {"yes": "go with that photo", "no": "do not go with that", None: "wait for an answer again"}[said]
                   + (f", at {out['detail_id']!r}" if out["detail_id"] else "") + (f"; {out['left_out']} do not" if out["left_out"] else "") + ".")
             _say_placed(out)
         return 0

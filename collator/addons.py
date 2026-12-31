@@ -521,6 +521,13 @@ def kind_of(word, names=None):
     return (modalities() if names is None else names).get(word, word)
 
 
+def called(word, names=None) -> str:
+    """What a reader is told a photo taken this way is: by its field's own name for it, where it was registered with one."""
+    if word in KINDS:
+        return {PHOTO: "photo", MICROSCOPE: "microscope image", SECTION: "thin section"}[word]
+    return f"{word} {'photo' if kind_of(word, names) == PHOTO else 'image'}"
+
+
 def explained(word) -> bool:
     """Whether someone here says what kind an acquisition is. One never said to be of any kind needs no explaining."""
     return not word or word in modalities()

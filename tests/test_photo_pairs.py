@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from collator import CollatorError, cli, media, needs, page_browse, page_pairs, photo_pairs, records, workspace
+from collator import CollatorError, addons, cli, media, needs, page_browse, page_pairs, photo_pairs, records, workspace
 from _helpers import TempCache
 from test_media import picture
 
@@ -176,6 +176,17 @@ class PairTests(unittest.TestCase):
         self.assertIn(f"1 microscope image(s): {a}", run("pairs", "--matched"))
         run("pair", a, b, "--with", one, "--undo", "--why", "looked again")
         self.assertEqual(json.loads(run("pairs", "--json"))["counts"]["waiting"], 2)
+
+    def test_each_image_goes_by_the_word_it_was_registered_with(self):
+        with mock.patch.object(addons, "modalities", return_value={**{kind: kind for kind in addons.KINDS}, "lens": "microscope"}):
+            one = self.photo("10:00:00")
+            a, b, c = self.take("lens", "2026-04-09T10:01:00"), self.take("lens", "2026-04-09T10:02:00"), self.close("10:03:00")
+            self.assertEqual({sid: row["modality"] for sid, row in page_pairs.listing(self.ws)["items"].items()}, {one: "photo", a: "lens", b: "lens", c: "microscope"})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["media", "pairs", "-w", str(self.ws.root)]), 0)
+            self.assertIn(f"2 lens image(s), 1 microscope image(s): {a} {b} {c}", out.getvalue())
+        self.assertIn("--modality microscope, or with an add-on's own names for them", page_pairs.JS)
 
     def test_the_page_asks_records_and_keeps_its_fences(self):
         one, two = self.photo("10:00:00"), self.photo("10:01:00", fences=["health"])

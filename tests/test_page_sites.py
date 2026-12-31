@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
-from collator import CollatorError, cli, cli_media, clip_stills, media, page, page_sites, photo_auto, photo_fits, photo_regions, photo_sites, region_maps, workspace
+from collator import CollatorError, addons, cli, cli_media, clip_stills, media, page, page_sites, photo_auto, photo_fits, photo_regions, photo_sites, region_maps, workspace
 from _helpers import TempCache
 from test_media import clip, picture
 from test_photo_regions import PARTS
@@ -142,6 +142,29 @@ class SitesTests(unittest.TestCase):
         self.assertNotIn("views", got["sites"][0])
         self.assertEqual((got["run"]["running"], begun.call_args[0][1]), (True, 2), "the pictures not read yet are read in the background")
         json.dumps(got)
+
+    def test_a_site_of_microscope_images_goes_by_the_words_they_were_registered_with(self):
+        words, plain = dict(zip(self.ids, ("lens", "lens", "microscope"))), self.engine.index
+
+        def index(ws, metas=None, state=None):
+            found = plain(ws, metas, state)
+            site = found["sites"][0]
+            site["kind"], site["counts"] = "close", {**site["counts"], "photo": 0, "close": 3}
+            for view in site["views"]:
+                view["kind"] = "close"
+            return found
+
+        with mock.patch.object(addons, "modalities", return_value={**{kind: kind for kind in addons.KINDS}, "lens": "microscope"}):
+            for n, (sid, word) in enumerate(words.items()):
+                media.add(self.ws, [self.root / f"p{n}.png"], "S01", modality=word, text="skip")
+            with mock.patch.object(photo_sites, "index", index):
+                close, photos = page_sites.listing(self.ws)["sites"]
+                self.assertEqual((close["modalities"], "modalities" in photos), ({"lens": 2, "microscope": 1}, False))
+                self.assertEqual({v["source"]: v["modality"] for v in page_sites.one(self.ws, close["id"])["views"]}, words)
+                self.assertNotIn("modality", page_sites.one(self.ws, photos["id"])["views"][0])
+                self.assertIn("2 lens image(s), 1 microscope image(s)", run("media", "sites", "-w", str(self.ws.root))[1])
+                media.add(self.ws, [self.root / "p0.png"], "S01", modality="microscope", text="skip", why="said again")
+                self.assertEqual(page_sites.listing(self.ws)["sites"][0]["modalities"], {"microscope": 2, "lens": 1})
 
     def test_site_cards_count_dated_lined_up_clip_days_without_opening_the_passes(self):
         a, b, c, d, _, undated = [sid + "#frame:0" for sid in self.ids]
@@ -438,6 +461,23 @@ class SitesTests(unittest.TestCase):
         for step in back["undo"]:
             page_sites.answer(self.ws, step["body"])
         self.assertEqual(self.engine.answers, {(sid + "#frame:800", self.views[0]): "same"})
+
+
+@unittest.skipUnless(sys.platform == "darwin", "osascript")
+class WordTests(unittest.TestCase):
+    def test_the_page_counts_and_names_microscope_images_by_the_words_they_were_registered_with(self):
+        from collator import page_browse, page_days, page_labels, page_lapse
+        from test_page_lapse import scripted
+
+        source = "\n".join(part.JS for part in (page_browse, page_labels, page_sites, page_lapse, page_days))
+        got = scripted(source, ("brCap", "brWords", "lbMany", "siWords", "siClose", "siCounts", "LP_WHY", "DY_WHY", "lpWhy"), """
+            const site = {counts: {photo: 0, still: 0}, modalities: {lens: 2, microscope: 1}}, photos = {counts: {photo: 1, still: 2}};
+            JSON.stringify([siWords(site), siCounts(site), siCounts(photos), siCounts(photos, siClose([photos, site, site])),
+                            lpWhy({why: "close", views: [{modality: "lens"}, {modality: "lens"}]}), lpWhy({why: "close"}),
+                            brCap(brWords([{modality: "lens"}])), siClose([{modalities: {constructor: 2}}]).constructor])
+        """)
+        self.assertEqual(got, ["lens and microscope", "2 lens images, 1 microscope image", "1 photo, 2 clip stills",
+                               "1 photo, 2 clip stills, 4 lens images, 2 microscope images", "Only lens images", "Only close-up images", "Lens", 2])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "osascript")

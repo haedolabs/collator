@@ -13,8 +13,9 @@ from __future__ import annotations
 import base64
 import re
 import threading
+from collections import Counter
 
-from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_regions, photo_sites, sources
+from . import CollatorError, clip_stills, media, page_browse, photo_auto, photo_fits, photo_pairs, photo_regions, photo_sites, sources
 from .fsutil import write_bytes_atomic
 from .locators import SOURCE_ID_RE
 
@@ -66,10 +67,24 @@ def _gathered(ws, fenced, key) -> dict:
         metas = {sid: meta for sid, meta in metas.items() if not page_browse._held(ws, meta)}
     found = photo_sites.index(ws, metas, state)
     state = {sid: state[sid] for sid in metas}
-    found = {**found, "sites": narrowed(ws, found["sites"], metas, state), "days": page_days.gathered(ws, found["sites"], metas, state)}
+    sites = worded(found["sites"], state)
+    found = {**found, "sites": narrowed(ws, sites, metas, state), "days": page_days.gathered(ws, sites, metas, state)}
     with _KEPT_LOCK:
         _KEPT[key] = (stamp, found)
     return found
+
+
+def worded(sites, state) -> list:
+    """The sites, with the word each microscope image was registered as (`modality`), and how many of each word a site has
+    (`modalities`), most first."""
+    out = []
+    for site in sites:
+        words = {view["source"]: photo_pairs.word(state[view["source"]]) for view in site["views"] if view["kind"] == "close"}
+        if words:
+            views = [{**view, "modality": words[view["source"]]} if view["kind"] == "close" else view for view in site["views"]]
+            site = {**site, "views": views, "modalities": dict(Counter(view["modality"] for view in views if view["kind"] == "close").most_common())}
+        out.append(site)
+    return out
 
 
 def narrowed(ws, sites, metas, state) -> list:
@@ -133,7 +148,7 @@ def listing(ws, fenced=False, kept=False) -> dict:
     for site in found["sites"]:
         strip = days(site)
         rows.append({**{key: site[key] for key in ("id", "map", "subject", "kind", "place", "name", "days", "first", "last", "counts", "goes_with", "offers", "anchor", "also")},
-                     **({"by_place": True} if site.get("by_place") else {}),
+                     **({"by_place": True} if site.get("by_place") else {}), **({"modalities": site["modalities"]} if "modalities" in site else {}),
                      "number": numbers.get(site["id"]), "window": site["window"],
                      "clip_days": len({v["day"] for v in site["views"] if v["day"] and v["kind"] == "still" and v["fit"] and not v["fit"].get("mirror")}),
                      "covers": [{key: view[key] for key in ("view", "day", "fit")} for view in (strip[:1] + strip[-1:] if len(strip) > 1 else strip)],
@@ -405,7 +420,9 @@ const siUrl = (site, view, level, side) => { const u = scopedUrl("/views/" + sit
 const siSmall = () => { const img = el("img"); img.loading = "lazy"; img.fetchPriority = "low"; img.alt = ""; return img; };
 const siShort = day => day ? new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "No date";
 const siSpan = s => s.first === s.last ? siShort(s.first) + " " + s.first.slice(0, 4) : siShort(s.first) + (s.first.slice(0, 4) === s.last.slice(0, 4) ? "" : " " + s.first.slice(0, 4)) + " to " + siShort(s.last) + " " + s.last.slice(0, 4);
-const siCounts = (s, close = s.counts.close) => [[s.counts.photo, "photo"], [s.counts.still, "clip still"], [close, "microscope image"]].filter(([n]) => n).map(([n, one]) => lbMany(n, one)).join(", ");
+const siWords = s => Object.keys(s.modalities || {}).join(" and ") || "microscope";
+const siClose = some => { const n = Object.create(null); for (const s of some) for (const [word, m] of Object.entries(s.modalities || {})) n[word] = (n[word] || 0) + m; return n; };
+const siCounts = (s, close = siClose([s])) => [[s.counts.photo, "photo"], [s.counts.still, "clip still"], ...Object.entries(close).map(([word, n]) => [n, word + " image"])].filter(([n]) => n).map(([n, one]) => lbMany(n, one)).join(", ");
 const siPlaced = s => Boolean(s.place && s.place.region);
 function siName(rg, s) { return (siPlaced(s) && rg.chart() ? rg.nameOf(s.place.region, s.place.side) : s.name) + (s.number ? " " + s.number : ""); }
 // Its pictures are placed in regions that have nothing to do with each other, so none of them names the site.
@@ -421,7 +438,7 @@ const siWhen = s => s.days ? lbMany(s.days, "day") + " · " + siSpan(s) : "No da
 function siCard(rg, s, acts, note) {
   const card = el("div", "si-card"), open = rg.button("", "", "", () => go("regions/" + s.id)), two = el("span", "si-two"), by = Object.fromEntries(siHere(rg).map(x => [x.id, x]));
   s.covers.forEach(view => { const one = el("span"), img = siSmall(); img.src = siUrl(s, view, "close", SI_CELL); img.style.clipPath = siEdge(s, view, "close"); one.append(img); if (s.covers.length > 1) one.append(el("i", "si-tag", siShort(view.day))); two.append(one); });
-  const close = s.counts.close + (s.kind === "photo" ? s.goes_with.reduce((n, id) => n + (by[id] ? by[id].counts.close : 0), 0) : 0);
+  const close = siClose([s, ...(s.kind === "photo" ? s.goes_with.map(id => by[id]).filter(Boolean) : [])]);
   open.append(two, el("strong", "", siName(rg, s)), el("small", "", siWhen(s)), el("small", "", siCounts(s, close)), ...(s.counts.by_window ? [el("small", "", s.counts.by_window + " placed by " + (s.counts.by_window === 1 ? "its" : "their") + " own window")] : []), ...(s.counts.brought ? [el("small", "", s.counts.brought + " brought in by several pairs of pictures")] : []), ...(s.counts.by_place ? [el("small", "", s.counts.by_place.toLocaleString() + " found through " + (s.counts.by_place === 1 ? "its" : "their") + " region")] : []), ...(siBegan(s) ? [el("small", "", siBegan(s))] : []), ...(siClash(s) ? [el("small", "", siClash(s))] : []), ...(note ? [el("small", "", note)] : [])); open.dataset.site = s.id;
   card.append(open);
   if (s.clip_days) {
@@ -437,9 +454,9 @@ function siCards(rg, box, list, acts) {
   const mark = JSON.stringify([list.map(({lapse, ...s}) => s), SI.shown]), told = () => { const has = new Set(list.filter(lpHas).map(s => s.id)); lpMarked(box.querySelectorAll("[data-site] > strong"), name => has.has(name.parentNode.dataset.site)); };
   if (box.mark === mark) return told(); box.mark = mark; box.className = "si-list"; box.replaceChildren();
   let left = SI.shown;
-  const once = list.filter(s => s.days < 2).length;
-  for (const several of [true, false]) for (const [kind, text] of [["photo", "site"], ["close", "microscope site"]]) {
-    const some = list.filter(s => s.kind === kind && s.days > 1 === several); if (!some.length || left <= 0) continue;
+  const once = list.filter(s => s.days < 2).length, word = s => s.kind === "close" ? siWords(s) + " " : "", words = [...new Set(list.map(word))].sort();
+  for (const several of [true, false]) for (const which of words) {
+    const text = which + "site", some = list.filter(s => word(s) === which && s.days > 1 === several); if (!some.length || left <= 0) continue;
     const cards = el("div", "si-cards"); some.slice(0, left).forEach(s => cards.append(siCard(rg, s, acts && acts(s)))); left -= some.length;
     box.append(el("h3", "", lbMany(some.length, text) + (several ? " seen on more than one day" + (once ? ", " + once + " more below on one day" : "") : some.every(s => s.days) ? " seen on one day" : " seen on one day or undated")), cards);
   }
@@ -653,7 +670,7 @@ function siView(rg) {
     const acts = (...b) => { const box = el("div", "rg-acts"); box.append(...b); return box; }, at = info.scrollTop; info.replaceChildren(); bound = null; if (!view) return;
     const d = pick.apart == null ? days[pick.day] : null, still = view.at_ms != null, one = still ? "still" : "picture";
     info.append(el("h3", "", rgDay(view.when || view.day)), el("p", "muted", [since(view), view.when && view.when.length > 10 ? view.when.slice(11, 16) : "", d ? "day " + (pick.day + 1) + " of " + days.length + (loose().length && !own().length ? " lined up" : "") : ""].filter(Boolean).join(" · ")),
-      el("p", "", (still ? "Still from a clip, at " + brTime(view.at_ms) : view.kind === "close" ? "Microscope image" : "Photo") + ". " + (view.view === site.anchor ? "" : siReason(view))), el("p", "", siHow(site, view)),
+      el("p", "", (still ? "Still from a clip, at " + brTime(view.at_ms) : view.kind === "close" ? brCap(brWords([view])) + " image" : "Photo") + ". " + (view.view === site.anchor ? "" : siReason(view))), el("p", "", siHow(site, view)),
       acts(rg.button("", still ? "Open the clip at " + brTime(view.at_ms) : "Open the photo", "Open the whole original", () => open(view))));
     if (d && site.sweeps && d.views.some(v => v.at_ms != null && !(v.fit && v.fit.mirror))) {
       const key = resume, start = list => { const x = list.find(x => x.view === key); if (x) inside.peek(x); return x; };
@@ -684,7 +701,7 @@ function siView(rg) {
     const place = site.place || {}, set = [rg.button(siPlaced(site) ? "" : "btn", siPlaced(site) ? "Elsewhere…" : "Name this place…", "Choose where on the figure or in the list", () => { stop(); rg.placeSite(site); }), rg.button("", "New window…", "Choose the part of the picture to show", reframe)];
     if (site.window.set_by === "person") set.push(rg.button("", "Window as it was read", "Go back to the part Collator chose", () => fix("Back to the window Collator chose.", "window", {anchor: site.anchor, box: null, level: SI.level})));
     info.append(el("h3", "", "This site"), el("p", "", siPlaced(site) ? rg.nameOf(place.region, place.side) + ": " + siWhy(rg, place) + "." : siClash(site) || "Nothing says where this is yet."), ...(siBegan(site) ? [el("p", "", siBegan(site))] : []), acts(...set));
-    for (const id of site.goes_with) { const s = siHere(rg).find(x => x.id === id || x.also.includes(id)); if (s) info.append(acts(rg.button("", s.kind === "close" ? "Under the microscope: " + lbMany(s.counts.close, "image") : "The photos of this place: " + lbMany(s.counts.photo, "photo"), "Open the site it goes with", () => go("regions/" + id)))); }
+    for (const id of site.goes_with) { const s = siHere(rg).find(x => x.id === id || x.also.includes(id)); if (s) info.append(acts(rg.button("", s.kind === "close" ? "Closer up: " + siCounts(s) : "The photos of this place: " + lbMany(s.counts.photo, "photo"), "Open the site it goes with", () => go("regions/" + id)))); }
     const maybe = site.offers.map(o => [siHere(rg).find(x => x.id === o.site || x.also.includes(o.site)), o.shown_by]).filter(([s]) => s); if (maybe.length) info.append(el("h3", "", "The same place?"));
     for (const [s, by] of maybe) info.append(siCard(rg, s, acts(rg.button("btn", "Same place", "Make them one site", () => join(s, "same")), rg.button("", "No", "They are two places", () => join(s, "apart"))), by ? siPairs(by) + " show" + (by.pairs === 1 ? "s" : "") + " one place" : ""));
     if (peeked) holds(peeked); info.scrollTop = at;

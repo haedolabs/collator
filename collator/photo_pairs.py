@@ -46,6 +46,11 @@ def _kind(item):
     return media.kind_of(capture) if capture["media_type"] == "image" else None
 
 
+def word(item) -> str:
+    """What a microscope image was registered as: `microscope`, or a field's own name for one. A reader is told that name."""
+    return item["capture"].get("modality") or CLOSE
+
+
 def _yes(state, sid) -> list:
     """The photos a microscope image was said to go with, as far as they are still registered to the same subject."""
     item = state[sid]

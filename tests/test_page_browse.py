@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from collator import CollatorError, media, page, page_browse, sources, workspace
+from collator import CollatorError, addons, media, page, page_browse, sources, workspace
 from _helpers import TempCache
 from test_media import clip, picture
 
@@ -43,6 +43,18 @@ class BrowseTests(unittest.TestCase):
         for sid in self.ids.values():
             self.assertEqual(page_browse.picture(self.ws, "thumb", sid)[:2], b"\xff\xd8")
         self.assertEqual(page_browse.picture(self.ws, "large", self.ids[".png"])[:2], b"\xff\xd8")
+
+    def test_a_photo_is_called_and_found_by_the_word_it_was_registered_with(self):
+        self.ws.profile.fences["health"]["keeps_out"] = []
+        folder = self.ws.root.parent / "in"
+        with mock.patch.object(addons, "modalities", return_value={**{kind: kind for kind in addons.KINDS}, "lens": "microscope", "field": "photo"}):
+            for word, called in (("lens", "lens image"), ("field", "field photo"), ("microscope", "microscope image"), ("section", "thin section"), ("photo", "photo")):
+                media.add(self.ws, [folder / "still.png"], "S", modality=word, text="skip", why="said again")
+                self.assertEqual(page_browse.detail(self.ws, self.ids[".png"])["called"], called)
+                self.assertEqual({r["kind"]: r["modality"] for r in page_browse.listing(self.ws)["items"]}, {"image": word, "video": None})
+                found = page_browse.browse(self.ws, {"limit": "50", "q": word})["items"]
+                self.assertEqual([r["id"] for r in found], [self.ids[".png"]])
+        self.assertIsNone(page_browse.detail(self.ws, self.ids[".mp4"])["called"])
 
     def test_a_clip_whose_first_frames_cannot_be_decoded_is_shown_by_the_first_that_can(self):
         self.ws.profile.fences["health"]["keeps_out"] = []

@@ -157,6 +157,7 @@ class DaysTests(unittest.TestCase):
         found = self.days_of()
         self.assertEqual([v["day"] for v in found["days"]], ["2026-01-02", "2026-03-04"])
         self.assertEqual([(v["day"], v["why"], [x["source"] for x in v["views"]]) for v in found["left"]], [("2026-02-03", "close", [extra, c]), ("2026-03-05", "close", [e])])
+        self.assertEqual({x["modality"] for v in found["left"] for x in v["views"]}, {"microscope"}, "each says what it was registered as")
 
     def test_a_clip_is_shown_by_its_best_still_or_listed_with_what_keeps_it(self):
         a, _, c, d, e, _ = self.ids

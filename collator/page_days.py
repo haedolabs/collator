@@ -13,7 +13,7 @@ import base64
 import re
 from datetime import date
 
-from . import CollatorError, clip_stills, media, page_browse, page_lapse, page_sites, photo_fits, photo_lapse, photo_regions, photo_sites, region_maps
+from . import CollatorError, clip_stills, media, page_browse, page_lapse, page_sites, photo_fits, photo_lapse, photo_pairs, photo_regions, photo_sites, region_maps
 
 PICTURE = re.compile(r"/views/whole-(src-[0-9a-f]{12})(?:-([0-9]{1,9}))?")
 STRENGTH = ("said", "with", "label", "seen", "heard", "site", "alike", "near")  # what places a photo, strongest first
@@ -45,7 +45,8 @@ def _placed(ws, metas, state) -> list:
             why = "several" if len({(place["region"], place["side"]) for place in card["places"]}) > 1 else None if still else "unlooked"
         view = still["view"] if still else photo_fits.view_key(sid)
         out.append({"view": view, "source": sid, "at_ms": still["at_ms"] if still else None, "kind": "still" if still else card["kind"], "when": when, "day": when[:10],
-                    "map": card["map"], "subject": card["subject"], "places": card["places"], "sharp": (views.get(view) or {}).get("sharp") or 0, "why": why})
+                    "map": card["map"], "subject": card["subject"], "places": card["places"], "sharp": (views.get(view) or {}).get("sharp") or 0, "why": why,
+                    **({"modality": photo_pairs.word(state[sid])} if card["kind"] == "close" else {})})
     return out
 
 
@@ -76,14 +77,14 @@ def gathered(ws, sites, metas, state) -> dict:
             if site["kind"] == "close":
                 for view in site["views"]:
                     if view["day"]:
-                        strip["close"].setdefault(view["day"], {})[view["view"]] = {key: view[key] for key in ROW}
+                        strip["close"].setdefault(view["day"], {})[view["view"]] = {key: view[key] for key in (*ROW, "modality")}
     for row in _placed(ws, metas, state):
         for place in row["places"]:
             rank = (STRENGTH.index(place["basis"]) if place["basis"] in STRENGTH else len(STRENGTH), -row["sharp"], row["when"], row["view"])
             shown = {**{key: row[key] for key in ROW}, "side": place["side"], "basis": place["basis"], "narrowed": place.get("narrowed")}
             for strip in of(row, place["region"], place["side"], place["basis"], place.get("not", ())):
                 if row["kind"] == "close":
-                    strip["close"].setdefault(row["day"], {})[row["view"]] = {key: row[key] for key in ROW}
+                    strip["close"].setdefault(row["day"], {})[row["view"]] = {key: row[key] for key in (*ROW, "modality")}
                 elif row["why"]:
                     strip["unfit"].setdefault(row["day"], {**shown, "why": row["why"]})
                 elif row["day"] not in strip["best"] or rank < strip["best"][row["day"]][0]:
@@ -214,7 +215,7 @@ CSS = """
 JS = r"""
 // Every day of a region, a small picture for each, from the list the sites come with.
 const DY_WHY = {alone: "No other day's picture lies on it", once: "Its site has pictures lined up on one day only", unlined: "Its site holds it, not lined up", elsewhere: "Lined up in a site that is not placed here", single: "No other day here is shown by its site", comparing: "Its pictures are still being compared", making: "The time-lapse of its site is still to be made", failed: "The time-lapse of its site could not be made",
-  apart: "Set apart, as no picture of the subject itself", several: "A clip placed in several regions, and nothing says which moment shows this one", unlooked: "A clip with no still chosen yet", close: "Only microscope images"};
+  apart: "Set apart, as no picture of the subject itself", several: "A clip placed in several regions, and nothing says which moment shows this one", unlooked: "A clip with no still chosen yet", close: "Only close-up images"};
 const dyWhole = (view, side) => { const u = scopedUrl("/views/whole-" + siFile(view)); u.searchParams.set("t", TOKEN); u.searchParams.set("side", side); if (BR.fenced) u.searchParams.set("fenced", "1"); return u.href; };
 const dyAt = (rg, region, side) => ((SI.d || {}).every || []).find(x => x.map === RG.map && x.subject === RG.subject && x.region === region && x.side === (side || null) && x.said === RG.checked);
 // The words of a picture cut to its site, with the reason where the site's time-lapse gave one.

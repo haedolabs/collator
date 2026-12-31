@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.1: call each picture by its own kind
+
+- A picture taken through an instrument goes by the name it was registered under in Browse, Regions, Matches, time-lapses, and the `media` commands. A kind that an add-on names keeps that name.
+- Search Browse for a kind, such as `microscope`, to find every photo registered under it. An open photo says its kind.
+
 ## 1.3.0: set pictures apart on the map
 
 - Drag a photo, a clip, or a selection to *Set apart, no region*. On a touch screen, hold the picture first. *Undo* takes back the drop. *Put back* restores the group's earlier placements even after a reload.
