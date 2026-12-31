@@ -1,5 +1,13 @@
 # Changes
 
+## 1.3.0: set pictures apart on the map
+
+- Drag a photo, a clip, or a selection to *Set apart, no region*. On a touch screen, hold the picture first. *Undo* takes back the drop. *Put back* restores the group's earlier placements even after a reload.
+
+## 1.2.0: signed source packs
+
+- Browse a trusted catalog and preview, authorize, install, update or restore [reference packs](docs/SOURCE-PACKS.md). Downloads run in the background. All editions in a bundle are verified before the workspace selection changes.
+
 ## 1.1.0: mark mistakes in Browse
 
 - Choose *Hide as mistake* on an open photo or clip, or on a selection in Browse. A *Mistake* badge marks each thumbnail. *Restore to map* brings it back without changing your place in Browse.

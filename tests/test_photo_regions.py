@@ -936,6 +936,12 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(self.found()["photos"][film]["kind"], "clip")
         self.assertEqual(self.places(film), [("door", "left", "near")])
         self.assertEqual(photo_regions.catch_up(self.ws)["of"], 2, "a clip has no look to compare")
+        apart = self.say(film, None, "apart")
+        self.assertEqual(self.places(film), [])
+        self.assertFalse(media._state(self.ws)[film]["frames"])
+        for step in apart["undo"]:
+            self.say(step["ids"], step["region"], step["answer"])
+        self.assertEqual(self.places(film), [("door", "left", "near")])
         self.say(film, "door", "no")
         found = self.found()
         self.assertEqual((found["photos"][film]["places"], [g["ids"] for g in found["groups"]]), ([], [[film]]))
@@ -1549,6 +1555,134 @@ class RegionTests(unittest.TestCase):
             log.write(b'{"manifest":{"id":"late","version":"1.0.0"},"record":"package:late"')
         self.assertEqual([m["id"] for m in packages.installed(self.ws, from_log=True)], ["garage"], "a line still being written is not read")
 
+    def test_setting_apart_keeps_labels_and_blocks_every_source_of_a_region_until_undo(self):
+        from collator import page_browse, page_regions, photo_sites
+
+        door = self.take("09:00:00", view("left door"))
+        close = self.close("09:00:05")
+        photo_pairs.answer(self.ws, [close], [door], "yes", "same view")
+        roof = self.take("12:00:00", view("hood"))
+        self.say(roof, "roof")
+        self.assertEqual(self.places(close), [("door", "left", "with")])
+        before = media._state(self.ws)
+        result = page_regions.place(self.ws, {"ids": [close, roof, roof], "answer": "apart"})
+        self.ws = workspace.open_workspace(self.ws.root)
+        got = self.found()
+        self.assertEqual(result["changed"], 2)
+        self.assertEqual({sid for g in got["groups"] if g["apart"] for sid in g["ids"]}, {close, roof})
+        for sid in (close, roof):
+            self.assertEqual(got["photos"][sid]["places"], [])
+            self.assertTrue(got["photos"][sid]["no_region"])
+            self.assertFalse(got["photos"][sid].get("offers"))
+        self.assertEqual(got["looks"]["of"], 1)
+        self.assertEqual(photo_sites.index(self.ws)["counts"]["views"], 1)
+        self.assertEqual({r["id"] for r in page_browse.listing(self.ws)["items"]}, {door, close, roof})
+        self.assertEqual(page_regions.place(self.ws, {"ids": [close], "answer": "apart"})["undo"], [])
+        for step in result["undo"]:
+            page_regions.place(self.ws, step)
+        self.assertEqual(media._state(self.ws), before)
+        self.assertEqual(self.places(close), [("door", "left", "with")])
+        self.assertEqual(self.places(roof), [("roof", None, "said")])
+
+    def test_placing_again_clears_only_the_manual_choice_and_can_be_undone(self):
+        from collator import page_regions
+
+        a = self.take("09:00:00", view("hood"))
+        b = self.take("12:00:00", set_apart=True)
+        self.say(b, "door", side="left")
+        page_regions.place(self.ws, {"ids": [a, b], "answer": "apart"})
+        placed = page_regions.place(self.ws, {"ids": [a, b], "region": "door", "side": "left"})
+        self.assertEqual(placed["changed"], 2)
+        for sid in (a, b):
+            self.assertEqual(self.places(sid), [("door", "left", "said")])
+        self.assertIsNone(self.found()["photos"][a]["apart"])
+        self.assertEqual(self.found()["photos"][b]["apart"], photo_regions.REGISTERED)
+        for step in placed["undo"]:
+            page_regions.place(self.ws, step)
+        self.assertEqual((self.places(a), self.places(b)), ([], []))
+        self.assertEqual(page_regions.place(self.ws, {"ids": [a], "answer": "restore"})["changed"], 1)
+        self.assertEqual(self.places(a), [("hood", None, "label")])
+        self.assertEqual(self.places(b), [])
+
+    def test_moving_out_of_set_apart_does_not_revive_a_different_confirmation(self):
+        from collator import page_regions
+
+        sid = self.take("09:00:00")
+        self.say(sid, "door", side="left")
+        page_regions.place(self.ws, {"ids": [sid], "answer": "apart"})
+        moved = page_regions.place(self.ws, {"ids": [sid], "region": "roof"})
+        self.assertEqual(self.places(sid), [("roof", None, "said")])
+        for step in moved["undo"]:
+            page_regions.place(self.ws, step)
+        self.assertEqual(self.places(sid), [])
+        page_regions.place(self.ws, {"ids": [sid], "answer": "restore"})
+        self.assertEqual(self.places(sid), [("door", "left", "said")])
+
+    def test_a_sided_confirmation_cannot_hide_a_wider_one_during_a_move(self):
+        from collator import page_regions
+
+        sid = self.take("09:00:00")
+        self.say(sid, "door")
+        self.say(sid, "door", side="left")
+        self.assertEqual(self.places(sid), [("door", "left", "said")])
+        for attempt in range(2):
+            self.say(sid, None, "apart")
+            move = self.say(sid, "roof")
+            self.assertEqual(self.places(sid), [("roof", None, "said")])
+            self.assertEqual(set(media._state(self.ws)[sid]["elsewhere"]["door"]), {""})
+            if not attempt:
+                for step in move["undo"]:
+                    page_regions.place(self.ws, step)
+                self.assertEqual(self.places(sid), [])
+                self.say(sid, None, "restore")
+                self.assertEqual(self.places(sid), [("door", "left", "said")])
+        self.say(sid, "door")
+        self.assertFalse(media._state(self.ws)[sid]["elsewhere"]["door"])
+
+    def test_moving_nested_confirmations_rejects_each_once_and_leaves_no_child_exclusion(self):
+        from collator import page_regions
+
+        sid = self.take("09:00:00")
+        self.say(sid, "door", side="left")
+        self.say(sid, "handle", side="left")
+        self.say(sid, "handle", side="right")
+        self.say(sid, None, "apart")
+        before = len(self.entries("review"))
+        move = self.say(sid, "roof")
+        rejected = self.entries("review")[before:]
+        self.assertEqual(len(rejected), 3)
+        self.assertEqual(self.places(sid), [("roof", None, "said")])
+        for step in move["undo"]:
+            page_regions.place(self.ws, step)
+        self.assertEqual(self.places(sid), [])
+        self.say(sid, None, "restore")
+        self.assertCountEqual(self.places(sid), [("handle", side, "said") for side in ("left", "right")])
+        self.say(sid, None, "apart")
+        self.say(sid, "roof")
+        self.say(sid, "door", side="left")
+        refused = media._state(self.ws)[sid]["elsewhere"]
+        self.assertEqual(set(refused["handle"]), {"right"})
+        self.assertFalse(refused["door"])
+
+    def test_setting_apart_is_personal_and_validates_the_whole_selection(self):
+        from collator import page_regions
+
+        sid = self.take("09:00:00", package=None)
+        hidden = self.take("09:05:00")
+        page_regions.mistakes(self.ws, {"ids": [hidden], "hidden": True})
+        request = {"ids": [sid], "answer": "apart"}
+        before = self.entries()
+        for extra in ({"ids": [sid, hidden]}, {"ids": [sid, "src-000000000000"]}, {"ids": []}, {"ids": [False]},
+                      {"region": "roof"}, {"side": "left"}, {"answer": []}):
+            with self.assertRaises(CollatorError):
+                page_regions.place(self.ws, {**request, **extra})
+        with mock.patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}), self.assertRaises(CollatorError):
+            page_regions.place(self.ws, request)
+        self.assertEqual(self.entries(), before)
+        page_regions.place(self.ws, request)
+        self.assertTrue(self.found()["photos"][sid]["no_region"])
+        self.assertEqual(self.found()["maps"][-1]["regions"], [])
+
     def test_mistakes_keep_the_map_and_recover_the_last_photo(self):
         from collator import page_browse, page_regions, photo_sites
 
@@ -1646,6 +1780,15 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(ask("/api/regions/place", {"ids": [loose], "region": "door", "side": "left", "answer": None})[0], 200)
         self.assertNotEqual(ask("/api/regions/place", {"ids": [held], "region": "roof"})[0], 200)
         self.assertEqual(ask("/api/regions/place", {"ids": [held], "region": "roof", "fenced": True})[0], 200)
+        apart = {"ids": [loose, held], "answer": "apart"}
+        self.assertEqual(ask("/api/regions/place", apart, key="nope")[0], 403)
+        self.assertNotEqual(ask("/api/regions/place", apart)[0], 200)
+        self.assertFalse(self.found()["photos"][loose].get("no_region"))
+        result = ask("/api/regions/place", {**apart, "fenced": True})[1]
+        self.assertEqual(result["changed"], 2)
+        self.assertTrue(ask("/api/regions")[1]["photos"][loose]["no_region"])
+        for step in result["undo"]:
+            self.assertEqual(ask("/api/regions/place", {**step, "fenced": True})[0], 200)
         path = "/api/regions/mistakes"
         change = {"ids": [loose, held], "hidden": True}
         self.assertEqual(ask(path, change, key="nope")[0], 403)

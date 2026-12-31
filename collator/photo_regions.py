@@ -60,7 +60,8 @@ SEEN_TWICE = 0.5             # and of one it offers where its second look agrees
 OWN = ("said", "with", "label")  # what places a photo without leaning on when it was taken
 LABELED = ("said", "label")  # what a photo's own observations say of it
 REGISTERED = "as registered"  # what is set apart by its registration; no kind of a map can have this name
-WHY = {"yes": "placed in this region by a person", "no": "said by a person not to show this region",
+WHY = {"apart": "set apart with no region", "restore": "took back setting apart on the map",
+       "yes": "placed in this region by a person", "no": "said by a person not to show this region",
        None: "a person's word on this region taken back"}
 
 
@@ -115,7 +116,7 @@ def _chart(item, charts, free):
     return (name, charts[name]) if name in charts else (FREE, free)
 
 
-def _read(item, given, chart):
+def _read(item, given, chart, *, include_unsided=False):
     """(the kind a capture is set apart as, the places its own labels give it): a person's labels before a model's, and
     labels of the whole view before those of its details."""
     found = {"reviewed": [], "draft": []}
@@ -127,6 +128,8 @@ def _read(item, given, chart):
     def named(rows):
         whole = [f for of_whole, f in rows if of_whole and f["regions"]]
         places = list(dict.fromkeys(place for f in whole or [f for _, f in rows] for place in f["regions"]))
+        if include_unsided:
+            return places
         sided = {region for region, side in places if side}  # a region said with its side is not also said without one
         return [(region, side) for region, side in places if side or region not in sided]
 
@@ -143,11 +146,14 @@ def _read(item, given, chart):
 
 def _set_apart(item, apart):
     """The kind a capture is set apart as: what its registration says stands before its labels."""
-    return REGISTERED if media.is_apart(item["capture"]) else apart
+    capture = item["capture"]
+    return REGISTERED if capture.get("no_region") or media.is_apart(capture) else apart
 
 
 def _stands(item, chart, region, side):
     """The sides a place may not be, as a person said, or None when a person said the photo is elsewhere."""
+    if item["capture"].get("no_region"):
+        return None
     said, out = item.get("elsewhere", {}), []
     for key in (region, *chart.above(region)):
         for refused in said.get(key, {}):
@@ -518,10 +524,10 @@ def _loose(state, cards, pairs) -> list:
         if photo_pairs._kind(item) == photo_pairs.PHOTO:
             photos.setdefault(card["subject"], []).append(wall)
         if sid in parent:
-            lines.setdefault((card["map"], card["subject"], card["kind"] == "close", card["apart"]), []).append((wall, sid))
+            lines.setdefault((card["map"], card["subject"], card["kind"] == "close", card["apart"], card.get("no_region")), []).append((wall, sid))
     for walls in photos.values():
         walls.sort()
-    for (_, subject, close, _), rows in lines.items():
+    for (_, subject, close, _, _), rows in lines.items():
         rows.sort()
         between = photos.get(subject, []) if close else []
         for (before, first), (after, second) in zip(rows, rows[1:]):
@@ -588,6 +594,8 @@ def index(ws, metas=None, state=None, within=photo_pairs.WITHIN, seen=True, site
         places = [p for region, side, basis in places if (p := _place(item, chart, region, side, basis))]
         cards[sid] = {"map": name, "subject": item["capture"]["subject"], "kind": _kind(item), "apart": _set_apart(item, apart),
                       "places": _narrowest(chart, places)}
+        if item["capture"].get("no_region"):
+            cards[sid]["no_region"] = True
     asked = {sid: metas[sid] for sid, card in cards.items() if card["map"] != FREE and card["kind"] == "photo" and not card["apart"]}
     again = photo_seen.seconds(ws, asked, state) if seen else {}
     for sid, read in list(again.items()):
@@ -676,15 +684,28 @@ def _contradicted(chart, refused, region, side) -> list:
     return [(name, no) for name, no in nos if not no or no == side]
 
 
+def _region_choice(ws, sid, capture, apart, why, by=None):
+    """Keep the map choice separate from a package or subject's set_apart default."""
+    capture = dict(capture)
+    if apart:
+        capture["no_region"] = True
+    else:
+        capture.pop("no_region", None)
+    return media._entry(ws, sid, "capture", capture, why, by)
+
+
 def answer(ws, ids, region, side=None, said="yes", why=None, by=None) -> dict:
     """A person's word on where photos and clips were taken. Yes places each in the region, as a reviewed observation of
     its whole view. No says it is elsewhere: no label, time, or look places it there again. None takes back what a person
     said of that region alone. A capture that is set apart, as material is, stays so: a yes says where it came from.
 
     `undo` in what is returned holds the answers that take this one back, given in that order: the word taken back,
-    then each yes a no removed, then each no a yes removed."""
+    then each yes a no removed, then each no a yes removed. An explicit choice of no region holds even against
+    a confirmed place until it is taken back or a person gives the picture a new place."""
     _person()
-    if said not in ("yes", "no", None):
+    if said in ("apart", "restore") and (region is not None or side is not None):
+        raise CollatorError("Setting pictures apart takes no region or side.")
+    if said not in tuple(WHY):
         raise CollatorError("Answer yes or no, or take the answer back.")
     why = records._why(why or WHY[said])
     ids = list(dict.fromkeys(ids))
@@ -693,8 +714,20 @@ def answer(ws, ids, region, side=None, said="yes", why=None, by=None) -> dict:
     out = {"region": None, "side": None, "answer": said, "changed": 0, "already": 0}
     with ws.writing():
         ws = open_workspace(ws.root)
-        state, given, charts, free = media._state(ws), media.names(ws), region_maps.installed(ws), _Free()
-        entries, pending, asked, back = [], [], [], []
+        state = media._state(ws)
+        if said in ("apart", "restore"):
+            apart = said == "apart"
+            changed = []
+            for sid in ids:
+                if sid not in state or state[sid].get("mistake") or sources.load_meta(ws, sid).get("superseded_by"):
+                    raise CollatorError("This picture is no longer on the map.")
+                if bool(state[sid]["capture"].get("no_region")) != apart:
+                    changed.append(sid)
+            records._append_batch(ws, [_region_choice(ws, sid, state[sid]["capture"], apart, why, by) for sid in changed])
+            back = {"ids": changed, "region": None, "side": None, "answer": "restore" if apart else "apart"}
+            return {**out, "changed": len(changed), "already": len(ids) - len(changed), "undo": [back] if changed else []}
+        given, charts, free = media.names(ws), region_maps.installed(ws), _Free()
+        entries, pending, asked, back, restore_apart = [], [], [], [], []
         for sid in ids:  # every photo and the region are known before anything is opened or queued
             if sid not in state:
                 raise CollatorError(f"{sid} is not a registered photo or clip.")
@@ -705,11 +738,41 @@ def answer(ws, ids, region, side=None, said="yes", why=None, by=None) -> dict:
             out.update(region=key, side=at)
             refused = item.get("elsewhere", {})
             before, later = len(entries), []  # what takes this back: (0 a word taken back, 1 a yes again, 2 a no again; region; side)
+
+            rejected = set()
+
+            def leave(key, at, answer):
+                for row, places in _plain_places(item, given, chart, key, at):
+                    if row in rejected:
+                        continue
+                    rejected.add(row)
+                    media._review(ws, row, {}, "rejected", why, by, None, entries, pending)
+                    for where, was in places:  # Restoring a placement also requires restoring any exclusions it would clear.
+                        later.extend([(1, where, was), *((2, *no) for no in _contradicted(chart, refused, where, was))])
+                held = (at or "") in refused.get(key, {})
+                if (answer == "no") != held:
+                    entries.append(media._entry(ws, sid, "elsewhere", {"region": key, "side": at, "answer": answer}, why, by))
+                    later.append((0 if answer == "no" else 2, key, at))
+
             if said == "yes":
+                moving = item["capture"].get("no_region", False)
+                # The map shows only the more specific side, but a move must also retire the earlier whole region.
+                apart, own = _read(item, given, chart, include_unsided=moving)
+                if moving:
+                    leaving = [(old, was) for old, was, basis in own if basis == "said"
+                               and (key not in chart.under(old) or was and at and was != at)]
+                    for old, was in leaving:
+                        if was and (old, None) in leaving:
+                            continue
+                        # An exclusion covers its descendants on the same side and must lift with its parent.
+                        if not any((parent, side) in leaving for parent in chart.above(old) for side in (None, was)):
+                            leave(old, was, "no")
+                    own = [(r, s, basis) for r, s, basis in own if r == key]
+                    entries.append(_region_choice(ws, sid, item["capture"], False, why, by))
+                    restore_apart.append(sid)
                 for where, no in _contradicted(chart, refused, key, at):
                     entries.append(media._entry(ws, sid, "elsewhere", {"region": where, "side": no or None, "answer": None}, why, by))
                     later.append((2, where, no))
-                apart, own = _read(item, given, chart)
                 # A person's word for the region, or for one within it, already says so; a side asked for must be said.
                 if not any(basis == "said" and r in chart.under(key) and (at is None or s == at) for r, s, basis in own):
                     place = sid + "#image"
@@ -731,14 +794,7 @@ def answer(ws, ids, region, side=None, said="yes", why=None, by=None) -> dict:
                     media._review(ws, place, changes, "reviewed", why, by, None, entries, pending)
                     later.append((0, key, at))
             else:
-                for row, places in _plain_places(item, given, chart, key, at):
-                    media._review(ws, row, {}, "rejected", why, by, None, entries, pending)
-                    for where, was in places:  # said again, a yes takes back the noes it contradicts, which then are said again too
-                        later += [(1, where, was), *((2, *no) for no in _contradicted(chart, refused, where, was))]
-                held = (at or "") in refused.get(key, {})
-                if (said == "no") != held:
-                    entries.append(media._entry(ws, sid, "elsewhere", {"region": key, "side": at, "answer": said}, why, by))
-                    later.append((0 if said == "no" else 2, key, at))
+                leave(key, at, said)
             out["changed" if len(entries) > before else "already"] += 1
             # A wider region before those within it, and a region before one of its sides, so that each yes is said as it was.
             back += [(order, len(chart.above(where)), bool(was), name, where, was or "", sid) for order, where, was in later]
@@ -749,6 +805,8 @@ def answer(ws, ids, region, side=None, said="yes", why=None, by=None) -> dict:
     # With no map a region is the name recorded for it, so a yes said again gives the name as it was spelled.
     out["undo"] = [{"ids": list(some), "region": free.name(where) if name == FREE and order == 1 else where, "side": was or None,
                     "answer": (None, "yes", "no")[order]} for (order, _, _, name, where, was), some in steps.items()]
+    if restore_apart:
+        out["undo"].append({"ids": restore_apart, "region": None, "side": None, "answer": "apart"})
     return out
 
 

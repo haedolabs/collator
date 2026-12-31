@@ -15,9 +15,9 @@ Collator is a private evidence engine. It takes in a pile of records, keeps ever
 <a href="docs/shots/check.webp"><img src="docs/shots/check.webp" width="49%" alt="The page: a draft checked against the record, with what to fix before it leaves"></a>
 </p>
 
-Example data, in version 1.1.0.
+Example data, in version 1.3.0.
 
-**Collator 1.1** keeps documented commands, JSON fields, and workspace formats compatible throughout 1.x. See [what stays compatible](docs/COMPATIBILITY.md) and [what changed](CHANGES.md).
+**Collator 1.3** keeps documented commands, JSON fields, and workspace formats compatible throughout 1.x. See [what stays compatible](docs/COMPATIBILITY.md) and [what changed](CHANGES.md).
 
 **Getting started.** [Check a draft or verify a research record](docs/FIRST-STEPS.md) with made-up material. Before working with your own records, [make and verify a backup](docs/BACKUPS.md).
 
@@ -92,6 +92,8 @@ The workspace menu follows the selected engine. **Media** groups the tools for r
 **Data sources** opens read-only reference editions. Browse an edition on its own, or attach it to a workspace to search it alongside that workspace’s records. **Plugins** lists optional packages and shows which ones are installed in the selected workspace; availability does not activate a package.
 
 `bin/collator data-sources add <edition-folder>` registers a reference manifest. `data-sources list --json` lists the editions, `data-sources attach <collection@edition> -w <workspace>` selects one, and `data-sources search <words> -w <workspace>` searches the selections. The local catalog remembers selections per workspace folder. The edition keeps its original files; search results identify the edition, entry, and source fingerprint. Existing citations and receipts continue to use the originals they cite.
+
+[Signed source packs](docs/SOURCE-PACKS.md) let you preview, authorize, install and switch reference editions from a trusted catalog. Each workspace keeps its own selection.
 
 **More → Check a draft** compares its citations with the attached entries. It shows the cited passage and flags a missing pinpoint or conflicting wording. Choose an entry on the page, or pass `--cite-edition 'CITATION=collection@edition:entry#edition_sha256'` and `--draft-sha256 HASH` to `check`. The same paper keeps the choice on recheck. A capture date does not establish when a rule applies.
 

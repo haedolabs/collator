@@ -153,6 +153,16 @@ def _index(ref, manifest):
         Path(name).unlink(missing_ok=True)
 
 
+def _reference(folder, manifest, seal):
+    key = manifest["collection"] + "@" + manifest["edition"]
+    ref = {"id": key, "name": manifest.get("name") or manifest["collection"].replace("-", " ").title(),
+           "edition": manifest["edition"], "scope": manifest.get("scope", ""), "count": len(manifest["items"]),
+           "root": str(folder), "sha256": seal}
+    if isinstance(manifest.get("index"), dict):
+        ref["publisher_url"] = manifest["index"].get("publisher_url", "")
+    return ref
+
+
 def register(path):
     p = Path(path).expanduser()
     if p.is_dir():
@@ -161,12 +171,8 @@ def register(path):
     if workspace.find_workspace(folder):
         raise CollatorError("Choose an independent reference edition outside a workspace.")
     manifest, seal = _manifest(folder / p.name)
-    key = manifest["collection"] + "@" + manifest["edition"]
-    ref = {"id": key, "name": manifest.get("name") or manifest["collection"].replace("-", " ").title(),
-           "edition": manifest["edition"], "scope": manifest.get("scope", ""), "count": len(manifest["items"]),
-           "root": str(folder), "sha256": seal}
-    if isinstance(manifest.get("index"), dict):
-        ref["publisher_url"] = manifest["index"].get("publisher_url", "")
+    ref = _reference(folder, manifest, seal)
+    key = ref["id"]
     with _editing() as catalog:
         old = catalog["editions"].get(key)
         if old and old["sha256"] != seal:

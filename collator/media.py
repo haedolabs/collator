@@ -604,7 +604,7 @@ def is_apart(capture) -> bool:
 
 def _answered(item) -> bool:
     """Whether an assistant asks, and a person answered something of the capture."""
-    return assistant_mode() and bool(item.get("mistake") or "chosen" in item or any(item.get("elsewhere", {}).values()) or item.get("pairs") or "site" in item.get("kept", {})
+    return assistant_mode() and bool(item.get("mistake") or item.get("capture", {}).get("no_region") or "chosen" in item or any(item.get("elsewhere", {}).values()) or item.get("pairs") or "site" in item.get("kept", {})
                                      or any(row["review"] for row in _rows(item)))
 
 

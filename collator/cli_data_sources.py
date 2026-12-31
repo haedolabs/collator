@@ -18,10 +18,63 @@ def add_parsers(sub, common, workspace_of):
     p = actions.add_parser("show", parents=[common], help="read a verified entry at its place in an edition")
     p.add_argument("edition")
     p.add_argument("entry", type=int)
+    packs = actions.add_parser("packs", help="manage verified source downloads")
+    commands = packs.add_subparsers(dest="operation", required=True)
+    p = commands.add_parser("trust", parents=[common], help="verify and pin a signed publisher catalog")
+    for field in ("catalog", "signature", "key"):
+        p.add_argument("--" + field, required=True)
+    for op in ("permit", "revoke"):
+        p = commands.add_parser(op, parents=[common], help=f"{op} a bundle for this workspace and catalog")
+        p.add_argument("bundle")
+        if op == "permit":
+            p.add_argument("--max-bytes", type=int, required=True)
+    for op in ("inspect", "approve"):
+        p = commands.add_parser(op, parents=[common], help=f"{op} one exact plan in this workspace")
+        p.add_argument("plan")
+    p = commands.add_parser("list", parents=[common], help="browse trusted source bundles")
+    p.add_argument("--query")
+    p.add_argument("--cursor")
+    p = commands.add_parser("plan", parents=[common], help="preview a source change")
+    p.add_argument("bundle")
+    p.add_argument("--action", dest="pack_action", default="install")
+    p.add_argument("--edition")
+    p.add_argument("--fingerprint")
+    p = commands.add_parser("apply", parents=[common], help="start an authorized plan")
+    p.add_argument("plan")
+    p = commands.add_parser("status", parents=[common], help="check or cancel a source job")
+    p.add_argument("job")
+    p.add_argument("--cancel", action="store_true")
     group.set_defaults(func=lambda a: run(a, workspace_of))
 
 
+def _packs(a, workspace_of):
+    import json
+    from . import pack_catalog as C, source_packs as P
+
+    op = a.operation
+    if op == "trust":
+        result = C.trust(a.catalog, a.signature, a.key)
+    else:
+        ws = workspace_of(a)
+        if op in ("permit", "revoke"):
+            result = C.permission(ws, a.bundle, getattr(a, "max_bytes", None), revoke=op == "revoke")
+        elif op in ("inspect", "approve"):
+            result = P.approve(ws, a.plan, inspect=op == "inspect")
+        else:
+            args = {k: getattr(a, k) for k in P.FIELDS[op] if k != "action" and getattr(a, k, None)}
+            if op == "plan":
+                args["action"] = a.pack_action
+            if op == "status" and a.cancel:
+                args["action"] = "cancel"
+            result = P.execute(ws, op, args)
+    if not emit(a, result):
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
 def run(a, workspace_of):
+    if a.action == "packs":
+        return _packs(a, workspace_of)
     if a.action == "show":
         row = D.read(a.edition, a.entry)
         if not emit(a, row):

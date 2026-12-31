@@ -2428,5 +2428,17 @@ class PlacesByLookBoundaryTests(unittest.TestCase):
                 self.assertNotIn(placed[1], run(w[:3] + w[4:], assistant=True)[1])
 
 
+class SourcePackBoundary(unittest.TestCase):
+    def test_assistant_cannot_grant_itself_source_access(self):
+        from collator import CollatorError, pack_catalog, source_packs
+
+        with patch.dict(os.environ, COLLATOR_ASSISTANT="1"):
+            for action, args in [(pack_catalog.trust, ("x", "y", "z")),
+                                 (pack_catalog.permission, (None, "sample", 1234)),
+                                 (source_packs.approve, (None, "a" * 32))]:
+                with self.assertRaisesRegex(CollatorError, "Only a person"):
+                    action(*args)
+
+
 if __name__ == "__main__":
     unittest.main()

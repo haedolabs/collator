@@ -10,7 +10,8 @@ from . import CollatorError, media, page_browse, photo_auto, photo_reading, phot
 from .locators import SOURCE_ID_RE
 from .workspace import open_workspace
 
-WHY = {"yes": "placed in this region, looking at it on the page", "no": "said not to show this region, looking at it on the page",
+WHY = {"apart": "set apart with no region on the map", "restore": "took back setting apart on the map",
+       "yes": "placed in this region, looking at it on the page", "no": "said not to show this region, looking at it on the page",
        None: "a word on this region taken back on the page"}
 
 
@@ -125,11 +126,11 @@ def place(ws, body) -> dict:
     for key in ("region", "side"):
         if body.get(key) is not None and not isinstance(body[key], str):
             raise CollatorError(f"Give the {key} as text.")
-    if said not in WHY:
+    if said not in tuple(WHY):
         raise CollatorError("Answer yes or no, or take the answer back.")
     for sid in ids:
         page_browse._known(ws, sid, body.get("fenced") is True)
-    return photo_regions.answer(ws, ids, body.get("region") or "", body.get("side") or None, said, WHY[said])
+    return photo_regions.answer(ws, ids, body.get("region"), body.get("side") or None, said, WHY[said])
 
 
 CSS = """
@@ -160,10 +161,11 @@ main:has(#view .rg) { max-width: none; }
 .rg-fig path.has { fill: color-mix(in srgb, var(--brand) var(--much, 40%), var(--track)); }
 .rg-fig path:is(:hover, :focus-visible) { stroke: var(--brand); stroke-width: 2; }
 .rg-fig path.on { stroke: var(--ink); stroke-width: 2.5; }
-.rg.placing :is(.rg-fig path, .rg-row button) { cursor: crosshair; }
+.rg.placing :is(.rg-fig path, .rg-row button, .rg-apart) { cursor: crosshair; }
+.rg-photos :is(.br-cell, button[data-site], img) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .rg.dragging, .rg.dragging * { cursor: grabbing !important; -webkit-user-select: none; user-select: none; }
 .rg-fig path.drop { fill: color-mix(in srgb, var(--brand) 70%, var(--track)); stroke: var(--brand); stroke-width: 3; }
-.rg-row > button.drop { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 18%, transparent); }
+.rg-row > button.drop, .rg-kinds .rg-apart.drop { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 18%, transparent); }
 .rg-ghost { position: fixed; z-index: 30; left: 0; top: 0; display: flex; gap: 6px; align-items: flex-start; pointer-events: none; }
 .rg-ghost img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; outline: 2px solid var(--brand); box-shadow: 0 4px 14px rgba(0,0,0,.4); background: var(--track); }
 .rg-ghost small, .rg-ghost b { padding: 1px 7px; font-size: 12px; border-radius: 9px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
@@ -232,7 +234,7 @@ async function regionsView(named) {
   if (named && !isSite(named)) { RG.at = named.split(":")[0]; RG.side = named.split(":")[1] || null; }
   const button = (cls, text, label, act) => { const b = el("button", cls, text); b.type = "button"; if (label) { b.title = label; if (text === "") b.setAttribute("aria-label", label); } b.onclick = act; return b; }; // null: its text is still to come
   const region = id => chart.regions.find(r => r.id === id);
-  const nameOf = (id, side) => { if (id === RG_MISTAKES) return "Mistakes"; const r = region(id), name = r ? r.name : id; return side ? side[0].toUpperCase() + side.slice(1) + " " + name[0].toLowerCase() + name.slice(1) : name; };
+  const nameOf = (id, side) => { if (id === RG_MISTAKES) return "Mistakes"; if (id === RG_APART) return "Set apart, no region"; const r = region(id), name = r ? r.name : id; return side ? side[0].toUpperCase() + side.slice(1) + " " + name[0].toLowerCase() + name.slice(1) : name; };
   const lower = text => text[0].toLowerCase() + text.slice(1);
   const within = id => under[id] || new Set([id]);
   const fits = (p, side) => !side || p.side === side || (p.side == null && !(p.not || []).includes(side));
@@ -373,10 +375,14 @@ async function regionsView(named) {
     // A region with no shape of its own lights the narrowest drawn one it lies in.
     let lit = RG.at; if (lit && lit[0] !== "~") while (region(lit) && region(lit).within != null && !chart.figure.some(f => f.shapes.some(s => within(lit).has(s.region)))) lit = region(lit).within;
     const on = (id, side) => lit && lit[0] !== "~" && within(lit).has(id) && (!RG.side || !side || side === RG.side);
-    const kinds = el("div", "rg-kinds"), bucket = (key, text, count) => { const b = button("", "", text + ": " + lbMany(count, "photo"), () => { RG.placing = null; RG.at = key; RG.side = null; RG.all = false; SI.shown = SI_CARDS; RG.shown = RG_STEP; RG.cursor = 0; BR.picked.clear(); drawMap(); drawPhotos(); status(); });
+    const kinds = el("div", "rg-kinds"), bucket = (key, text, count) => {
+      const b = button(key === RG_APART ? "rg-apart" : "", "", text + ": " + lbMany(count, "photo"), () => {
+        if (key === RG_LOOSE) RG.placing = null;
+        choose(key, null); status();
+      });
       b.append(el("span", "", text), el("small", "muted", count.toLocaleString())); b.setAttribute("aria-pressed", RG.at === key); b.dataset.region = key; b.dataset.side = ""; kinds.append(b); };
     bucket(RG_LOOSE, "Not placed", total(waiting(false)));
-    const apart = total(waiting(true)); if (chart.apart.length || apart) bucket(RG_APART, apartName() + ", no region", apart);
+    bucket(RG_APART, nameOf(RG_APART), total(waiting(true)));
     const bin = el("div", "rg-mistakes"), count = mistakes().length;
     const target = button("", null, "Drop photos here to hide them from the map. Open Mistakes to restore them.", () => choose(RG_MISTAKES, null));
     target.dataset.region = RG_MISTAKES; target.dataset.side = ""; target.setAttribute("aria-pressed", RG.at === RG_MISTAKES);
@@ -571,7 +577,7 @@ async function regionsView(named) {
     const apart = RG.at === RG_APART, list = groups(apart), head = el("div", "rg-title");
     head.append(el("h2", "", apart ? apartName() + ", no region" : "Not placed"),
       el("span", "muted", lbMany(total(waiting(apart)), "photo") + (SI.d && siLoose(rg, apart).length ? " in " + lbMany(siLoose(rg, apart).length, "site") + " and " : " in ") + lbMany(list.length, "group") + ". " + (apart ? "Say where a group came from, if you know." : "Photos taken together are one group: one answer places them all.")
-        + (list.length ? " Drag a photo onto " + onto() + " to place it alone." : "")));
+        + (list.length ? " Drag one picture to place it separately. On a touch screen, hold it first." : "")));
     carry = id => ({ids: [id], from: null});
     right.append(head); if (!apart) readingRow();
     const name = s => { const box = el("div", "rg-acts"); box.append(button("btn", "Place…", "Choose where this site is: one answer places it", () => rg.placeSite(s))); return box; };
@@ -586,7 +592,10 @@ async function regionsView(named) {
       acts.append(el("span", "", (rows[0].taken ? rows[0].taken.replace("T", " ").slice(0, 16) : "No date") + " · " + lbMany(rows.length, "photo")));
       if (g.offer) { const [before, after] = offeredBy(g); acts.append(el("span", "muted", before), button("btn", nameOf(g.offer.region), "Place this group in the " + lower(nameOf(g.offer.region)),
         () => { RG.placing = null; act("Placed " + lbMany(g.ids.length, "photo") + " in the " + lower(nameOf(g.offer.region)) + ".", [[g.ids, g.offer.region, null, "yes"]]); }), ...(after ? [el("span", "muted", after)] : [])); }
-      const set = apart && mine[g.ids[0]]; if (set) acts.append(el("span", "muted", RG_SET_APART[set.of] || (set.apart === RG_REGISTERED && "Set apart as it was registered: no view of the subject's surface") || "Set apart: " + ((chart.apart.find(a => a.id === set.apart) || {}).name || "no region").toLowerCase()));
+      const set = apart && mine[g.ids[0]]; if (set) acts.append(el("span", "muted", (set.no_region && "Set apart by you") || RG_SET_APART[set.of] || (set.apart === RG_REGISTERED && "Set apart as it was registered: no view of the subject's surface") || "Set apart: " + ((chart.apart.find(a => a.id === set.apart) || {}).name || "no region").toLowerCase()));
+      if (set && set.no_region) acts.append(button("", "Put back", "Use the previous placements for this group", () => {
+        RG.placing = null; act("Put back " + lbMany(g.ids.length, "item") + ".", [[g.ids, null, null, "restore"]]);
+      }));
       acts.append(button("", "Place…", "Choose where this group was taken", () => { RG.cursor = at; arm(g.ids, null, true); }));
       row.dataset.at = at; row.append(strip, acts); right.append(row);
     });
@@ -594,18 +603,20 @@ async function regionsView(named) {
   }
   function arm(ids, from, advance, text) { RG.placing = {ids, from, advance, text}; drawMap(); status(); }
   const onto = () => chart.figure.length ? "the figure or the list" : "the list";
-  // A photo is placed by dragging it onto a shape of the figure or a row of the list: the picked photos go with one of them, and a site goes by its card. While it is
-  // dragged it waits for its place as after Place…, so Undo, the sides of a region, and the answer sent are the same. The pointer carries it, alike in every browser;
-  // a touch scrolls as before.
+  // Use the same placement and Undo for a drag as for Place… and Elsewhere….
   right.addEventListener("dragstart", e => { if (e.target.closest && e.target.closest(".br-cell[data-id], button[data-site]")) e.preventDefault(); });
-  right.addEventListener("pointerdown", e => {
-    if (e.button || !e.isPrimary || e.pointerType === "touch" || saving || !chart || SI.view || root.classList.contains("dragging")) return;
-    const cell = e.target.closest(".br-cell[data-id]"), card = cell ? null : e.target.closest("button[data-site]"), site = card && ((SI.d || {}).sites || []).find(s => s.id === card.dataset.site);
+  right.addEventListener("pointerdown", e => { if (!e.button && e.isPrimary && e.pointerType !== "touch") press(e); });
+  right.addEventListener("touchstart", e => { if (e.touches.length === 1) press(e.touches[0], true); }, {passive: true});
+  function press(e, touch = false) {
+    if (saving || !chart || SI.view || root.classList.contains("dragging")) return;
+    const target = e.target.nodeType === Node.TEXT_NODE ? e.target.parentElement : e.target;
+    if (!target || !target.closest) return;
+    const cell = target.closest(".br-cell[data-id]"), card = cell ? null : target.closest("button[data-site]"), site = card && ((SI.d || {}).sites || []).find(s => s.id === card.dataset.site);
     const what = cell ? carry && d.items[cell.dataset.id] && carry(cell.dataset.id) : site ? ofSite(site, "Drop this site where it is.") : null; if (!what) return;
     const n = what.ids.length, id = e.pointerId, x0 = e.clientX, y0 = e.clientY, until = new AbortController(), on = {signal: until.signal}, last = new AbortController(); let ghost = null, word = null, over = null, creep = 0, timer = null, dragged = false, held = Boolean(e.buttons & 1), was = null, at = [x0, y0];
     if (cell) Object.assign(what, {advance: false, text: n === 1 ? "Drop this photo where it was taken." : "Drop these " + n + " photos where they were taken."});
     // Anywhere on a row of the list is its region, with no side.
-    const aim = (x, y) => { const hit = document.elementFromPoint(x, y), row = hit && hit.closest && hit.closest(".rg-row"), to = hit && hit.closest && hit.closest(".rg-fig path, .rg-row > button, .rg-mistakes button") || row && row.querySelector("button"); return to && left.contains(to) ? to : null; };
+    const aim = (x, y) => { const hit = document.elementFromPoint(x, y), row = hit && hit.closest && hit.closest(".rg-row"), to = hit && hit.closest && hit.closest(".rg-fig path, .rg-row > button, .rg-mistakes button, .rg-apart") || row && row.querySelector("button"); return to && left.contains(to) ? to : null; };
     const light = to => { if (to !== over) { if (over) over.classList.remove("drop"); over = to; if (over) over.classList.add("drop"); } word.textContent = over ? nameOf(over.dataset.region, over.dataset.side || null) : ""; };
     const begin = () => {
       ghost = el("div", "rg-ghost"); word = el("b"); const pic = el("img"); pic.alt = ""; pic.src = (cell || card).querySelector("img").src; ghost.append(pic, ...(n > 1 ? [el("small", "", n.toLocaleString())] : []), word); document.body.append(ghost);
@@ -619,15 +630,50 @@ async function regionsView(named) {
       if (to) return placeArmed(to.dataset.region, to.dataset.side || null);
       RG.placing = was; drawMap(); status();
     };
-    // Only the pointer that began the drag moves and ends it. One that said its button was down and now moves with it up was let go where the page could not see it.
+    const lost = () => { last.abort(); end(null); };
     const move = e => {
-      if (e.pointerId !== id) return; if (e.buttons & 1) held = true; else if (held) return lost(); if (!root.isConnected) return lost();
-      at = [e.clientX, e.clientY]; if (!ghost) { if (Math.hypot(e.clientX - x0, e.clientY - y0) < 6) return; if (root.classList.contains("dragging")) return lost(); begin(); }
+      if (!root.isConnected) return lost();
+      at = [e.clientX, e.clientY];
+      if (!ghost) {
+        if (Math.hypot(e.clientX - x0, e.clientY - y0) < 6) return;
+        if (touch || root.classList.contains("dragging")) return lost();
+        begin();
+      }
       ghost.style.transform = "translate(" + (e.clientX + 14) + "px, " + (e.clientY + 14) + "px)"; light(aim(e.clientX, e.clientY));
-      const box = left.getBoundingClientRect(), inside = e.clientX >= box.left && e.clientX <= box.right; creep = !inside ? 0 : e.clientY < box.top + 40 ? -12 : e.clientY > box.bottom - 40 ? 12 : 0;
+      const box = left.getBoundingClientRect(), inside = e.clientX >= box.left && e.clientX <= box.right; creep = !inside ? 0 : e.clientY < box.top + 40 ? -12 : e.clientY > box.bottom - 24 ? 12 : 0;
     };
-    document.addEventListener("pointermove", move, on); const lost = () => { last.abort(); end(null); }; document.addEventListener("pointercancel", e => { if (e.pointerId === id) lost(); }, on); window.addEventListener("blur", lost, on);
+    window.addEventListener("blur", lost, on);
     document.addEventListener("keydown", e => { if (e.key === "Escape" && ghost) { e.preventDefault(); e.stopPropagation(); end(null); } }, {capture: true, signal: until.signal});
+    // A swipe scrolls. Only a stationary hold claims the next movement for a drag.
+    if (touch) {
+      const hold = setTimeout(() => {
+        if (!e.target.isConnected || saving || SI.view || root.classList.contains("dragging")) return lost();
+        begin(); move(e);
+      }, 400);
+      until.signal.addEventListener("abort", () => clearTimeout(hold));
+      document.addEventListener("contextmenu", ev => {
+        if ((cell || card).contains(ev.target)) ev.preventDefault();
+      }, {capture: true, ...on});
+      document.addEventListener("touchstart", lost, {capture: true, ...on});
+      document.addEventListener("touchcancel", lost, on);
+      document.addEventListener("touchmove", ev => {
+        if (ev.touches.length !== 1 || !ev.cancelable) return lost();
+        if (ghost) ev.preventDefault();
+        move(ev.touches[0]);
+      }, {passive: false, ...on});
+      document.addEventListener("touchend", ev => {
+        if (ghost) ev.preventDefault();
+        const finger = ev.changedTouches[0];
+        end(ghost && finger && finger.identifier === e.identifier && aim(finger.clientX, finger.clientY));
+      }, {passive: false, ...on});
+      return;
+    }
+    document.addEventListener("pointermove", e => {
+      if (e.pointerId !== id) return;
+      if (e.buttons & 1) held = true; else if (held) return lost();
+      move(e);
+    }, on);
+    document.addEventListener("pointercancel", e => { if (e.pointerId === id) lost(); }, on);
     // A new press says the last one is over, however it ended. Where the release was never seen, some browsers hold the pointer to be down still and tell only the mouse's
     // press: the first of those is this press's own.
     let presses = 0; document.addEventListener("pointerdown", e => { if (e.pointerId === id) lost(); }, {capture: true, signal: last.signal});
@@ -635,19 +681,23 @@ async function regionsView(named) {
     // The click that follows a drag is the drag's own end, and opens nothing.
     document.addEventListener("pointerup", e => { if (e.pointerId !== id) return; last.abort(); end(ghost && aim(e.clientX, e.clientY)); if (!dragged) return;
       const quiet = e => { e.stopPropagation(); e.preventDefault(); }; window.addEventListener("click", quiet, true); setTimeout(() => window.removeEventListener("click", quiet, true), 0); }, {signal: last.signal});
-  });
+  }
   function disarm() { RG.placing = null; drawMap(); status(); }
   function armAt() { const list = groups(RG.at === RG_APART); if (!list.length) return disarm(); RG.cursor = Math.min(RG.cursor, list.length - 1);
     if (RG.cursor >= RG.shown) { RG.shown = RG.cursor + RG_STEP; drawPhotos(); } arm(list[RG.cursor].ids, null, true); }
   function skip() { RG.cursor++; if (RG.cursor >= groups(RG.at === RG_APART).length) return disarm(); armAt(); }
   async function placeArmed(id, side) {
     const p = RG.placing, n = p.ids.length; RG.placing = null;
-    if (id === RG_MISTAKES) {
+    if (id === RG_APART) {
+      if (RG.at === RG_APART) return disarm();
+      const ids = p.wholeSite || p.ids;
+      if (p.wholeSite && !window.confirm("Set apart all " + ids.length + " photos and clips in this site? They will leave every region and site they belong to.")) return disarm();
+      await act("Set apart " + lbMany(ids.length, "item") + ".", [[ids, null, null, "apart"]]);
+    } else if (id === RG_MISTAKES) {
       // Placing a site uses only its own pictures. Hiding it affects every source, including those shared with other sites.
       if (p.wholeSite && !window.confirm("Hide all " + p.wholeSite.length + " photos and clips in this site from the map? They will also disappear from any other sites they belong to. You can restore them in Mistakes.")) return disarm();
       return changeVisibility(p.wholeSite || p.ids, true);
-    }
-    await act((p.from ? "Moved " : "Placed ") + lbMany(n, "photo") + (p.from ? " to the " : " in the ") + lower(nameOf(id, side)) + ".", p.from ? moved(p.ids, id, side, p.from) : [[p.ids, id, side, "yes"]]);
+    } else await act((p.from ? "Moved " : "Placed ") + lbMany(n, "photo") + (p.from ? " to the " : " in the ") + lower(nameOf(id, side)) + ".", p.from ? moved(p.ids, id, side, p.from) : [[p.ids, id, side, "yes"]]);
     if (root.isConnected && p.advance && RG.done && RG.at && RG.at[0] === "~") armAt();
   }
   function draw(atLeast) { controls(prepare()); drawMap(); drawPhotos(atLeast); status(); follow(); followReading(); }
