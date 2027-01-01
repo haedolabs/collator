@@ -3,6 +3,7 @@ person's answers and the step that undoes each, the video, what a fence keeps ba
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -463,7 +464,7 @@ class LapseTests(unittest.TestCase):
 
     def test_what_a_player_shows_already_is_not_written_again(self):
         players = page_lapse.JS + page_days.JS + page_frames.JS
-        controls = "run|save|count|pairs|opens|opener|gives|leaveOut|prev|next|note|title|when|which|whose|date"
+        controls = "run|save|count|pairs|opens|opener|gives|leaveOut|prev|next|firstBtn|lastBtn|edit|note|title|when|which|whose|date"
         plain = re.findall(rf"(?<![\w.])(?:{controls})\.(?:textContent|title|disabled|hidden|setAttribute\() ?=?[^;]*;", players)
         self.assertEqual([one for one in plain if not one.startswith("date.textContent = wait.textContent") and "pairs.hidden = true" not in one], [], "a press on what is written anew is lost")
         if sys.platform != "darwin":
@@ -666,6 +667,108 @@ class ScriptTests(unittest.TestCase):
         reasons = [*photo_lapse.WHY, *page_days.WHY]
         words = scripted(page_lapse.JS + page_days.JS, ("LP_WHY", "DY_WHY", "lpWhy"), f"JSON.stringify([...{json.dumps(reasons)}, 'a reason of a later version'].map(why => lpWhy({{why}})))")
         self.assertEqual(len(set(words)), len(reasons) + 1)
+
+    def test_first_and_last_buttons_jump_to_series_ends_and_stop_playback(self):
+        player_js = page_lapse.JS[:page_lapse.JS.index("function lpTwo(")]
+        got = scripted(page_sites.JS + page_labels.JS, ("siAt", "siFile", "siShort", "lbMany"), player_js + """
+            const TOKEN = "tok", BR = {fenced: false}, scopedUrl = p => ({href: p, searchParams: {set() {}}});
+            const makeEl = (tag = "div", cls = "", text = "") => {
+              const attrs = {}, list = new Set((cls || "").split(/\\s+/).filter(Boolean));
+              const node = {
+                tag, className: cls, textContent: text, children: [], dataset: {}, style: {setProperty() {}},
+                disabled: false, hidden: false, isConnected: true, clientWidth: 400,
+                classList: {add: c => list.add(c), remove: c => list.delete(c), contains: c => list.has(c), toggle: (c, on) => on ? list.add(c) : list.delete(c)},
+                append(...xs) { this.children.push(...xs); },
+                replaceChildren(...xs) { this.children = xs; },
+                remove() {},
+                focus() { document.activeElement = this; },
+                getAttribute: k => k in attrs ? attrs[k] : null,
+                setAttribute(k, v) { attrs[k] = String(v); },
+              };
+              return node;
+            };
+            const el = makeEl, devicePixelRatio = 1, document = {activeElement: null, querySelector: () => null};
+            const addEventListener = () => {}, requestAnimationFrame = () => 1, setTimeout = () => 1, clearTimeout = () => {};
+            class IntersectionObserver { observe() {} }
+            class ResizeObserver { constructor(fn) { this.fn = fn; } observe() { this.fn(); } }
+            class Image { set src(v) { this._src = v; if (this.onload) this.onload(); } decode() { return Promise.resolve(); } }
+            const rg = {button(cls, text, title, act) { const b = el("button", cls, text); b.title = title; b.onclick = act; return b; }};
+            const pic = el("div"), player = lpPlayer(rg, pic, {});
+            const nav = player.acts.children[0].children;
+            const [firstBtn, prevBtn, playBtn, nextBtn, lastBtn] = nav;
+            const beforeLoad = nav.map(b => [b.textContent, b.disabled, b.getAttribute("aria-label")]);
+            const pictures = ["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01"].map((day, i) => ({
+              view: "src-00000000000" + i + "#image", day, from: "lapse", mark: "112233445566", site: "site-123456789abc",
+            }));
+            const settle = () => Promise.resolve().then(() => Promise.resolve());
+            player.take({id: "site-123456789abc", lead: "site-123456789abc", mark: "112233445566", ready: true,
+              first: "2026-01-01", last: "2026-04-01", total: 4, shown: 4, considered: 4, pictures, left_out: []});
+            await settle();
+            const atStart = [player.count(), nav.map(b => b.disabled)];
+            lastBtn.focus(); lastBtn.onclick(); await settle();
+            const atEnd = [player.count(), player.front().day, nav.map(b => b.disabled), document.activeElement === player.rail];
+            prevBtn.onclick(); await settle();
+            const oneBack = [player.count()[0], player.front().day, nav.map(b => b.disabled)];
+            player.play(true);
+            const whilePlaying = [player.playing(), playBtn.textContent, nav.map(b => b.disabled)];
+            firstBtn.focus(); firstBtn.onclick(); await settle();
+            const backAtFirst = [player.playing(), playBtn.textContent, player.count()[0], player.front().day, nav.map(b => b.disabled), document.activeElement === player.rail];
+            nextBtn.onclick(); await settle();
+            const oneForward = [player.count()[0], player.front().day];
+            return {beforeLoad, atStart, atEnd, oneBack, whilePlaying, backAtFirst, oneForward};
+        """, waits=True)
+        self.assertEqual(got["beforeLoad"], [
+            ["First", True, "First frame"],
+            ["‹", True, "Previous frame"],
+            ["Play", True, None],
+            ["›", True, "Next frame"],
+            ["Last", True, "Last frame"],
+        ])
+        self.assertEqual(got["atStart"], [[0, 4], [True, True, False, False, False]])
+        self.assertEqual(got["atEnd"], [[3, 4], "2026-04-01", [False, False, False, True, True], True])
+        self.assertEqual(got["oneBack"], [2, "2026-03-01", [False, False, False, False, False]])
+        self.assertEqual(got["whilePlaying"], [True, "Pause", [False, False, False, False, False]])
+        self.assertEqual(got["backAtFirst"], [False, "Play", 0, "2026-01-01", [True, True, False, False, False], True])
+        self.assertEqual(got["oneForward"], [1, "2026-02-01"])
+
+    def test_region_site_confirmed_summaries_array_does_not_force_confirmed_only_requests(self):
+        if not shutil.which("osascript"):
+            self.skipTest("osascript")
+        got = scripted(page_lapse.JS, ("lpRead", "lpFull"), """
+            class URLSearchParams {
+              constructor(obj) { this.entries = Object.entries(obj); }
+              toString() { return this.entries.map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&"); }
+            }
+            const urls = [], api = u => { urls.push(u); return {}; };
+            const LP = {all: false}, RG = {checked: false}, BR = {fenced: false};
+            lpRead({id: "site-123456789abc", confirmed: [], lapse: {modality: ""}});
+            lpRead({id: "site-123456789abc", confirmed: [{lead: "site-123456789abc"}], lapse: {modality: ""}});
+            RG.checked = true;
+            lpRead({id: "site-123456789abc", confirmed: [], lapse: {modality: ""}});
+            RG.checked = false;
+            lpRead({id: "site-123456789abc", library: true, confirmedOnly: true, modality: ""});
+            const oneDateAllPhotos = lpFull({ready: true, shown: 1, pictures: [{}, {}]});
+            const twoDates = lpFull({ready: true, shown: 2, pictures: [{}, {}]});
+            JSON.stringify({urls, oneDateAllPhotos, twoDates});
+        """)
+        self.assertNotIn("confirmed=1", got["urls"][0])
+        self.assertNotIn("confirmed=1", got["urls"][1])
+        self.assertIn("confirmed=1", got["urls"][2])
+        self.assertIn("confirmed=1", got["urls"][3])
+        self.assertFalse(got["oneDateAllPhotos"])
+        self.assertTrue(got["twoDates"])
+
+    def test_the_whole_page_script_parses(self):
+        if not shutil.which("osascript"):
+            self.skipTest("osascript")
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", page.page_html(), re.S)
+        self.assertTrue(scripts)
+        for block in scripts:
+            done = subprocess.run(
+                ["osascript", "-l", "JavaScript", "-e", f"new Function({json.dumps(block)}); 'ok'"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

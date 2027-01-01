@@ -482,13 +482,16 @@ class Boundary(unittest.TestCase):
                 photo_regions.answer(ws, [view.split("#")[0] for view in (anchor, plain, open_one)], "hood", None, "yes")  # so that each has a place to trace
                 for day, view, why in (("2026-05-03", None, "ZINNIA-OUT"), ("2026-05-03", hidden, "ZINNIA-SHOW"), ("2026-05-02", None, "PLAIN-OUT")):
                     photo_lapse.answer(ws, site, day, view, why=why)
-                for day, why in (("2026-05-03", "ZINNIA-BACK"), ("2026-05-02", "PLAIN-BACK")):
-                    photo_lapse.answer(ws, site, day, take_back=True, why=why)
+                photo_lapse.answer(ws, site, "2026-05-03", take_back=True, why="ZINNIA-BACK")
+                photo_lapse.exclude(ws, [(site, "2026-05-03", hidden)], False, why="ZINNIA-FRAME-OUT")
+                photo_lapse.exclude(ws, [(site, "2026-05-03", hidden)], True, why="ZINNIA-FRAME-BACK")
+                photo_lapse.exclude(ws, [(site, "2026-05-02", plain)], False, why="PLAIN-FRAME-OUT")
+                photo_lapse.answer(ws, site, "2026-05-02", take_back=True, why="PLAIN-BACK")
                 self.assertFalse(any(photo_sites._said(item) for item in media._state(ws).values()))
                 viewers.invite(ws, "ann@example.com", "reader")
                 w = ["-w", str(ws.root)]
                 mine = run(["log", *w])[1]
-                self.assertTrue(all(word in mine for word in ("ZINNIA-OUT", "ZINNIA-SHOW", "ZINNIA-BACK", "PLAIN-OUT", "PLAIN-BACK")), mine)
+                self.assertTrue(all(word in mine for word in ("ZINNIA-OUT", "ZINNIA-SHOW", "ZINNIA-FRAME-OUT", "ZINNIA-FRAME-BACK", "ZINNIA-BACK", "PLAIN-OUT", "PLAIN-FRAME-OUT", "PLAIN-BACK")), mine)
                 told = {"log": run(["log", *w], True)[1], **{"trace " + view: run(["trace", view, *w], True)[1] for view in (anchor, plain, open_one)}}
                 with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
                     told.update({"tools " + view: json.dumps(kernel.execute(ws, "trace", {"item": view}, "ai")) for view in (anchor, plain, open_one)})

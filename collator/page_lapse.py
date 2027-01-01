@@ -15,6 +15,7 @@ MARK = re.compile(r"[0-9a-f]{12}")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 SIDES = (800, 1200)  # a stage in a region's pane, and one that fills the page
 WHY = {"show": "the picture for this day of the time-lapse, chosen on the page", "leave": "this day left out of the time-lapse on the page",
+       "frame_out": "frames left out of the time-lapse on the page", "frame_back": "removed frames put back in the time-lapse on the page",
        "back": "a word on this day of the time-lapse taken back on the page", "undo": "an answer on the time-lapse undone on the page"}
 
 
@@ -116,6 +117,50 @@ def answer(ws, body) -> dict:
         steps = body["put_back"]
         undo = photo_lapse.put_back(ws, steps, WHY["undo"])["undo"]
         return page_sites._after(ws, body, [step[key] for step in steps for key in ("anchor", "view")], _undone(undo))
+    if "frames" in body:
+        frames, show = body["frames"], body.get("show")
+        if not isinstance(frames, list) or not frames or type(show) is not bool:
+            raise CollatorError("Choose the frames to remove or put back.")
+        opened, _ = page_sites._site(ws, body.get("site"), fenced)
+        modality = body.get("modality")
+        group_members = None
+        if show and body.get("series") is True:
+            index = page_sites._index(ws, fenced)
+            for members, _, _ in photo_series.groups(index["sites"], index["days"], body.get("confirmed") is True):
+                if modality and members[0].get("modality") != modality:
+                    continue
+                if any(s["id"] == opened["id"] for s in members):
+                    by_id = {s["id"]: s for s in index["sites"]}
+                    group_members = [by_id[s["id"]] for s in members]
+                    break
+        items = []
+        for row in frames:
+            if not isinstance(row, dict) or not isinstance(row.get("day"), str) or not DAY.fullmatch(row["day"]):
+                raise CollatorError("Choose a frame of the time-lapse.")
+            owner = page_sites._site(ws, row["site"], fenced)[0] if row.get("site") else opened
+            if row.get("day_out") is True:
+                if not show:
+                    raise CollatorError("Choose a frame of the time-lapse.")
+                if row.get("view") is not None:
+                    page_sites._view(ws, row["view"], fenced)
+                items.append((owner, row["day"], None))
+                for member in group_members or ():
+                    if member["id"] == owner["id"]:
+                        continue
+                    sub = photo_lapse.for_instrument(member, modality) if modality else member
+                    if sub.get("said_days", {}).get(row["day"]) == photo_lapse.OUT:
+                        items.append((member, row["day"], None))
+                continue
+            view = page_sites._view(ws, row.get("view"), fenced)
+            items.append((owner, row["day"], view))
+            for member in group_members or ():
+                if member["id"] == owner["id"]:
+                    continue
+                sub = photo_lapse.for_instrument(member, modality) if modality else member
+                if sub.get("out_frames", {}).get(view) == row["day"]:
+                    items.append((member, row["day"], view))
+        undo = photo_lapse.exclude(ws, items, show, WHY["frame_back" if show else "frame_out"], modality=modality)["undo"]
+        return page_sites._after(ws, body, [*(site["anchor"] for site, _, _ in items), opened["anchor"]], _undone(undo))
     if not isinstance(day, str) or not DAY.fullmatch(day):
         raise CollatorError("Choose a day of the time-lapse.")
     if type(back) is not bool or (back and view is not None) or (not back and "view" not in body):
@@ -196,7 +241,7 @@ CSS = """
 .lp-now { width: 4px; height: 26px; border-radius: 2px; background: var(--brand-text); box-shadow: 0 0 0 1.5px var(--plane); }
 .lp-tip { position: absolute; z-index: 1; bottom: 32px; padding: 2px 8px; font-size: 12px; white-space: nowrap; background: var(--plane); border: 1px solid var(--edge); border-radius: 6px; pointer-events: none; }
 .lp-ends { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.lp-acts { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; } .lp-go { min-width: 70px; } .lp-note { margin: 0; font-size: 13px; }
+.lp-acts { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; } .lp-nav { display: inline-flex; gap: 4px; align-items: center; } .lp-nav button { padding: 5px 9px; } .lp-go { min-width: 68px; } .lp-note { margin: 0; font-size: 13px; }
 .lp-count { align-self: flex-start; } .lp button:disabled { opacity: .45; }
 .lp-bar { flex: none; box-sizing: border-box; min-height: 145px; display: flex; flex-direction: column; gap: 8px; padding: 6px 16px 10px; } .lp-bar .lp-acts { flex: 1 1 auto; } .lp-save { min-width: 136px; } .lp-open { margin-left: auto; }
 .lp-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
@@ -247,7 +292,7 @@ const lpCaption = v => v.from === "lapse" ? LP.how === "normalized" ? "Aligned a
 const lpShown = (shown, days) => (shown === days ? "All " : shown + " of ") + lbMany(days, "day") + " shown";
 const lpUrl = (d, view, how, side) => {
   const u = scopedUrl("/views/" + (view.site || d.id) + "-" + how + "-" + (view.mark || d.mark) + "-" + siFile(view.view)); u.searchParams.set("t", TOKEN); u.searchParams.set("side", side); if (BR.fenced) u.searchParams.set("fenced", "1"); return u.href; };
-const lpRead = site => api("/api/sites/lapse?" + new URLSearchParams({site: site.id, series: 1, modality: (site.lapse || site).modality || "", ...(LP.all ? {all: 1} : {}), ...(RG.checked && !site.library ? {confirmed: 1} : {}), ...(BR.fenced ? {fenced: 1} : {})}));
+const lpRead = site => api("/api/sites/lapse?" + new URLSearchParams({site: site.id, series: 1, modality: (site.lapse || site).modality || "", ...(LP.all ? {all: 1} : {}), ...((typeof site.confirmedOnly === "boolean" ? site.confirmedOnly : RG.checked && !site.library) ? {confirmed: 1} : {}), ...(BR.fenced ? {fenced: 1} : {})}));
 // A time-lapse, read again until none is on its way: each one read goes to `take`, while `going` says that it is still wanted. Gives the last. None is begun while pictures are
 // being lined up, so the end of that is waited for. A connection that drops is tried again a few times.
 async function lpFollow(site, going, take) {
@@ -297,7 +342,7 @@ function lpNote(d) {
 // The size to ask for a picture in, by the room it has.
 const lpFits = pic => { const want = pic.clientWidth * devicePixelRatio; return want && (LP_SIDES.find(x => x >= want) || LP_SIDES[LP_SIDES.length - 1]); };
 // A refusal during a read may belong to a later change. If the first read still leaves that choice on the stage, one more covers all such refusals.
-const lpFull = d => Boolean(d && d.ready && d.pictures.length > 1);
+const lpFull = d => Boolean(d && d.ready && d.pictures.length > 1 && (d.shown == null || d.shown > 1));
 function lpAgain(now, take, lost) {
   let asked = null;
   return async () => {
@@ -322,12 +367,20 @@ function lpPlayer(rg, pic, told) {
   let d = null, n = 0, p = 0, at = [], up = [], front = null, whole = false, playing = false, seen = false, frame = 0, then = 0, queue = 0, side = 0, drag = null, late = null, stuck = false, near = null, want = null, lent = null;
   const months = el("div", "lp-months"); months.setAttribute("role", "group"); months.setAttribute("aria-label", "Jump to month");
   pic.classList.add("playing"); pic.append(date, wait); line.append(rail, ends, months); rail.tabIndex = 0; rail.setAttribute("role", "slider"); rail.setAttribute("aria-label", "Date");
-  const run = rg.button("lp-go", "Play", "Play or pause (space)", () => play()), ways = lpWays(rg, x => way(x)),
+  const navBox = el("span", "lp-nav"), firstBtn = rg.button("lp-first", "First", "First frame (Home)", () => jump(0)),
+    prev = rg.button("lp-prev", "‹", "Previous frame (←)", () => step(-1)),
+    run = rg.button("lp-go", "Play", "Play or pause (space)", () => play()),
+    next = rg.button("lp-next", "›", "Next frame (→)", () => step(1)),
+    lastBtn = rg.button("lp-last", "Last", "Last frame (End)", () => jump(n - 1)), ways = lpWays(rg, x => way(x)),
     speeds = lpSeg(rg, "Speed", [[.5, "½×", "Half speed"], [1, "1×", "Normal speed"], [2, "2×", "Double speed"]], () => LP.speed, x => { LP.speed = x; speeds.mark(); });
+  navBox.setAttribute("role", "group"); navBox.setAttribute("aria-label", "Playback");
+  lpPut(firstBtn, {"aria-label": "First frame"}); lpPut(prev, {"aria-label": "Previous frame"});
+  lpPut(next, {"aria-label": "Next frame"}); lpPut(lastBtn, {"aria-label": "Last frame"});
+  navBox.append(firstBtn, prev, run, next, lastBtn);
   const amount = lpSeg(rg, "Pictures to play", [[false, "One per date", "Show a representative picture for each date"], [true, "All photos", "Show every aligned and normalized picture in order"]], () => LP.all, all => {
     if (LP.all === all) return; LP.all = all; amount.mark(); told.amount();
   });
-  amount.hidden = true; acts.append(run, speeds, ways, amount);
+  amount.hidden = true; acts.append(navBox, speeds, ways, amount);
   const address = (k, how) => lpUrl(d, d.pictures[k], how, side);
   function slot(k, how, soon) {
     const url = address(k, how); let s = held.get(url); if (s) return s;
@@ -345,6 +398,7 @@ function lpPlayer(rg, pic, told) {
     const on = lpAt(p, n, d.pictures), need = [on.under, ...(on.much ? [on.over] : [])].map(k => slot(k, LP.how, true));
     const i = Math.floor(p), progress = on.along == null ? on.much : on.along - i;
     now.style.left = (progress ? at[i] + progress * (at[i + 1] - at[i]) : at[on.under]) * 100 + "%";
+    if (!playing) nav();
     whole = need.every(s => s.state !== "loading"); if (on.under !== want) { want = on.under; ahead(); }
     if (whole && !stuck) { clearTimeout(late); late = null; lpPut(wait, {textContent: ""}); } else late = late || setTimeout(() => { if (n) lpPut(wait, {textContent: "Drawing the pictures…"}); }, 600);
     if (!whole) return;
@@ -361,7 +415,7 @@ function lpPlayer(rg, pic, told) {
   function says() { if (!n || front == null || (playing && document.activeElement === rail)) return; const day = d.pictures[front].day; lpPut(rail, {"aria-valuenow": front + 1, "aria-valuetext": lpDate(day) + ", " + lpDay(d, day) + ", picture " + (front + 1) + " of " + n}); }
   // The pictures that follow are asked for before they are needed, and those left behind are let go.
   async function ahead() {
-    if (!n || !side) return; const mine = ++queue, k = want || 0, other = lpOther(), list = [...Array(Math.min(n, LP_AHEAD + 1)).keys()].map(i => [(k + i) % n, LP.how]); list.push([(k + n - 1) % n, LP.how], [0, LP.how], [k, other], [(k + 1) % n, other]);
+    if (!n || !side) return; const mine = ++queue, k = want || 0, other = lpOther(), list = [...Array(Math.min(n, LP_AHEAD + 1)).keys()].map(i => [(k + i) % n, LP.how]); list.push([(k + n - 1) % n, LP.how], [0, LP.how], [n - 1, LP.how], [k, other], [(k + 1) % n, other]);
     const keep = new Set(list.map(x => address(...x))); for (const [url, s] of held) if ((!keep.has(url) || s.state === "failed") && !up.includes(s)) drop(url, s); // one that failed is tried again
     let next = 0; const work = async () => { while (next < list.length && mine === queue && pic.isConnected) { const i = next++; await slot(...list[i], i <= LP_AHEAD).done; } }; work(); work(); work();
   }
@@ -374,19 +428,29 @@ function lpPlayer(rg, pic, told) {
     draw(); frame = requestAnimationFrame(tick);
   }
   const settle = () => { const on = lpAt(p, n, d && d.pictures); return on.much >= .5 ? on.over : on.under; };
+  function nav() {
+    const k = n ? settle() : 0, few = n < 2, controls = [firstBtn, prev, next, lastBtn], active = typeof document !== "undefined" && document.activeElement, had = controls.includes(active);
+    lpPut(firstBtn, {disabled: few || (!playing && k <= 0)});
+    lpPut(prev, {disabled: few || (!playing && k <= 0)});
+    lpPut(run, {disabled: few});
+    lpPut(next, {disabled: few || (!playing && k >= n - 1)});
+    lpPut(lastBtn, {disabled: few || (!playing && k >= n - 1)});
+    if (had && active.disabled && rail.isConnected) rail.focus({preventScroll: true});
+  }
   // Played from the last picture it begins again, except where it goes on from another stage.
-  function play(on = !playing, goes) { if (on && !n && told.none) told.none(); if (on && n < 2) return; if (on) moved(); if (on && !goes && settle() === n - 1) { p = 0; draw(); } playing = on; stuck = false; lpPut(run, {textContent: on ? "Pause" : "Play"}); if (on) wake(); else if (n) { p = settle(); draw(); says(); } if (told.play) told.play(on); }
+  function play(on = !playing, goes) { if (on && !n && told.none) told.none(); if (on && n < 2) return; if (on) moved(); if (on && !goes && settle() === n - 1) { p = 0; draw(); } playing = on; stuck = false; lpPut(run, {textContent: on ? "Pause" : "Play"}); nav(); if (on) wake(); else if (n) { p = settle(); draw(); says(); } if (told.play) told.play(on); }
   // The picture on the stage, to stand on another until that has drawn its own.
   function lend() {
     const s = front == null ? null : up.find(x => x.view === d.pictures[front].view && x.img.naturalWidth); if (!s) return null;
     const still = el("canvas"); still.width = s.img.naturalWidth; still.height = s.img.naturalHeight; still.getContext("2d").drawImage(s.img, 0, 0); return {data: d, view: s.view, how: s.how, still};
   }
   const moved = () => { if (told.moved) told.moved(); };
-  function step(by) { if (!n) return; moved(); if (playing) play(false); stuck = false; p = Math.max(0, Math.min(n - 1, settle() + by)); draw(); }
+  function jump(to) { if (!n) return; moved(); if (playing) play(false); stuck = false; p = Math.max(0, Math.min(n - 1, to)); nav(); draw(); }
+  function step(by) { if (!n) return; jump(settle() + by); }
   function way(how) { LP.how = how; mark(); draw(); ahead(); }
   function mark() {
     ways.mark(); speeds.mark(); amount.mark(); lpPut(amount, {hidden: !d || !(d.total > d.shown)});
-    lpPut(note, {textContent: lpNote(d)});
+    lpPut(note, {textContent: lpNote(d)}); nav();
   }
   // The line is true to the calendar: a dot for each picture shown, and a tick for each day left out.
   function rule(shown, left, first, last) {
@@ -432,13 +496,13 @@ function lpPlayer(rg, pic, told) {
     }
     const was = view || (d && front != null ? d.pictures[front] : null); d = next; lent = loan || null; n = d.pictures.length; front = want = null; whole = stuck = false;
     const same = was ? d.pictures.findIndex(x => x.view === was.view) : 0, far = x => Math.abs(Date.parse(x.day) - Date.parse(was.day)); p = same >= 0 ? same : d.pictures.reduce((best, x, k) => far(x) < far(d.pictures[best]) ? k : best, 0);
-    rule(d.pictures, d.left_out, d.first, d.last); mark(); lpPut(run, {disabled: n < 2}); if (n < 2 && playing) play(false);
+    rule(d.pictures, d.left_out, d.first, d.last); if (n < 2 && playing) play(false); mark();
     if (n) draw(); else { clear(); wait.textContent = "No day is shown."; if (told.front) told.front(); } if (told.taken) told.taken();
   }
-  function clear(brief) { queue++; for (const [url, s] of held) drop(url, s); up = []; front = want = null; n = 0; p = 0; date.textContent = wait.textContent = ""; if (brief) { d = null; rule([], [], brief.first, brief.last); play(false); mark(); } }
-  const keys = {ArrowLeft: () => step(-1), ArrowRight: () => step(1), Home: () => step(-n), End: () => step(n), n: () => way(lpOther()), " ": () => play()};
+  function clear(brief) { queue++; for (const [url, s] of held) drop(url, s); up = []; front = want = null; n = 0; p = 0; date.textContent = wait.textContent = ""; nav(); if (brief) { d = null; rule([], [], brief.first, brief.last); play(false); mark(); } }
+  const keys = {ArrowLeft: () => step(-1), ArrowRight: () => step(1), Home: () => jump(0), End: () => jump(n - 1), n: () => way(lpOther()), " ": () => play()};
   mark();
-  return {line, rail, acts, note, take, lend, clear, play, mark: () => way(LP.how), playing: () => playing, data: () => d, front: () => d && front != null ? d.pictures[front] : null, count: () => [front, n],
+  return {line, rail, acts, note, take, lend, clear, play, first: () => jump(0), last: () => jump(n - 1), step, mark: () => way(LP.how), playing: () => playing, data: () => d, front: () => d && front != null ? d.pictures[front] : null, count: () => [front, n],
     key: e => { const act = !(e.metaKey || e.ctrlKey || e.altKey) && !(e.key === " " && e.target.closest("button, a")) && keys[e.key.length === 1 ? e.key.toLowerCase() : e.key]; if (act) { e.preventDefault(); act(); } return Boolean(act); }};
 }
 const lpWhy = x => LP_WHY[x.why] || (x.why === "close" && x.views && "Only " + brWords(x.views) + " images") || DY_WHY[x.why] || "Not as clear as the other days";
@@ -476,13 +540,23 @@ function lpStage(rg) {
   const player = lpPlayer(rg, pic, {amount: () => draw(), none: () => again(), lost: () => lost("lapse")}), pair = lpTwo(rg, (v, d) => { if (again() || !v) return; if (d.whole) siOpen(rg, d.pair, v); else open(false, v); }, () => lost("two"));
   // What could not be read is read again when the stage or one of its buttons is pressed, and a site that changed under its pictures at once, or when it is shown again.
   const again = () => { const reads = Boolean(at && at.lost); if (reads) { say(""); draw(); } return reads; }, lost = key => { const was = on[key]; was.lost = true; if (at === was && box.isConnected) draw(); };
-  const open = (days, view) => { const goes = at.shows === "lapse"; LP.open = {id: at.id, modality: at.modality, view: view || player.front(), play: goes && player.playing(), goes: true, days, lent: goes ? player.lend() : null}; go("regions/" + at.id); }, count = rg.button("lp-count", null, "See the days that are not shown, and why", () => open(true));
+  const open = (days, view) => { const goes = at.shows === "lapse"; LP.open = {id: at.id, modality: at.modality, view: view || player.front(), play: goes && player.playing(), goes: true, days, lent: goes ? player.lend() : null}; go("regions/" + at.id); },
+    count = rg.button("lp-count", null, "See the days that are not shown, and why", () => open(true)),
+    edit = rg.button("lp-edit", "Edit frames", "View each frame and remove frames from this series", () => {
+      if (again() || !at || !at.id) return;
+      player.play(false);
+      const d = player.data();
+      tlOpenFrames({id: (d && d.lead) || at.id, modality: at.modality || "", confirmedOnly: RG.checked},
+        {route: "regions" + (RG.at ? "/" + RG.at + (RG.side ? ":" + RG.side : "") : ""), label: "‹ Back to " + rg.title()});
+    }),
+    metaActs = el("div", "lp-acts");
+  metaActs.append(count, edit);
   const shows = lpSeg(rg, "How this place is shown", LP_SHOWS, () => LP.shows, key => { if (LP.shows !== key) { LP.shows = key; if (!again()) draw(); } });
   pic.type = "button"; pic.onclick = () => { if (!again()) open(false); }; box.setAttribute("aria-label", "Over time"); top.append(shows); sites.setAttribute("role", "group"); sites.setAttribute("aria-label", "Places here");
   box.onkeydown = e => { if (at && !foot.box.contains(e.target)) { if (at.shows === "lapse") player.key(e); else if (at.shows === "two") pair.key(e); } };
   // A button used with the pointer leaves the keyboard to the line, so that the space bar plays and pauses, or to the two pictures.
   box.addEventListener("click", e => { if (e.detail && at && at.shows !== "whole" && e.target.closest(".lp-top button, .lp-side button")) (at.shows === "lapse" ? player.rail : pair.box).focus({preventScroll: true}); });
-  const lay = to => { body.classList.toggle("two", to !== "lapse"); lpLay(side, to === "lapse" ? [title, player.line, player.acts, player.note, count, sites] : to === "two" ? [title, pair.acts, pair.note, sites] : [title, wait]); lpLay(body, [to === "lapse" ? pic : pair.box, side]); lpLay(box, [...(to === "whole" ? [] : [top]), body, foot.box]); };
+  const lay = to => { body.classList.toggle("two", to !== "lapse"); lpLay(side, to === "lapse" ? [title, player.line, player.acts, player.note, metaActs, sites] : to === "two" ? [title, pair.acts, pair.note, sites] : [title, wait]); lpLay(body, [to === "lapse" ? pic : pair.box, side]); lpLay(box, [...(to === "whole" ? [] : [top]), body, foot.box]); };
   // Where none is there yet, the one with the most days is asked for before the others that wait.
   async function first(s) {
     if (asked === s.id) return; asked = s.id;
@@ -515,7 +589,7 @@ function lpStage(rg) {
     asked = null;
     const was = on[to] && on[to].place === place ? on[to] : null, s = list.find(x => key(x) === LP.picked[place]) || (was && list.find(x => key(x) === was.key)) || list[0], mark = JSON.stringify([key(s), s.lapse.mark, BR.fenced, LP.all]), same = was && was.key === key(s) && !was.lost, stage = apart ? pair : player;
     lay(to); shows.mark(); lpPut(title, {textContent: (apart ? "First and latest" : "Time-lapse") + (name(s) === rg.title() ? "" : ": " + name(s))}); choices(list, s, apart ? x => lpApart(lpSpan(x)) + " apart · " + siSpan(x.lapse) : siWhen);
-    if (!apart) { const opens = "Open " + name(s) + " with its time-lapse"; lpPut(count, {textContent: lpCoverage(s.lapse), disabled: s.lapse.pictures === s.lapse.days}); lpPut(pic, {title: opens, "aria-label": opens}); }
+    if (!apart) { const opens = "Open " + name(s) + " with its time-lapse"; lpPut(count, {textContent: lpCoverage(s.lapse), disabled: s.lapse.pictures === s.lapse.days}); lpPut(edit, {disabled: !s.lapse.ready}); lpPut(pic, {title: opens, "aria-label": opens}); }
     if (same && was.mark === mark) { at = was; return stage.mark(); }
     const mine = at = on[to] = {shows: to, id: s.id, modality: s.lapse.modality, key: key(s), mark, place}, follows = stale.has(mark); if (!same) stage.clear(s.lapse); stage.mark();
     let d = null, error = null; try { d = await lpRead(s); } catch (e) { error = e; } if (on[to] !== mine) return;
@@ -534,7 +608,7 @@ function lpFilm(rg, player, confirmed, label) {
   const film = el("span", "lp-film"), save = rg.button("lp-save", "Save as video", "Make a video of this time-lapse, drawn as it is now", record);
   film.setAttribute("role", "status"); lpPut(save, {disabled: true});
   function films() {
-    const d = player.data(), made = d && LP.films[lpKey(d)], busy = Boolean(made && made.making); lpPut(save, {textContent: busy ? "Making the video…" : "Save as video", disabled: !d || Boolean(d.behind) || d.pictures.length < 2 || busy});
+    const d = player.data(), made = d && LP.films[lpKey(d)], busy = Boolean(made && made.making); lpPut(save, {textContent: busy ? "Making the video…" : "Save as video", disabled: !lpFull(d) || Boolean(d.behind) || busy});
     lpRedraw(film, made && !busy ? [made, made.mark === d.mark] : null, () => { if (!made || busy) return []; const a = el("a", "", "Open the video"), u = scopedUrl(made.open); u.searchParams.set("t", TOKEN); a.href = u.href; a.target = "_blank"; a.rel = "noopener"; return [a, el("small", "", (made.how === "original" ? "Original, " : "Normalized, ") + Math.round(made.seconds) + " s" + (made.mark === d.mark ? "" : ", from before the last change") + ". It is in " + made.path.slice(0, made.path.lastIndexOf("/")))]; });
   }
   // The site may be left while its video is made, and opened again: the view that is open then says that it is done. One that fails leaves the link to the one before.
@@ -555,8 +629,15 @@ function lpSite(rg, v) {
   const leaveOut = rg.button("", "Leave this day out", "Show no picture of this day", () => { const x = player.front(); if (x) said(x, null, false, lpDate(x.day) + " is left out now."); });
   const opens = rg.button("", "Open the photo", "Open the whole original", () => { const x = player.front(); if (x) { player.play(false); v.open(x); } }), gives = rg.button("", "Let Collator choose", "Take back the choice of a person", () => { const x = player.front(); if (x) give(x); });
   const count = rg.button("", null, "The days that are not shown, and why", () => { listed = reveal = !listed; list(); });
-  const {film, save, films} = lpFilm(rg, player, () => RG.checked, () => siName(rg, v.site()));
-  row.append(player.acts, count, save); foot.append(player.note, film); bar.append(player.line, row, foot); acts.append(leaveOut, opens, gives); pic.onclick = () => player.play();
+  const edit = rg.button("lp-edit", "Edit frames", "View each frame and remove frames from this series", () => {
+    const d = player.data(), s = v.site(); if (!s) return;
+    player.play(false);
+    const mod = (d && d.modality) || (s.lapse && s.lapse.modality) || "";
+    tlOpenFrames({id: (d && d.lead) || s.id, modality: mod, confirmedOnly: RG.checked},
+      {route: "regions/" + s.id, label: "‹ Back to time-lapse", reopen: {id: s.id, modality: mod}});
+  });
+  const {film, save, films} = lpFilm(rg, player, () => RG.checked, () => siName(rg, v.site())), editBox = el("span");
+  editBox.append(edit); row.append(player.acts, editBox, count, save); foot.append(player.note, film); bar.append(player.line, row, foot); acts.append(leaveOut, opens, gives); pic.onclick = () => player.play();
   // While it plays, only words change here, so that nothing moves under the pointer.
   function about() {
     const x = player.front(), [k, n] = player.count(), s = v.site(); if (!on) return;

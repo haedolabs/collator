@@ -10,6 +10,8 @@ import test_page_lapse
 import test_page_sites
 from collator import CollatorError, page_lapse, page_sites, photo_lapse, photo_series, photo_sites, workspace
 
+REAL_OF, REAL_PUT_BACK, REAL_ANSWER = photo_lapse.of, photo_lapse.put_back, photo_lapse.answer
+
 
 def site(n, dates, region="panel", kind="photo", **more):
     def view(i, day):
@@ -509,3 +511,243 @@ class PageSeriesTests(unittest.TestCase):
             with self.assertRaisesRegex(CollatorError, "fenced"):
                 page_lapse.film(workspace.open_workspace(self.ws.root), body)
             self.assertEqual(render.call_count, 1)
+
+    def test_removing_and_restoring_individual_frames_keeps_other_pictures_and_undoes_cleanly(self):
+        a, b, c, d, e, f = self.ids
+        # Put two pictures on 2026-01-02 (a and b) at `first`, and share `d` across `first` and `second`.
+        first = self.site("hood", a, b, c, d)
+        self.site("hood", d, e, f)
+        private = self.add(17, "2026-08-05T09:00:00", fences=["private"])
+        self.engine.groups[1].append(private + "#image")
+        self.put("said", a, b, c, d, e, f, private)
+        how = adjustment()
+        for s in photo_sites.index(self.ws, {sid: {} for sid in (*self.ids, private)})["sites"]:
+            by_day = {}
+            for v in s["views"]:
+                if v["day"]:
+                    by_day.setdefault(v["day"], []).append(v["view"])
+            pics = [{"view": vs[0], "place": {}, "how": how} for _, vs in sorted(by_day.items())]
+            alts = [{"view": v, "place": {}, "how": how} for _, vs in sorted(by_day.items()) for v in vs[1:]]
+            photo_lapse.Kept(self.ws).add(s["anchor"], photo_lapse._filed(self.ws, s), {
+                "mark": "m-" + s["id"][-6:], "window": s["window"]["close"], "pictures": pics, "alternates": alts,
+                "left_out": [], "stills": {}, "chosen": {}, "ordinary": True, "from": [v["view"] for v in s["views"]],
+            })
+        with mock.patch.object(photo_lapse, "of", REAL_OF), mock.patch.object(photo_lapse, "put_back", REAL_PUT_BACK):
+            self._check_frame_removal_and_restoration(first, a, c, d, private)
+
+    def _check_frame_removal_and_restoration(self, first, a, c, d, private):
+        import os
+        from collator import records
+        ask = self.serve()
+
+        def read(sid, extra=""):
+            code, data, _ = ask("/api/sites/lapse?series=1&site=" + sid + extra)
+            self.assertEqual(code, 200, data)
+            return json.loads(data)
+
+        every = read(first, "&all=1")
+        same_day = [p for p in every["pictures"] if p["day"] == "2026-01-02"]
+        self.assertEqual(len(same_day), 2)
+        # Removing one frame from a two-photo date keeps the second photo in both modes.
+        code, reply, _ = ask("/api/sites/lapse", {
+            "site": first, "series": True, "show": False,
+            "frames": [{"site": same_day[0]["site"], "view": same_day[0]["view"], "day": "2026-01-02"}],
+        })
+        self.assertEqual(code, 200, reply)
+        undo_first = json.loads(reply)["undo"]
+        after_one = read(first, "&all=1")
+        self.assertEqual([p["view"] for p in after_one["pictures"] if p["day"] == "2026-01-02"], [same_day[1]["view"]])
+        self.assertEqual([r["view"] for r in after_one["removed"]], [same_day[0]["view"]])
+        self.assertEqual([p["view"] for p in read(first)["pictures"] if p["day"] == "2026-01-02"], [same_day[1]["view"]])
+
+        # Removing a shared picture (`d`) excludes it across every member site of the series.
+        shared = next(p for p in after_one["pictures"] if p["source"] == d)
+        code, reply, _ = ask("/api/sites/lapse", {
+            "site": first, "series": True, "show": False,
+            "frames": [
+                {"site": same_day[1]["site"], "view": same_day[1]["view"], "day": "2026-01-02"},
+                {"site": shared["site"], "view": shared["view"], "day": shared["day"]},
+            ],
+        })
+        self.assertEqual(code, 200, reply)
+        undo_batch = json.loads(reply)["undo"]
+        after_batch = read(first, "&all=1")
+        self.assertNotIn(d, [p["source"] for p in after_batch["pictures"]])
+        self.assertNotIn("2026-01-02", [p["day"] for p in after_batch["pictures"]])
+        self.assertEqual(len(after_batch["removed"]), 3)
+        self.assertIn("2026-01-02", [r["day"] for r in after_batch["left_out"] if r["why"] == "said"])
+
+        # Putting back just one of the two removed frames on 2026-01-02 brings back only that frame.
+        code, reply, _ = ask("/api/sites/lapse", {
+            "site": first, "series": True, "show": True,
+            "frames": [{"site": same_day[0]["site"], "view": same_day[0]["view"], "day": "2026-01-02"}],
+        })
+        self.assertEqual(code, 200, reply)
+        restored_one = read(first, "&all=1")
+        self.assertEqual([p["view"] for p in restored_one["pictures"] if p["day"] == "2026-01-02"], [same_day[0]["view"]])
+        self.assertIn(same_day[1]["view"], [r["view"] for r in restored_one["removed"]])
+
+        # Undo and put-all-back round-trip cleanly, fenced views stay hidden, and assistant mode is refused.
+        for bad in (
+            {"site": first, "frames": [], "show": False},
+            {"site": first, "frames": [{"view": a + "#image", "day": "2026-01-02"}], "show": "no"},
+            {"site": first, "frames": [{"view": private + "#image", "day": "2026-08-05"}], "show": False},
+            {"site": first, "frames": [{"view": a + "#image", "day": "2026-09-09"}], "show": False},
+        ):
+            self.assertEqual(ask("/api/sites/lapse", bad)[0], 400, bad)
+        with mock.patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+            self.assertEqual(ask("/api/sites/lapse", {
+                "site": first, "frames": [{"view": c + "#image", "day": "2026-02-03"}], "show": False,
+            })[0], 400)
+        self.assertEqual(ask("/api/sites/lapse", {
+            "site": first, "series": True, "show": True, "frames": restored_one["removed"],
+        })[0], 200)
+        full_again = read(first, "&all=1")
+        self.assertNotIn("removed", full_again)
+        self.assertEqual([p["view"] for p in full_again["pictures"]], [p["view"] for p in every["pictures"]])
+        # Undoing earlier batches and verifying the append-only change log chain.
+        self.assertEqual(ask("/api/sites/lapse", {**undo_batch[0]["body"], "site": first})[0], 200)
+        self.assertEqual(ask("/api/sites/lapse", {**undo_first[0]["body"], "site": first})[0], 200)
+        self.assertEqual(records.verify_log(workspace.open_workspace(self.ws.root)), [])
+
+    def test_instrument_frame_exclusions_do_not_leak_on_reclassification_or_unaligned_views(self):
+        words = photo_sites._day_words({
+            "src-000001000000": {
+                "kept": {
+                    "site": {
+                        "views": {
+                            "src-000001000000#image": {
+                                "lapse": {
+                                    "7": {
+                                        "at": ["src-000001000000#image"],
+                                        "day": "2026-01-01",
+                                        "only": True,
+                                        "show": False,
+                                        "of": ["src-000001000000#image"],
+                                        "among": [],
+                                        "modality": "microscope",
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        rows = site(1, ["2026-01-01", "2026-03-01"])["views"]
+        self.assertEqual(photo_sites._frames_out(words, rows, modality="microscope"), {"src-000001000000#image": "2026-01-01"})
+        self.assertEqual(photo_sites._frames_out(words, rows, modality="dermoscopy"), {})
+        self.assertEqual(photo_sites._frames_out(words, rows, modality=None), {})
+
+        # An unaligned view carrying an old frame exclusion is reported as unaligned rather than omitted by a person.
+        unlined = site(2, ["2026-01-01", "2026-02-01", "2026-04-01"])
+        unlined["views"][2]["fit"] = None
+        unlined["out_frames"] = {unlined["views"][2]["view"]: "2026-04-01"}
+        lapse_ready = {
+            "ready": True, "mark": "2", "first": "2026-01-01", "last": "2026-02-01",
+            "pictures": [{**v, "said": False, "of": 1, "frame": False} for v in unlined["views"][:2]],
+            "alternates": [], "left_out": [],
+        }
+        planned = photo_series.plan([unlined], [], {unlined["id"]: lapse_ready})
+        self.assertNotIn("removed", planned)
+        self.assertEqual([(r["day"], r["why"]) for r in planned["left_out"]], [("2026-04-01", "unaligned")])
+
+        # All photos keeps both qualifying pictures on a remaining date even when only one date is left.
+        two_same = site(3, ["2026-01-01", "2026-01-01", "2026-01-02"])
+        two_same["out_frames"] = {two_same["views"][2]["view"]: "2026-01-02"}
+        saved_two = made(two_same)
+        saved_two["alternates"] = [saved_two["pictures"][1]]
+        saved_two["pictures"] = [saved_two["pictures"][0]]
+        saved_two["removed"] = [made(two_same)["pictures"][2]]
+        only_one_day = photo_series.plan([two_same], [], {two_same["id"]: saved_two}, all_photos=True)
+        self.assertEqual((only_one_day["shown"], only_one_day["total"], len(only_one_day["pictures"])), (1, 2, 2))
+        self.assertEqual([r["view"] for r in only_one_day["removed"]], [two_same["views"][2]["view"]])
+
+        # Whole-day omissions keep their own site's view even when an unready site omitted a date that another site shows.
+        omitted_a = site(4, ["2026-01-01", "2026-01-02"])
+        omitted_a["said_days"] = {"2026-01-02": photo_lapse.OUT}
+        playable_b = site(5, ["2026-01-02", "2026-01-03", "2026-01-04"])
+        mixed_ready = photo_series.plan([playable_b, omitted_a], [], {
+            omitted_a["id"]: {"ready": False, "days": 2},
+            playable_b["id"]: made(playable_b),
+        })
+        self.assertEqual(len(mixed_ready["removed"]), 1)
+        self.assertEqual(
+            (mixed_ready["removed"][0]["site"], mixed_ready["removed"][0]["view"], mixed_ready["removed"][0].get("day_out")),
+            (omitted_a["id"], omitted_a["views"][1]["view"], True),
+        )
+
+    def test_restoring_shared_unaligned_frames_and_independent_day_omissions(self):
+        a, b, c, d, e, f = self.ids
+        # Two photos (a, b) on 2026-01-02 at `first`, plus shared photo `d` across `first` and `second`.
+        first = self.site("hood", a, b, c, d)
+        second = self.site("hood", d, e, f)
+        self.put("said", a, b, c, d, e, f)
+        how = adjustment()
+        for s in photo_sites.index(self.ws, {sid: {} for sid in self.ids})["sites"]:
+            by_day = {}
+            for v in s["views"]:
+                if v["day"]:
+                    by_day.setdefault(v["day"], []).append(v["view"])
+            pics = [{"view": vs[0], "place": {}, "how": how} for _, vs in sorted(by_day.items())]
+            alts = [{"view": v, "place": {}, "how": how} for _, vs in sorted(by_day.items()) for v in vs[1:]]
+            photo_lapse.Kept(self.ws).add(s["anchor"], photo_lapse._filed(self.ws, s), {
+                "mark": "m-" + s["id"][-6:], "window": s["window"]["close"], "pictures": pics, "alternates": alts,
+                "left_out": [], "stills": {}, "chosen": {}, "ordinary": True, "from": [v["view"] for v in s["views"]],
+            })
+        with mock.patch.object(photo_lapse, "of", REAL_OF), mock.patch.object(photo_lapse, "put_back", REAL_PUT_BACK), mock.patch.object(photo_lapse, "answer", REAL_ANSWER):
+            ask = self.serve()
+            read = lambda sid, more="": json.loads(ask(f"/api/sites/lapse?series=1&site={sid}{more}")[1])
+
+            # 1) Remove `a` individually on 2026-01-02, then also leave 2026-01-02 out as a whole day.
+            self.assertEqual(ask("/api/sites/lapse", {
+                "site": first, "series": True, "show": False,
+                "frames": [{"site": first, "view": a + "#image", "day": "2026-01-02"}],
+            })[0], 200)
+            self.assertEqual(ask("/api/sites/lapse", {
+                "site": first, "owner": first, "day": "2026-01-02", "view": None,
+            })[0], 200)
+            both_out = read(first, "&all=1")
+            removed_jan2 = [r for r in both_out["removed"] if r["day"] == "2026-01-02"]
+            self.assertEqual([(r["view"], bool(r.get("day_out"))) for r in removed_jan2], [
+                (a + "#image", False),
+                (b + "#image", True),
+            ])
+            # Restoring the whole-day omission brings `b` back while keeping `a` removed.
+            day_row = next(r for r in removed_jan2 if r.get("day_out"))
+            self.assertEqual(ask("/api/sites/lapse", {
+                "site": first, "series": True, "show": True, "frames": [day_row],
+            })[0], 200)
+            after_day_back = read(first, "&all=1")
+            self.assertEqual([p["view"] for p in after_day_back["pictures"] if p["day"] == "2026-01-02"], [b + "#image"])
+            self.assertEqual([r["view"] for r in after_day_back["removed"]], [a + "#image"])
+
+            # 2) Exclude shared `d` across `first` and `second`, then break `d`'s fit at `second` and restore `d` via `first`.
+            shared = next(p for p in after_day_back["pictures"] if p["source"] == d)
+            self.assertEqual(ask("/api/sites/lapse", {
+                "site": first, "series": True, "show": False,
+                "frames": [{"site": shared["site"], "view": shared["view"], "day": shared["day"]}],
+            })[0], 200)
+            real_index = photo_sites.index
+
+            def unaligned_at_second(ws, metas=None, state=None):
+                res = real_index(ws, metas, state)
+                for s in res["sites"]:
+                    if s["id"] == second:
+                        for v in s["views"]:
+                            if v["view"] == d + "#image":
+                                v["fit"] = None
+                return res
+
+            with mock.patch.object(photo_sites, "index", side_effect=unaligned_at_second):
+                self.assertEqual(ask("/api/sites/lapse", {
+                    "site": first, "series": True, "show": True,
+                    "frames": [{"site": first, "view": d + "#image", "day": shared["day"]}],
+                })[0], 200)
+            # Both `first` and `second` have cleared their out_frames exclusion for `d`.
+            sites_after = {s["id"]: s for s in photo_sites.index(self.ws, {sid: {} for sid in self.ids})["sites"]}
+            self.assertNotIn(d + "#image", sites_after[first].get("out_frames", {}))
+            self.assertNotIn(d + "#image", sites_after[second].get("out_frames", {}))
+
+
+

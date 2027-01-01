@@ -49,7 +49,10 @@ class Engine:
             rows.sort(key=lambda v: (v["when"] is None, v["when"] or "", v["view"]))
             days = sorted({v["day"] for v in rows if v["day"]})
             kinds = Counter(v["kind"] for v in rows)
+            on_days = photo_sites._day_words(state)
+            out_frames = photo_sites._frames_out(on_days, rows)
             sites.append({"id": f"site-{n:012x}", "number": n + 1, "also": self.also.get(n, []), "map": "garage", "subject": "S01", "kind": "photo", "anchor": views[0], "views": rows,
+                          "said_days": photo_sites._days_said(on_days, rows), **({"out_frames": out_frames} if out_frames else {}),
                           "place": {"region": region, "side": None, "basis": "label" if region else None, "name": region and region.title(), **({"conflict": ["Door", "Roof"]} if n in self.conflicts else {})}, "name": region.title() if region else f"Site {n + 1}",
                           "window": {"close": self.windows.get(views[0], [.25, .25, .25, .5]), "wide": [0, 0, .5, 1], "set_by": "person" if views[0] in self.windows else "reading"},
                           "days": len(days), "first": days[0] if days else None, "last": days[-1] if days else None,

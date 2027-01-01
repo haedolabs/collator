@@ -1,5 +1,10 @@
 # Changes
 
+## 1.6.0: jump to the ends of a time-lapse and edit its frames
+
+- *First* and *Last* jump to the first and last frames of a time-lapse series, alongside *‹* and *›* to step one frame at a time.
+- *Edit frames* opens a screen showing every frame in the series. Remove individual frames or tick several to remove together, use *Undo*, or restore frames under *Removed from series* without removing other pictures from the same date.
+
 ## 1.5.1: repair damaged source-pack caches
 
 - A plan checks unregistered cached editions against their signed manifest and file fingerprints. A missing or damaged payload is included in the expected transfer instead of producing a misleading zero-byte preview.

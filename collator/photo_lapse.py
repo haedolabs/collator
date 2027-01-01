@@ -46,6 +46,7 @@ WHY = {"blurred": "blurred", "part": "shows only part of the place", "turned": "
        "lost": "the chosen picture could not be used", "unaligned": "no picture could be aligned and normalized", "near": "a day close to it was looked at instead", "new": "not looked at yet", "coming": "chosen by a person, to be shown once it is lined up", "said": "left out by a person"}
 OUT = "out"  # the word for a day left out
 SAID = {"shown": "the picture to show for that day of the time-lapse, chosen by a person", "out": "that day left out of the time-lapse by a person",
+        "frame_out": "frames left out of the time-lapse by a person", "frame_back": "removed frames put back in the time-lapse by a person",
         "back": "a person's word on that day of the time-lapse taken back", "undo": "an answer on the time-lapse undone"}
 FILM = {"side": 1080, "rest": 0.9, "fade": 1.1, "last": 1.8, "rate": 30}  # pixels across, seconds, and pictures a second
 NOTE = {ORIGINAL: "Original: cut, turned, and scaled", NORMALIZED: "Normalized: bent slightly, light evened"}
@@ -200,19 +201,157 @@ def _say(ws, site, day, view, take_back, why, by, modality=None) -> dict:
         state = media._state(ws)
         if view is not None and (state[parse_view(photo_sites._asked(ws, state, [view])[0])[0]]["capture"]["captured_at"] or "")[:10] != day:
             raise CollatorError("That picture was not taken on that day.")
-        held, show = photo_sites._said_days(photo_sites._day_words(state), members, core).get(day, []), None if take_back else view is not None
-        if (held[0]["show"], held[0]["show"] and held[0]["view"]) == (show, show and view) if held else show is None:
+        on_days = photo_sites._day_words(state)
+        held, show = photo_sites._said_days(on_days, members, core).get(day, []), None if take_back else view is not None
+        frames = photo_sites._said_frames(on_days, members, core, modality)
+        cleared_frames = [v for v, words in sorted(frames.items()) if words[0]["show"] is False
+                          and (words[0]["day"] == day if take_back else v == view)]
+        same_day = (held[0]["show"], held[0]["show"] and held[0]["view"]) == (show, show and view) if held else show is None
+        if same_day and not cleared_frames:
             return {"changed": 0, "undo": []}
         # A word said of this site alone goes. Two sites that were one, or that a picture went between, may both follow
         # one word: it stays for the other, and a later one outranks it here.
         local = {row["view"] for row in members if row["core"]}
-        own = [word for word in held if photo_sites._said_at(word, core) and local.issuperset(word["of"])]
-        changes = [(word["view"], LAPSE, str(word["change"]), None) for word in own]
-        if show is not None or len(own) < len(held):
-            stands = view or max(there, key=lambda row: (row["core"], bool(row["fit"]) or row["view"] == site["anchor"], _clear(row)))["view"]
-            changes.append((stands, LAPSE, str(records.next_change(ws)), {
-                "at": [row["view"] for row in site["views"] if row["core"]][:NAMED], "day": day, "show": show, "of": [row["view"] for row in there if row["core"]], "among": [row["view"] for row in there if not row["core"]]}))
+        changes = []
+        if not same_day:
+            own = [word for word in held if photo_sites._said_at(word, core) and local.issuperset(word["of"])]
+            changes.extend((word["view"], LAPSE, str(word["change"]), None) for word in own)
+            if show is not None or len(own) < len(held):
+                stands = view or max(there, key=lambda row: (row["core"], bool(row["fit"]) or row["view"] == site["anchor"], _clear(row)))["view"]
+                changes.append((stands, LAPSE, str(records.next_change(ws)), {
+                    "at": [row["view"] for row in site["views"] if row["core"]][:NAMED], "day": day, "show": show, "of": [row["view"] for row in there if row["core"]], "among": [row["view"] for row in there if not row["core"]]}))
+        for v in cleared_frames:
+            words = frames[v]
+            own_f = [word for word in words if photo_sites._said_at(word, core) and local.issuperset(word["of"])]
+            changes.extend((word["view"], LAPSE, str(word["change"]), None) for word in own_f)
+            if len(own_f) < len(words):
+                changes.append((v, LAPSE, str(records.next_change(ws)), {
+                    "at": [row["view"] for row in site["views"] if row["core"]][:NAMED], "day": day, "only": True, "show": None,
+                    "of": [v] if v in core else [], "among": [] if v in core else [v], **({"modality": modality} if modality else {})}))
         return _recorded(ws, state, changes, site["anchor"], why, by)
+
+
+def exclude(ws, items, show: bool = False, why=None, by=None, modality=None) -> dict:
+    """Remove individual frames (`show=False`) from a time-lapse or put removed frames back (`show=True`). `items` are
+    (site, day, view) tuples so several frames across a combined timeline can be updated and undone in one step."""
+    photo_sites._person("chooses the pictures of a time-lapse: run it in your own terminal")
+    if not isinstance(items, list) or not items or type(show) is not bool:
+        raise CollatorError("Choose at least one frame of the time-lapse.")
+    if modality is not None and not isinstance(modality, str):
+        raise CollatorError("Choose the instrument for this time-lapse.")
+    checked, seen_stills = [], {}
+    for site, day, view in items:
+        if not isinstance(day, str) or not DAY.fullmatch(day):
+            raise CollatorError("Name a day as 2026-05-03.")
+        instruments = {row.get("modality") for row in site["views"]}
+        site_key = site.get("id") or site["anchor"]
+        if view is None:
+            if not show:
+                raise CollatorError("Choose a frame of the time-lapse.")
+            mod = modality
+            if (mod and mod not in instruments) or (not mod and len(instruments) > 1):
+                raise CollatorError("Choose the instrument for this time-lapse.")
+            sub = for_instrument(site, mod) if mod else site
+            if sub.get("said_days", {}).get(day) != OUT and not any(
+                    r["day"] == day and (not mod or r.get("modality") == mod) for r in _members(site)):
+                raise CollatorError("This site has no picture of that day.")
+            checked.append((site, site_key, day, None, mod))
+            continue
+        if not isinstance(view, str):
+            raise CollatorError("Choose a frame of the time-lapse.")
+        sid = parse_view(view)[0]
+        mod = modality or next((row.get("modality") for row in site["views"] if row["view"] == view or parse_view(row["view"])[0] == sid), None)
+        if (mod and mod not in instruments) or (not mod and len(instruments) > 1):
+            raise CollatorError("Choose the instrument for this time-lapse.")
+        known = {row["view"]: row for row in _dated(site) if not mod or row.get("modality") == mod}
+        if view not in known:
+            if site_key not in seen_stills:
+                standing = _standing(ws, site)
+                seen_stills[site_key] = standing["stills"] if standing else {}
+            known.update((k, r) for k, r in seen_stills[site_key].items() if not mod or r.get("modality") == mod)
+        if show and view not in known:
+            sub = for_instrument(site, mod) if mod else site
+            if sub.get("out_frames", {}).get(view) == day:
+                known[view] = {"view": view, "day": day}
+        if view not in known or known[view]["day"] != day:
+            raise CollatorError("That is not a picture of that day lined up with this site.")
+        checked.append((site, site_key, day, view, mod))
+    why = records._why(why or SAID["frame_back" if show else "frame_out"])
+    with ws.writing():
+        ws = open_workspace(ws.root)
+        state = media._state(ws)
+        on_days = photo_sites._day_words(state)
+        changes, anchors, seen_frames, lifted_days = [], {}, set(), set()
+        for site, site_key, day, view, mod in checked:
+            members = [row for row in _members(site) if not mod or row.get("modality") == mod]
+            core = {row["view"] for row in site["views"] if row["core"]}
+            local = {row["view"] for row in members if row["core"]}
+            at_head = [row["view"] for row in site["views"] if row["core"]][:NAMED]
+            held_day = photo_sites._said_days(on_days, members, core).get(day, [])
+            if view is None:
+                if (site_key, mod, day) in lifted_days:
+                    continue
+                lifted_days.add((site_key, mod, day))
+                if held_day and held_day[0]["show"] is False:
+                    there = [row for row in members if row["day"] == day]
+                    own_d = [w for w in held_day if photo_sites._said_at(w, core) and local.issuperset(w["of"])]
+                    for w in own_d:
+                        changes.append((w["view"], LAPSE, str(w["change"]), None))
+                        anchors[w["view"], str(w["change"])] = site["anchor"]
+                    if len(own_d) < len(held_day) and there:
+                        stands = max(there, key=lambda row: (row["core"], bool(row["fit"]) or row["view"] == site["anchor"], _clear(row)))["view"]
+                        num = str(records.next_change(ws))
+                        changes.append((stands, LAPSE, num, {
+                            "at": at_head, "day": day, "show": None,
+                            "of": [row["view"] for row in there if row["core"]], "among": [row["view"] for row in there if not row["core"]]}))
+                        anchors[stands, num] = site["anchor"]
+                continue
+            if (site_key, mod, view) in seen_frames:
+                continue
+            seen_frames.add((site_key, mod, view))
+            if (state[parse_view(photo_sites._asked(ws, state, [view])[0])[0]]["capture"]["captured_at"] or "")[:10] != day:
+                raise CollatorError("That picture was not taken on that day.")
+            held_frame = photo_sites._said_frames(on_days, members, core, mod).get(view, [])
+            if not show:
+                if not (held_frame and held_frame[0]["show"] is False):
+                    own_f = [w for w in held_frame if photo_sites._said_at(w, core) and local.issuperset(w["of"])]
+                    for w in own_f:
+                        changes.append((w["view"], LAPSE, str(w["change"]), None))
+                        anchors[w["view"], str(w["change"])] = site["anchor"]
+                    num = str(records.next_change(ws))
+                    changes.append((view, LAPSE, num, {
+                        "at": at_head, "day": day, "only": True, "show": False,
+                        "of": [view] if view in core else [], "among": [] if view in core else [view], **({"modality": mod} if mod else {})}))
+                    anchors[view, num] = site["anchor"]
+                if held_day and held_day[0]["show"] and held_day[0]["view"] == view and (site_key, mod, day) not in lifted_days:
+                    lifted_days.add((site_key, mod, day))
+                    there = [row for row in members if row["day"] == day]
+                    own_d = [w for w in held_day if photo_sites._said_at(w, core) and local.issuperset(w["of"])]
+                    for w in own_d:
+                        changes.append((w["view"], LAPSE, str(w["change"]), None))
+                        anchors[w["view"], str(w["change"])] = site["anchor"]
+                    if len(own_d) < len(held_day) and there:
+                        stands = max(there, key=lambda row: (row["core"], bool(row["fit"]) or row["view"] == site["anchor"], _clear(row)))["view"]
+                        num = str(records.next_change(ws))
+                        changes.append((stands, LAPSE, num, {
+                            "at": at_head, "day": day, "show": None,
+                            "of": [row["view"] for row in there if row["core"]], "among": [row["view"] for row in there if not row["core"]]}))
+                        anchors[stands, num] = site["anchor"]
+            else:
+                if held_frame and held_frame[0]["show"] is False:
+                    own_f = [w for w in held_frame if photo_sites._said_at(w, core) and local.issuperset(w["of"])]
+                    for w in own_f:
+                        changes.append((w["view"], LAPSE, str(w["change"]), None))
+                        anchors[w["view"], str(w["change"])] = site["anchor"]
+                    if len(own_f) < len(held_frame):
+                        num = str(records.next_change(ws))
+                        changes.append((view, LAPSE, num, {
+                            "at": at_head, "day": day, "only": True, "show": None,
+                            "of": [view] if view in core else [], "among": [] if view in core else [view], **({"modality": mod} if mod else {})}))
+                        anchors[view, num] = site["anchor"]
+        if not changes:
+            return {"changed": 0, "undo": []}
+        return _recorded(ws, state, changes, anchors, why, by)
 
 
 def put_back(ws, steps, why=None, by=None) -> dict:
@@ -226,7 +365,7 @@ def put_back(ws, steps, why=None, by=None) -> dict:
     why = records._why(why or SAID["undo"])
     with ws.writing():
         ws = open_workspace(ws.root)
-        state, changes = {}, []
+        state, changes, anchors = {}, [], {}
         for step in steps:
             view, sid = step["view"], parse_view(step["view"])[0]
             if sid not in state:
@@ -234,7 +373,8 @@ def put_back(ws, steps, why=None, by=None) -> dict:
             if sid not in state:
                 raise CollatorError(f"Nothing was ever said of {sid}.")
             changes.append((view, LAPSE, str(step["word"]), _word(ws, view, str(step["word"])) if step["stands"] else None))
-        return _recorded(ws, state, changes, steps[-1]["anchor"], why, by)
+            anchors[view, str(step["word"])] = step["anchor"]
+        return _recorded(ws, state, changes, anchors, why, by)
 
 
 def _word(ws, view, number) -> dict:
@@ -249,7 +389,9 @@ def _word(ws, view, number) -> dict:
 def _recorded(ws, state, changes, anchor, why, by) -> dict:
     stood = {(view, number): number in photo_sites._said(state[parse_view(view)[0]]).get(view, {}).get(LAPSE, {}) for view, _, number, _ in changes}
     photo_sites._record(ws, state, changes, why, by)
-    return {"changed": len(stood), "undo": [{"view": view, "anchor": anchor, "word": int(number), "stands": was} for (view, number), was in stood.items()]}
+    at = anchor if isinstance(anchor, dict) else {}
+    return {"changed": len(stood), "undo": [{"view": view, "anchor": at.get((view, number), anchor), "word": int(number), "stands": was}
+                                            for (view, number), was in stood.items()]}
 
 
 # ---------------------------------------------------------------- the time-lapse of a site
@@ -368,25 +510,42 @@ def _standing(ws, site):
     for view in views:
         slots.setdefault(slot(view), []).append(view)
     shown = {slot(rows[entry["view"]]): entry for entry in found["pictures"]}
+    alts = {}
+    for entry in found.get("alternates", ()):
+        alts.setdefault(slot(rows[entry["view"]]), []).append(entry)
     left = {slot(rows[entry["view"]]): entry for entry in found["left_out"]}
-    out = {"behind": now is None, "of": found["mark"], "window": found["window"], "stills": found["stills"], "pictures": [], "left_out": []}
+    out = {"behind": now is None, "of": found["mark"], "window": found["window"], "stills": found["stills"],
+           "pictures": [], "alternates": [], "removed": [], "left_out": []}
     for key in sorted(slots):
-        entry = shown.get(key)
+        refused = set(site.get("instrument_frames", {}).get(key[1], site.get("out_frames", {})))
+        candidates = ([shown[key]] if key in shown else []) + alts.get(key, [])
+        dropped = [entry for entry in candidates if entry["view"] in refused]
+        out["removed"].extend({**entry, "said": True} for entry in dropped)
+        kept = [entry for entry in candidates if entry["view"] not in refused]
         word = site.get("instrument_days", {}).get(key[1], words).get(key[0])
-        if word and word != OUT and (word not in rows or slot(rows[word]) != key):
+        if word and word != OUT and (word in refused or word not in rows or slot(rows[word]) != key):
             word = None
-        if entry and word != OUT:
-            out["pictures"].append({**entry, "said": word == entry["view"]})
+        if word and word != OUT:
+            chosen_idx = next((i for i, e in enumerate(kept) if e["view"] == word), None)
+            if chosen_idx:
+                kept = [kept[chosen_idx], *kept[:chosen_idx], *kept[chosen_idx + 1:]]
+        if kept and word != OUT:
+            out["pictures"].append({**kept[0], "said": word == kept[0]["view"]})
+            out["alternates"].extend({**entry, "said": False} for entry in kept[1:])
             continue
-        entry = entry or left.get(key) or {"view": max(slots[key], key=_clear)["view"], "why": "new"}
-        if word == OUT:
-            entry = {"view": entry["view"], "why": "said"}
+        frame_out = word != OUT and (bool(dropped) or (bool(refused) and all(v["view"] in refused for v in slots[key])))
+        if frame_out and not dropped:
+            out["removed"].append({"view": max(slots[key], key=_clear)["view"], "said": True})
+        entry = (dropped[0] if dropped else None) or shown.get(key) or left.get(key) or {"view": max(slots[key], key=_clear)["view"], "why": "new"}
+        if word == OUT or frame_out:
+            entry = {"view": entry["view"], "why": "said", **({"frame_out": True} if frame_out else {})}
         elif word and now is None:
             entry = {"view": word, "why": "coming"}
-        out["left_out"].append({**entry, "said": word is not None})
-    shown_days = {slot(rows[p["view"]]) for p in out["pictures"]}
-    out["alternates"] = [{**entry, "said": False} for entry in found.get("alternates", ()) if slot(rows[entry["view"]]) in shown_days]
-    out["mark"] = _digest([found["mark"], [entry["view"] for entry in out["pictures"]]])[:12]
+        out["left_out"].append({**entry, "said": word is not None or frame_out})
+    parts = [found["mark"], [entry["view"] for entry in out["pictures"]]]
+    if out["removed"]:
+        parts.append([entry["view"] for entry in out["alternates"]])
+    out["mark"] = _digest(parts)[:12]
     return out
 
 
@@ -423,10 +582,13 @@ def of(ws, site) -> dict:
         view, frame = rows[entry["view"]], entry["view"] not in own
         return {**{key: view[key] for key in ("view", "source", "at_ms", "kind", "when", "day")}, "of": len(by_day[view["day"]]) + frame, "frame": frame, **{key: entry[key] for key in ("said", *more)}}
 
-    shown, left = [row(entry) for entry in standing["pictures"]], [row(entry, "why") for entry in standing["left_out"]]
+    shown = [row(entry) for entry in standing["pictures"]]
+    left = [{**row(entry, "why"), **({"frame_out": True} if entry.get("frame_out") else {})} for entry in standing["left_out"]]
     alternates = [row(entry) for entry in standing["alternates"]]
+    removed = [row(entry) for entry in standing.get("removed", ())]
     return {"ready": True, "behind": standing["behind"], "mark": standing["mark"], "window": standing["window"], "days": len(by_day),
-            "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "alternates": alternates, "left_out": left}
+            "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "pictures": shown, "alternates": alternates, "left_out": left,
+            **({"removed": removed} if removed else {})}
 
 
 def _held(ws, site, mark) -> dict:
@@ -537,9 +699,16 @@ def _by_instrument(views):
 
 def for_instrument(site, name):
     """Keep the site's window and anchor, with only this instrument's choices."""
-    if "instrument_days" not in site:
+    if "instrument_days" not in site and "instrument_frames" not in site:
         return site
-    return {**site, "said_days": site["instrument_days"].get(name, {})}
+    out = {**site, "said_days": site.get("instrument_days", {}).get(name, {})}
+    out.pop("instrument_days", None)
+    out.pop("instrument_frames", None)
+    if frames := site.get("instrument_frames", {}).get(name):
+        out["out_frames"] = frames
+    else:
+        out.pop("out_frames", None)
+    return out
 
 
 def _solve(ws, site, views, fixed=False):

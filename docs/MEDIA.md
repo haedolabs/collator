@@ -385,7 +385,7 @@ Each picture must line up with detail on another date and have enough shared, we
 
 **First and latest** puts the ends of the selected timeline side by side. Where no site has a timeline, the page shows the first and latest placed pictures as taken. A region with parts also offers the timelines of its parts. Select an instrument by name to see its own pictures. Use `--modality` with the registered name on the command line.
 
-Press a picture to open the site. The space bar pauses and plays, ← and → step through pictures, and the line can be dragged. A dot marks a picture and a tick marks a date left out. *Save as video* uses the selected pictures and transitions. A choice of picture belongs to the numbered view that supplied it.
+Press a picture to open the site. *First* and *Last* (Home and End) jump to the ends of the series, *‹* and *›* (← and →) step through pictures, the space bar pauses and plays, and the line can be dragged. A dot marks a picture and a tick marks a date left out. *Edit frames* opens a screen with every frame to remove individual frames or a selection, and to put removed frames back. *Save as video* uses the selected pictures and transitions. A choice of picture belongs to the numbered view that supplied it.
 
 **Which picture can be aligned** depends on focus, lighting, distance, direction, coverage, and how well the picture lines up with the others. A change in the place itself can survive when there is enough unchanged detail around it. A large change can also make the match fail. An obstruction can survive the checks, particularly when it fills the window. Compare the originals, the other pictures of the day and any days left out. When none of a day’s pictures qualify for alignment, the strip gives the reason. These include blurred; only part of the place; another direction; something over the place; too dark or burnt out; too far away, with fewer than 200 of its own pixels across the window; or, last, too unlike the other days to be lined up with them. A picture that could not be opened is a reason too. Of more than 160 days, one of each stretch is studied, and the others say so.
 
@@ -403,8 +403,9 @@ Press a picture to open the site. The space bar pauses and plays, ← and → st
 | Word | On the page | From the terminal |
 |---|---|---|
 | Show this picture for its day | the picture under *Other pictures of this day* | `media timelapse SITE --show PHOTO --why "..."` |
+| Remove frames from the series | *Edit frames*, then *Remove* | |
 | Leave a day out | *Leave this day out* | `media timelapse SITE --leave-out DAY --why "..."` |
-| Take either back | *Let Collator choose* | `media timelapse SITE --undo DAY --why "..."` |
+| Take either back | *Put back* in *Edit frames*, or *Let Collator choose* | `media timelapse SITE --undo DAY --why "..."` |
 
 Each numbered view keeps its own answers. Leaving out a date keeps the combined timeline from filling it with a different view from the same instrument. At a site with more than one instrument, a choice or omission affects only the instrument being viewed. On the command line, add `--modality NAME` to `--leave-out` or `--undo` at such a site. `--show` can tell the instrument from the picture. When sites are joined or parted, a word goes with the pictures it was about: a chosen picture brings it along, and a day stays left out while it has no other picture than those it had then.
 

@@ -142,11 +142,34 @@ def _said_days(words, rows, at=None) -> dict:
         return _said_at(word, core if at is None else at) or (word["view"] in own if word["show"] else bool(own) and here <= {*word["of"], *word["among"]})
 
     for day, here in by_day.items():
-        said = {(word["view"], word["change"]): word for sid in {parse_view(view)[0] for view in here} for word in words.get(sid, ()) if word["day"] == day}
+        said = {(word["view"], word["change"]): word for sid in {parse_view(view)[0] for view in here}
+                for word in words.get(sid, ()) if word["day"] == day and not word.get("only")}
         held = sorted((word for word in said.values() if holds(word, here)), key=lambda word: -word["change"])
         if held:
             out[day] = held
     return out
+
+
+def _said_frames(words, rows, at=None, modality=None) -> dict:
+    """The words that hold for single frames of a time-lapse at a site with these views, {view: [word]}, the latest
+    first. A rescued frame of a clip whose source is here keeps its word too."""
+    core = {row["view"] for row in rows if row["core"]}
+    sources = {parse_view(row["view"])[0] for row in rows}
+    days = {row["day"] for row in rows if row["day"]}
+    seen = {}
+    for sid in sources:
+        for word in words.get(sid, ()):
+            if not word.get("only") or word["day"] not in days:
+                continue
+            if word.get("modality") and word["modality"] != modality:
+                continue
+            if _said_at(word, core if at is None else at) or bool(core & set(word["of"])):
+                seen.setdefault(word["view"], {})[word["change"]] = word
+    return {view: sorted(held.values(), key=lambda word: -word["change"]) for view, held in seen.items()}
+
+
+def _frames_out(words, rows, at=None, modality=None) -> dict:
+    return {view: held[0]["day"] for view, held in _said_frames(words, rows, at, modality).items() if held[0]["show"] is False}
 
 
 def _days_named(state, known) -> set:
@@ -1882,6 +1905,8 @@ def _lapse_trials(sites, views, cards, on_days, charts, *pairs):
         if trials:
             site["lapse_trials"] = trials
             site["said_days"] = _days_said(on_days, [*site["views"], *trials])
+            if out_frames := _frames_out(on_days, [*site["views"], *trials]):
+                site["out_frames"] = out_frames
 
 
 def _index(ws, metas, state) -> dict:
@@ -1930,6 +1955,8 @@ def _index(ws, metas, state) -> dict:
     _answer_for(sites, _GRAPHS[str(ws.root)]["gone"])
     for site in sites:
         site["said_days"] = _days_said(on_days, site["views"])
+        if out_frames := _frames_out(on_days, site["views"]):
+            site["out_frames"] = out_frames
         _finish(site, cards, charts[site["map"]], heard)
     _offers(sites, views, found, near, _GRAPHS[str(ws.root)]["parted"])
     under = [assistant_mode(), views, words, windows, sharp, on_days, near, cards, _as_read(charts), heard, raw, [_GRAPHS[str(ws.root)][name] for name in ("graph", "sites", "parted")]]
@@ -1948,6 +1975,15 @@ def _index(ws, metas, state) -> dict:
                 # The anchor identifies the whole site, but choices belong to a single instrument.
                 at = {row["view"] for row in site["views"] if row["core"]}
                 site["instrument_days"] = {word: _days_said(on_days, rows, at) for word, rows in instruments.items()}
+                site["instrument_frames"] = {word: _frames_out(on_days, rows, at, word) for word, rows in instruments.items()}
+                out_frames = {v: d for f in site["instrument_frames"].values() for v, d in f.items()}
+            else:
+                only_mod = next(iter(instruments), None)
+                out_frames = _frames_out(on_days, [*site["views"], *site.get("lapse_trials", ())], modality=only_mod)
+            if out_frames:
+                site["out_frames"] = out_frames
+            else:
+                site.pop("out_frames", None)
         del site["refused"], site["related"], site["likely"], site["square"]
     held = {row["view"] for site in sites for row in site["views"]}
     lined = {row["view"] for site in sites for row in site["views"] if row["fit"]}
@@ -1978,7 +2014,8 @@ def _as_read(charts) -> dict:
 
 def _copied(site, *without) -> dict:
     """A site that can be changed with nothing done to this one."""
-    out = {key: dict(value) if isinstance(value, dict) else value for key, value in site.items() if key not in without}
+    out = {key: {k: dict(v) if isinstance(v, dict) else v for k, v in value.items()} if isinstance(value, dict) else value
+           for key, value in site.items() if key not in without}
     out["views"] = [{**row, "fit": row["fit"] and dict(row["fit"])} for row in site["views"]]
     return {**out, "also": list(site["also"]), "offers": [dict(offer) for offer in site.get("offers", ())]}
 
@@ -2070,6 +2107,8 @@ def _by_place(ws, store, sites, raw, views, words, windows, sharp, on_days, near
             finish(site[0])
             site[0]["by_place"] = True
             site[0]["said_days"] = _days_said(on_days, site[0]["views"])
+            if out_frames := _frames_out(on_days, site[0]["views"]):
+                site[0]["out_frames"] = out_frames
             more.append(site[0])
             made.append(one)
     own += [[dict(row) for row in site["views"]] for site in more]
@@ -2113,6 +2152,8 @@ def _add_rows(site, rows, views, on_days) -> None:
                 now["best_of_day"] = False
             best["best_of_day"] = True
     site["said_days"] = {**_days_said(on_days, site["views"]), **site["said_days"]}
+    if out_frames := {**_frames_out(on_days, site["views"]), **site.get("out_frames", {})}:
+        site["out_frames"] = out_frames
     _count(site)
 
 
