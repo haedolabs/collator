@@ -350,10 +350,14 @@ func look(_ p: Laid, _ unit: Float) -> [[Float]] {
     }
     (gray, red) = (filled(gray), filled(red))
     let core = blurred(m, n, 2 * unit).map { Float($0 > 0.97 ? 1 : 0) }
-    let bands: [([Float], Float, Float, Float, Float)] = [(gray, 1.1, 5, 1, 2e-5), (gray, 3, 16, 0.8, 3e-5), (red, 3, 16, 0.7, 4e-4)]
-    return bands.map { plane, low, high, much, floor in
+    let bands: [([Float], Float, Float, Float, Float, Float)] = [
+        (gray, 1.1, 5.5, 0.95, 2e-5, 16),
+        (gray, 3.5, 30, 0.90, 4e-5, 20),
+        (red, 3.0, 30, 0.75, 4e-4, 20)
+    ]
+    return bands.map { plane, low, high, much, floor, span in
         let band = vDSP.subtract(blurred(plane, n, low * unit), blurred(plane, n, high * unit))
-        var strength = vDSP.add(floor, blurred(vDSP.multiply(band, band), n, 16 * unit))
+        var strength = vDSP.add(floor, blurred(vDSP.multiply(band, band), n, span * unit))
         vvrsqrtf(&strength, strength, [Int32(count)])
         return vDSP.multiply(vDSP.multiply(much, band), vDSP.multiply(strength, core))
     }
@@ -363,8 +367,8 @@ func look(_ p: Laid, _ unit: Float) -> [[Float]] {
 struct Lattice {
     let at: [(x: Int, y: Int)], x: [Double], y: [Double]
 
-    init(_ k: Int, _ side: Int) {
-        let c = (0..<k).map { Int(((Double($0) + 0.5) / Double(k) * Double(side)).rounded(.toNearestOrEven)) }
+    init(_ k: Int, _ side: Int, span: (Double, Double) = (0, 1)) {
+        let c = (0..<k).map { Int(((span.0 + (Double($0) + 0.5) / Double(k) * (span.1 - span.0)) * Double(side)).rounded(.toNearestOrEven)) }
         at = c.flatMap { y in c.map { (x: $0, y: y) } }
         (x, y) = (at.map { Double($0.x) / Double(side) }, at.map { Double($0.y) / Double(side) })
     }
@@ -521,8 +525,8 @@ func basis(_ n: Int, _ x: [Double], _ y: [Double]) -> [Double] {
     return out
 }
 
-/// What a grid costs for not being flat: its second differences, and a little for any slope and any value at all.
-func stiffness(_ n: Int) -> [Double] {
+/// What a grid costs for not being flat: its second differences, and unless `affineFree`, a little for any slope and value.
+func stiffness(_ n: Int, affineFree: Bool = false) -> [Double] {
     let N = n * n, h = 1 / Double(n - 1)
     var out = [Double](repeating: 0, count: N * N)
     /// Adds much * (row' row) for a row of differences given by its nodes and their weights.
@@ -531,10 +535,10 @@ func stiffness(_ n: Int) -> [Double] {
         let at = r * n + c
         for (step, room) in [(1, c), (n, r)] {
             if room + 2 < n { add(1, [(at, 1 / (h * h)), (at + step, -2 / (h * h)), (at + 2 * step, 1 / (h * h))]) }
-            if room + 1 < n { add(0.02, [(at, -1 / h), (at + step, 1 / h)]) }
+            if !affineFree, room + 1 < n { add(0.02, [(at, -1 / h), (at + step, 1 / h)]) }
         }
         if r + 1 < n, c + 1 < n { add(2, [(at, 1 / (h * h)), (at + 1, -1 / (h * h)), (at + n, -1 / (h * h)), (at + n + 1, 1 / (h * h))]) }
-        add(0.002, [(at, 1)])
+        if !affineFree { add(0.002, [(at, 1)]) }
     } }
     return out
 }
@@ -545,9 +549,9 @@ struct Pull { let first: Int, second: Int; var places: [Int], by: [[Double]], we
 
 /// One smooth surface for each picture (nodes x parts) whose differences agree with what the pairs say, all solved
 /// together. Each round counts a pull by how well it agrees with the rest so far (Geman-McClure), ever more strictly.
-/// Where `from` is given, the surfaces are what is added to it, and the whole is what should be smooth.
-func joint(_ pictures: Int, _ pulls: [Pull], _ basis: [Double], _ stiff: [Double], weight: Double, scales: [Double], parts: Int, from: [[Double]]? = nil) -> [[Double]]? {
-    let N = Int(Double(stiff.count).squareRoot().rounded()), size = pictures * N
+/// Where `from` is given, the surfaces are what is added to it, and `fromStiff` (defaulting to `stiff`) penalizes the prior.
+func joint(_ pictures: Int, _ pulls: [Pull], _ basis: [Double], _ stiff: [Double], weight: Double, scales: [Double], parts: Int, from: [[Double]]? = nil, fromStiff: [Double]? = nil) -> [[Double]]? {
+    let N = Int(Double(stiff.count).squareRoot().rounded()), size = pictures * N, priorStiff = fromStiff ?? stiff
     var g = [[Double]](repeating: [Double](repeating: 0, count: N * parts), count: pictures)
     for (round, scale) in scales.enumerated() {
         var H = [Double](repeating: 0, count: size * size), R = [Double](repeating: 0, count: size * parts)
@@ -584,7 +588,7 @@ func joint(_ pictures: Int, _ pulls: [Pull], _ basis: [Double], _ stiff: [Double
         }
         for v in 0..<pictures { for r in 0..<N { for c in 0..<N {
             H[(v * N + r) * size + v * N + c] += weight * stiff[r * N + c]
-            if let from { for p in 0..<parts { R[p * size + v * N + r] -= weight * stiff[r * N + c] * from[v][c * parts + p] } }
+            if let from { for p in 0..<parts { R[p * size + v * N + r] -= weight * priorStiff[r * N + c] * from[v][c * parts + p] } }
         } } }
         var uplo = Int8(UInt8(ascii: "L")), order = __CLPK_integer(size), sides = __CLPK_integer(parts), lead = order, leadRight = order, info: __CLPK_integer = 0
         dposv_(&uplo, &order, &sides, &H, &lead, &R, &leadRight, &info)
@@ -654,7 +658,7 @@ final class Study {
             let opened = try several(of.count, at: 4) { n -> Shot? in
                 let one = job.pictures[of[n]]
                 guard let laid = try? laid(one.of, side) else { return nil }
-                let q = quality(laid, wide)
+                let q = quality(laid, wide, nativeAcross: pixels(one.of, [0, 0, 1]))
                 return Shot(at: of[n], day: day, said: one.said || one.held == true, held: one.held == true, asked: one.of, laid: laid, fills: q.fills, sharp: q.sharp, fine: q.fine, light: q.light, bright: q.bright, blown: q.blown)
             }, read = opened.compactMap { $0 }
             missed += of.indices.filter { opened[$0] == nil }.map { of[$0] }
@@ -678,17 +682,66 @@ final class Study {
         shots = kept
         pairs = matched()
         var found = try matches(shots.map(\.look), shots.map(\.laid.shown), side, pairs, lattice, size: Study.patch, reach: Study.reach)
-        try wider(&found)
-        pulls = Study.pulls(found, pairs, side, like: (0.15, 0.35), lead: (0.03, 0.15))
+        let (warpedWeak, fallbackFound) = try wider(&found)
+        pulls = Study.pulls(found, pairs, side, like: (0.15, 0.35), lead: (0.012, 0.12))
         try solve()
+        if !warpedWeak.isEmpty {
+            let at = try several(shots.count) { self.taken($0) }
+            let bentLooks = zip(shots, at).map { s, w in s.look.map { moved($0, side, w.x, w.y) } }
+            let bentShown = at.map(\.shown)
+            let fine = try matches(bentLooks, bentShown, side, warpedWeak.map { pairs[$0] }, lattice, size: Study.patch, reach: 14)
+            let B0 = basis(Study.nodes, lattice.x, lattice.y)
+            let atNodes = bends.map { applied(B0, $0, 2) }
+            var updated = false
+            for (p, row) in zip(warpedWeak, fine) {
+                let good = row.indices.filter { row[$0].like > 0.16 && row[$0].lead > 0.015 }
+                guard good.count >= 10 else {
+                    if let prev = fallbackFound[p] {
+                        found[p] = prev
+                        updated = true
+                    }
+                    continue
+                }
+                let (i, j) = pairs[p]
+                let rx = lattice.x.indices.map { k -> Double in
+                    let r = row[k].like > -1 ? Double(row[k].x) / Double(side) : 0
+                    return min(max(lattice.x[k] + r, 0), 1)
+                }
+                let ry = lattice.y.indices.map { k -> Double in
+                    let r = row[k].like > -1 ? Double(row[k].y) / Double(side) : 0
+                    return min(max(lattice.y[k] + r, 0), 1)
+                }
+                let Bj = applied(basis(Study.nodes, rx, ry), bends[j], 2)
+                found[p] = row.indices.map { k in
+                    let f = row[k]
+                    guard f.like > 0.14, f.lead > 0.012 else { return Found() }
+                    let tx = Double(f.x) + (Bj[k * 2] - atNodes[i][k * 2]) * Double(side)
+                    let ty = Double(f.y) + (Bj[k * 2 + 1] - atNodes[i][k * 2 + 1]) * Double(side)
+                    return Found(x: Float(tx), y: Float(ty), like: f.like, lead: f.lead)
+                }
+                updated = true
+            }
+            if updated {
+                pulls = Study.pulls(found, pairs, side, like: (0.15, 0.35), lead: (0.012, 0.12))
+                try solve()
+            }
+        }
     }
 
-    /// A rough placement can put the same mark outside the first search. Try twice as far on
-    /// a smaller picture. Only a consistent displacement across many patches can replace it.
-    func wider(_ found: inout [[Found]]) throws {
-        let weak = pairs.indices.filter { p in found[p].filter { $0.like > 0.4 && $0.lead > 0.1 }.count < 24 }
-        guard !weak.isEmpty else { return }
-        let side = Study.side / 2
+    /// A rough placement or tilted view can put matching patches outside the first search, or skew them across the window.
+    /// Fit a smooth affine displacement on an inner half-size lattice before refining at full resolution.
+    func wider(_ found: inout [[Found]]) throws -> ([Int], [Int: [Found]]) {
+        var fits320 = [Int: (ax: [Double], ay: [Double], inliers: [Int])]()
+        let weak = pairs.indices.filter { p in
+            if let fit = fitAffineLattice(found[p], lattice, Study.side, maxCenter: Double(Study.reach) / Double(Study.side), inlierReach: 3.2 / Double(Study.side)) {
+                fits320[p] = fit
+                let skew = hypot(fit.ax[1], fit.ax[2]) + hypot(fit.ay[1], fit.ay[2])
+                if fit.inliers.count >= 18 && skew <= 0.06 { return false }
+            }
+            return true
+        }
+        guard !weak.isEmpty else { return ([], [:]) }
+        let side = Study.side / 2, innerLat = Lattice(7, side, span: (0.16, 0.84)), reach = 22
         func half(_ plane: [Float]) -> [Float] {
             var out = [Float](repeating: 0, count: side * side)
             for i in out.indices {
@@ -697,15 +750,30 @@ final class Study {
             }
             return out
         }
-        let wide = try matches(shots.map { $0.look.map(half) }, shots.map { half($0.laid.shown) }, side, weak.map { pairs[$0] }, Lattice(Study.k, side), size: 28, reach: Study.reach)
+        let wide = try matches(shots.map { $0.look.map(half) }, shots.map { half($0.laid.shown) }, side, weak.map { pairs[$0] }, innerLat, size: 36, reach: reach, apart: 3)
+        let maxCenter = 22.0 / Double(side)
+        var warped = [Int](), fallback = [Int: [Found]]()
         for (p, row) in zip(weak, wide) {
-            let clear = row.filter { $0.like > 0.3 && $0.lead > 0.07 }
-            guard clear.count >= 8 else { continue }
-            let x = Float(median(clear.map { Double($0.x) })), y = Float(median(clear.map { Double($0.y) }))
-            func near(_ f: Found) -> Bool { max(abs(f.x - x), abs(f.y - y)) <= 4 }
-            guard max(abs(x), abs(y)) > 8, clear.filter(near).count >= max(8, clear.count / 2) else { continue }
-            found[p] = row.map { f in near(f) ? Found(x: 2 * f.x, y: 2 * f.y, like: f.like, lead: f.lead) : Found() }
+            if let fit = fitAffineLattice(row, innerLat, side, maxCenter: maxCenter, inlierReach: 4.0 / Double(side)), fit.inliers.count >= 10 {
+                let nontrivialShift = max(abs(fit.ax[0]), abs(fit.ay[0])) > 7.0 / Double(side)
+                let nontrivialSkew = hypot(fit.ax[1], fit.ax[2]) + hypot(fit.ay[1], fit.ay[2]) > 0.06
+                guard nontrivialShift || nontrivialSkew else { continue }
+                let meanLike = Float(fit.inliers.map { Double(row[$0].like) }.reduce(0, +) / Double(fit.inliers.count))
+                guard meanLike >= 0.22 else { continue }
+                if let f320 = fits320[p], Double(fit.inliers.count) / 49.0 < 0.85 * Double(f320.inliers.count) / 121.0 {
+                    continue
+                }
+                fallback[p] = found[p]
+                found[p] = lattice.x.indices.map { k in
+                    let ux = lattice.x[k], uy = lattice.y[k]
+                    let px = fit.ax[0] + fit.ax[1] * (ux - 0.5) + fit.ax[2] * (uy - 0.5)
+                    let py = fit.ay[0] + fit.ay[1] * (ux - 0.5) + fit.ay[2] * (uy - 0.5)
+                    return Found(x: Float(px * Double(Study.side)), y: Float(py * Double(Study.side)), like: max(0.32, meanLike), lead: 0.12)
+                }
+                if nontrivialSkew { warped.append(p) }
+            }
         }
+        return (warped, fallback)
     }
 
     /// The pictures the others are measured against: those that are to stay, or all where none is.
@@ -742,11 +810,13 @@ final class Study {
         let of = (0..<days).map { d in shots.indices.filter { shots[$0].day == d } }, held = (0..<days).filter { !of[$0].isEmpty }
         func worth(_ i: Int) -> Double { min(shots[i].fills, 0.97) * 2 + min(shots[i].sharp, 1) }
         let best = of.map { Array($0.sorted { (worth($0), $1) > (worth($1), $0) }.prefix(2)) }
+        let anchors = held.indices.filter { m in of[held[m]].contains { shots[$0].held } }
+        let hubs = anchors.isEmpty ? Array(held.indices.prefix(2)) : Array(anchors.prefix(3))
         var out = Set<[Int]>()
         for (n, d) in held.enumerated() {
             let others = held.indices.filter { $0 != n }.sorted { (abs($0 - n), $0) < (abs($1 - n), $1) }
             let rest = Array(others.dropFirst(4)), step = max(1, rest.count / 3)
-            let chosen = others.prefix(4) + stride(from: 0, to: rest.count, by: step).prefix(3).map { rest[$0] }
+            let chosen = Set(others.prefix(4) + stride(from: 0, to: rest.count, by: step).prefix(3).map { rest[$0] } + hubs.filter { $0 != n })
             for a in of[d] {
                 for b in of[d] where b != a { out.insert([min(a, b), max(a, b)]) }
                 for m in chosen { for b in best[held[m]] { out.insert([min(a, b), max(a, b)]) } }
@@ -768,7 +838,7 @@ final class Study {
     }
 
     func solve() throws {
-        guard let made = joint(shots.count, pulls, basis(Study.nodes, lattice.x, lattice.y), stiffness(Study.nodes), weight: 3e-3, scales: [0.05, 0.05, 0.03, 0.02, 0.014, 0.010, 0.008, 0.008], parts: 2)
+        guard let made = joint(shots.count, pulls, basis(Study.nodes, lattice.x, lattice.y), stiffness(Study.nodes), weight: 3e-3, scales: [0.12, 0.08, 0.05, 0.03, 0.02, 0.014, 0.010, 0.008], parts: 2)
         else { throw LapseError.unsolved }
         bends = made
     }
@@ -956,17 +1026,64 @@ final class Study {
         } }
     }
 
+    /// Non-affine curvature residual and relative Jacobian stretch ratio of each picture's bend against `ref` inside `box`.
+    /// Moderate head tilt or perspective skew is affine and normalizes cleanly; folding or grazing foreshortening does not.
+    func skewApart(_ box: [Double], _ ref: Int) -> [(nonAffine: Double, aniso: Double, det: Double)] {
+        let c = (0..<9).map { (Double($0) + 0.5) / 9 }, x = c.flatMap { _ in c }, y = c.flatMap { v in c.map { _ in v } }
+        let B = basis(Study.nodes, x.map { box[0] + $0 * box[2] }, y.map { box[1] + $0 * box[2] }), N = Study.nodes * Study.nodes
+        let zx = x.map { $0 - 0.5 }, zy = y.map { $0 - 0.5 }
+        let sxx = zx.map { $0 * $0 }.reduce(0, +), syy = zy.map { $0 * $0 }.reduce(0, +)
+        func decomposed(_ i: Int) -> (j11: Double, j12: Double, j21: Double, j22: Double, rx: [Double], ry: [Double]) {
+            var dx = [Double](repeating: 0, count: 81), dy = dx
+            let g = bends[i]
+            for k in 0..<81 { for q in 0..<N { dx[k] += B[k * N + q] * g[q * 2] / box[2]; dy[k] += B[k * N + q] * g[q * 2 + 1] / box[2] } }
+            let mx = mean(dx), my = mean(dy)
+            for k in 0..<81 { dx[k] -= mx; dy[k] -= my }
+            let a1 = zip(dx, zx).map(*).reduce(0, +) / sxx, a2 = zip(dx, zy).map(*).reduce(0, +) / syy
+            let b1 = zip(dy, zx).map(*).reduce(0, +) / sxx, b2 = zip(dy, zy).map(*).reduce(0, +) / syy
+            let rx = (0..<81).map { k in dx[k] - (a1 * zx[k] + a2 * zy[k]) }
+            let ry = (0..<81).map { k in dy[k] - (b1 * zx[k] + b2 * zy[k]) }
+            return (1 + a1, a2, b1, 1 + b2, rx, ry)
+        }
+        let base = decomposed(ref)
+        let baseDet = base.j11 * base.j22 - base.j12 * base.j21
+        return bends.indices.map { i in
+            if i == ref { return (0, 1, 1) }
+            let cur = decomposed(i)
+            var res = 0.0
+            for k in 0..<81 {
+                let ux = cur.rx[k] - base.rx[k], uy = cur.ry[k] - base.ry[k]
+                res += ux * ux + uy * uy
+            }
+            let nonAffine = (res / 81).squareRoot()
+            guard abs(baseDet) > 1e-6 else { return (nonAffine, 99, 0) }
+            // Compose J_cur * J_ref^-1 so relative stretch and determinant are symmetric between ref and cur.
+            let m11 = (cur.j11 * base.j22 - cur.j12 * base.j21) / baseDet
+            let m12 = (-cur.j11 * base.j12 + cur.j12 * base.j11) / baseDet
+            let m21 = (cur.j21 * base.j22 - cur.j22 * base.j21) / baseDet
+            let m22 = (-cur.j21 * base.j12 + cur.j22 * base.j11) / baseDet
+            let det = m11 * m22 - m12 * m21
+            let tr = m11 * m11 + m12 * m12 + m21 * m21 + m22 * m22
+            let gap = max(0, tr * tr - 4 * det * det).squareRoot()
+            let sMax = max(0, (tr + gap) * 0.5).squareRoot(), sMin = max(1e-9, (tr - gap) * 0.5).squareRoot()
+            return (nonAffine, sMax / sMin, det)
+        }
+    }
+
     /// Which pictures may decide the window: in focus, neither too dark nor burnt out, and from near enough the direction
     /// most days have.
     func sortOut() {
         let far = apart([0.2, 0.2, 0.6]), blur = Study.blur(shots), light = Study.light(shots)
         let fine = shots.map { blur($0) < 0 && light($0) < 0 }
+        let fullEnough = shots.indices.contains { fine[$0] && shots[$0].fills >= 0.85 }
         func rank(_ i: Int) -> (Int, Int, Int, Double, Int) {
-            let near = shots.indices.filter { fine[$0] && far[i][$0] < 0.035 }
+            let near = shots.indices.filter { fine[$0] && (!fullEnough || shots[$0].fills >= 0.85) && far[i][$0] < 0.045 }
             return (Set(near.filter { shots[$0].held }.map { shots[$0].day }).count, Set(near.map { shots[$0].day }).count, near.count, -median(far[i]), -i)
         }
         center = shots.indices.max { rank($0) < rank($1) } ?? 0
-        plain = shots.indices.map { fine[$0] && far[center][$0] < 0.06 }
+        let closeDays = Set(shots.indices.filter { fine[$0] && (!fullEnough || shots[$0].fills >= 0.85) && far[center][$0] < 0.06 }.map { shots[$0].day }).count
+        let limit = closeDays >= 2 ? 0.06 : 0.10
+        plain = shots.indices.map { fine[$0] && (!fullEnough || shots[$0].fills >= 0.85) && far[center][$0] < limit }
     }
 
     /// The places where something lies over what is shown. With two or more other pictures of the day that agree there: this
@@ -1035,7 +1152,7 @@ final class Study {
     func choose(_ box: [Double]) -> (shown: [Int], alternates: [Int], left: [(at: Int, why: String)]) {
         let V = shots.count, K = lattice.at.count
         let inside = (0..<K).filter { lattice.x[$0] > box[0] && lattice.x[$0] < box[0] + box[2] && lattice.y[$0] > box[1] && lattice.y[$0] < box[1] + box[2] }
-        let those = Study.steer(shots), sharp = median(those.map(\.sharp)), usualLight = median(those.map(\.light)), blur = Study.blur(shots), light = Study.light(shots), far = apart(box)[center]
+        let those = Study.steer(shots), sharp = median(those.map(\.sharp)), usualLight = median(those.map(\.light)), blur = Study.blur(shots), light = Study.light(shots), far = apart(box)[center], skew = skewApart(box, center)
         var worth = [Double](repeating: 0, count: V), wrong = [[(String, Double)]](repeating: [], count: V)
         for i in 0..<V {
             let s = shots[i], fill = sees(s.asked, box, bend(i), 40), over = mean(inside.map { hidden[i * K + $0] ? 1 : 0 })
@@ -1043,9 +1160,10 @@ final class Study {
             let across = pixels(s.asked, box)
             worth[i] = 2 * min(cross, 1.15) - 8 * max(0, 0.995 - fill) - 4 * max(0, over - 0.02) - 12 * max(0, far[i] - 0.012)
             worth[i] += 0.5 * min(s.sharp / sharp, 1.1) - 0.25 * max(0, usualLight - 1 - s.light) - 0.3 * max(0, log2(500 / across)) - s.blown
+            let turned = (skew[i].det <= 0.35 || skew[i].det >= 2.65) ? 2.0 : max((far[i] - 0.13) / 0.03, max((skew[i].aniso - 1.50) / 0.15, (skew[i].nonAffine - 0.065) / 0.02))
             // What keeps a picture from being shown, each as how far past its limit it is.
             wrong[i] = [("part", (0.955 - fill) / 0.2), ("blurred", blur(s)), ("dark", light(s)),
-                        ("turned", (far[i] - 0.06) / 0.02), ("hidden", (over - 0.15) / 0.1), ("small", log2(200 / across))]
+                        ("turned", turned), ("hidden", (over - 0.15) / 0.1), ("small", log2(200 / across))]
             if let most = wrong[i].map(\.1).max(), most > 0 { worth[i] = -2 * most }
         }
         func alike(_ i: Int, _ j: Int) -> Double {
@@ -1079,11 +1197,12 @@ func grid(_ bend: [Double]) -> Grid {
 
 /// Of the site's own window: how much of it a picture shows, how much of its detail is fine, that fine detail itself, and its
 /// light in stops. Of all that was studied: the light that a fifth of it is brighter than, and how much of it is burnt out.
-func quality(_ p: Laid, _ wide: Double) -> (fills: Double, sharp: Double, fine: Double, light: Double, bright: Double, blown: Double) {
+func quality(_ p: Laid, _ wide: Double, nativeAcross: Double? = nil) -> (fills: Double, sharp: Double, fine: Double, light: Double, bright: Double, blown: Double) {
     let n = p.side, reach = 0.4 / wide
+    let nativeScale = nativeAcross.map { min(1.0, max(0.55, $0 / Double(n))) } ?? 1.0, step = Float(1.0 / nativeScale)
     var g = [Float](repeating: 0, count: n * n)
     for i in g.indices { g[i] = log2f(max(0.25 * toLinear[Int(p.r[i] * 4096)] + 0.6 * toLinear[Int(p.g[i] * 4096)] + 0.15 * toLinear[Int(p.b[i] * 4096)], 1e-3)) }
-    let near = blurred(g, n, 1), wider = blurred(g, n, 4), edge = blurred(p.shown, n, 3)
+    let near = blurred(g, n, step), wider = blurred(g, n, 4 * step), edge = blurred(p.shown, n, 3)
     var inner = 0, seen = 0, light = [Float](), fine = (0.0, 0.0, 0), core = fine
     for y in 0..<n { for x in 0..<n where max(abs((Double(x) + 0.5) / Double(n) - 0.5), abs((Double(y) + 0.5) / Double(n) - 0.5)) < reach {
         let i = y * n + x
@@ -1303,6 +1422,7 @@ func connected(_ days: [Int], _ pairs: [(Int, Int)], _ references: Set<Int>) -> 
 func refined(_ of: [Asked], _ start: [[Double]], _ days: [Int]) throws -> (bends: [[Double]], alike: [Double], links: [(Int, Int)]) {
     let side = 384, plan = [(size: 56, reach: 16, k: 11), (size: 44, reach: 10, k: 13), (size: 38, reach: 7, k: 15)]
     let n = Study.nodes, N = n * n, V = of.count, c = (0..<n).map { Double($0) / Double(n - 1) }, nx = c.flatMap { _ in c }, ny = c.flatMap { v in c.map { _ in v } }
+    let stiff = stiffness(n), bendStiff = stiffness(n, affineFree: true)
     let every = (1..<V).flatMap { apart in (0..<(V - apart)).map { ($0, $0 + apart) } }
     func judged(_ h: [[Double]], _ laidOut: [Laid], _ looks: [[[Float]]], _ pairs: [(Int, Int)]) throws -> (bends: [[Double]], alike: [Double], links: [(Int, Int)]) {
         let checks = pairs.filter { days[$0.0] != days[$0.1] }
@@ -1313,7 +1433,7 @@ func refined(_ of: [Asked], _ start: [[Double]], _ days: [Int]) throws -> (bends
             let seen = row.filter { $0.like > -1 }.count
             let hits = row.indices.filter { k in
                 let f = row[k]
-                return f.like > 0.12 && f.lead >= 0.02 && hypotf(f.x, f.y) <= 1.5
+                return f.like > 0.12 && f.lead >= 0.008 && hypotf(f.x, f.y) <= 2.0
             }
             let score = Double(hits.count) / Double(max(1, seen))
             guard hits.count >= 8, score >= 0.20 else { continue }
@@ -1334,10 +1454,10 @@ func refined(_ of: [Asked], _ start: [[Double]], _ days: [Int]) throws -> (bends
         var h = start
         for (size, reach, k) in plan {
             let places = Lattice(k, side), (laidOut, looks) = try pictured(h)
-            let pulls = Study.pulls(try matches(looks, laidOut.map(\.shown), side, pairs, places, size: size, reach: reach), pairs, side, like: (0.12, 0.35), lead: (0.03, 0.12))
+            let pulls = Study.pulls(try matches(looks, laidOut.map(\.shown), side, pairs, places, size: size, reach: reach), pairs, side, like: (0.12, 0.35), lead: (0.012, 0.10))
             // Nothing to pull by leaves the bends as they are. Whether two lie together is asked all the same.
             guard !pulls.isEmpty else { return try judged(h, laidOut, looks, pairs) }
-            guard let more = joint(V, pulls, basis(n, places.x, places.y), stiffness(n), weight: 2e-3, scales: [0.03, 0.02, 0.012, 0.008, 0.006, 0.005, 0.005], parts: 2, from: h) else { throw LapseError.unsolved }
+            guard let more = joint(V, pulls, basis(n, places.x, places.y), stiff, weight: 2e-3, scales: [0.03, 0.02, 0.012, 0.008, 0.006, 0.005, 0.005], parts: 2, from: h, fromStiff: bendStiff) else { throw LapseError.unsolved }
             // What is added goes on top of what was there: taken from where the new bend says, and there from where the old one did.
             let new = (0..<V).map { v -> [Double] in
                 let there = applied(basis(n, (0..<N).map { nx[$0] + more[v][$0 * 2] }, (0..<N).map { ny[$0] + more[v][$0 * 2 + 1] }), h[v])
@@ -1353,9 +1473,9 @@ func refined(_ of: [Asked], _ start: [[Double]], _ days: [Int]) throws -> (bends
     // Of many pictures, those far apart are not all matched with each other. Where none is then found to lie with another,
     // two that were not matched may still do so, as with days between them that a person chose: every pair is matched.
     let near = every.filter { i, j in
-        // Every view in a long burst needs a chance to meet a picture from another date.
+        // Every view in a long burst needs a chance to meet a picture from another date, and every date meets the lead views.
         let nextDay = days[i] != days[j] && (days[i + 1] == days[j] || days[j - 1] == days[i])
-        return nextDay || j - i <= 6 || (i + j) % 3 == 0
+        return i < 2 || nextDay || j - i <= 6 || (i + j) % 3 == 0
     }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
     let found = try matched(near)
     return found.links.isEmpty && near.count < every.count ? try matched(every) : found
@@ -1408,7 +1528,7 @@ func study(_ data: Data) throws -> [String: Any] {
         let start = shown.map { within(s.bends[$0], box) }, usual = start[0].indices.map { q in start.map { $0[q] }.reduce(0, +) / Double(start.count) }
         let asked = shown.map { boxed(s.shots[$0].asked, box, nil) }
         let fit = try refined(asked, start.map { zip($0, usual).map(-) }, days)
-        let together = Set(fit.links.flatMap { [$0, $1] })
+        let together = connected(days, fit.links, Set(shown.indices.filter { s.shots[shown[$0]].held }))
         if together.count < shown.count { restrict(together, "unlike"); continue }
         (bends, alike) = (fit.bends, fit.alike)
         var at = box
@@ -1658,6 +1778,690 @@ struct Caption {
 }
 
 
+// ---------------------------------------------------------------- affine lattice fit and sub-region location
+
+/// Solve a 3x3 linear system A * x = b for two right-hand sides (bx, by).
+func solveLinear3(_ m: [Double], _ bx: [Double], _ by: [Double]) -> ([Double], [Double])? {
+    let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+    guard abs(det) > 1e-11 else { return nil }
+    let inv = [
+        (m[4] * m[8] - m[5] * m[7]) / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
+        (m[5] * m[6] - m[3] * m[8]) / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
+        (m[3] * m[7] - m[4] * m[6]) / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det
+    ]
+    func mul(_ v: [Double]) -> [Double] {
+        [(0..<3).map { inv[$0] * v[$0] }.reduce(0, +), (0..<3).map { inv[3 + $0] * v[$0] }.reduce(0, +), (0..<3).map { inv[6 + $0] * v[$0] }.reduce(0, +)]
+    }
+    return (mul(bx), mul(by))
+}
+
+func validAffine(_ ax: [Double], _ ay: [Double], maxCenter: Double) -> Bool {
+    guard hypot(ax[0], ay[0]) <= maxCenter else { return false }
+    let det = (1 + ax[1]) * (1 + ay[2]) - ax[2] * ay[1]
+    guard det >= 0.38, det <= 2.65 else { return false }
+    let tr = (1 + ax[1]) * (1 + ax[1]) + ax[2] * ax[2] + ay[1] * ay[1] + (1 + ay[2]) * (1 + ay[2])
+    let gap = max(0, tr * tr - 4 * det * det).squareRoot()
+    let sMax = max(0, (tr + gap) * 0.5).squareRoot(), sMin = max(1e-9, (tr - gap) * 0.5).squareRoot()
+    return sMax / sMin <= 2.15
+}
+
+/// Robust 6-DOF affine displacement fit (dx = a0 + a1*(u-0.5) + a2*(v-0.5), dy = b0 + b1*(u-0.5) + b2*(v-0.5)) across a patch lattice.
+func fitAffineLattice(_ row: [Found], _ lat: Lattice, _ side: Int, maxCenter: Double, inlierReach: Double) -> (ax: [Double], ay: [Double], inliers: [Int])? {
+    let scale = 1.0 / Double(side)
+    let w = row.map { max(1e-4, Double(max(0, $0.like)) * (0.02 + Double(max(0, $0.lead)))) }
+    let cands = row.indices.filter { row[$0].like > 0.16 && row[$0].lead > 0.012 }.sorted { w[$0] > w[$1] }
+    guard cands.count >= 8 else { return nil }
+    let zx = lat.x.map { $0 - 0.5 }, zy = lat.y.map { $0 - 0.5 }
+    let dx = row.map { Double($0.x) * scale }, dy = row.map { Double($0.y) * scale }
+
+    func fitWeighted(_ subset: [Int], _ weights: [Double]) -> ([Double], [Double])? {
+        var m = [Double](repeating: 0, count: 9), bx = [Double](repeating: 0, count: 3), by = bx
+        for (idx, k) in subset.enumerated() {
+            let wk = weights[idx], p = [1.0, zx[k], zy[k]]
+            for r in 0..<3 {
+                bx[r] += wk * p[r] * dx[k]; by[r] += wk * p[r] * dy[k]
+                for c in 0..<3 { m[r * 3 + c] += wk * p[r] * p[c] }
+            }
+        }
+        return solveLinear3(m, bx, by)
+    }
+
+    var best: (score: Double, count: Int, ax: [Double], ay: [Double], inliers: [Int])?
+    func consider(_ ax: [Double], _ ay: [Double]) {
+        guard validAffine(ax, ay, maxCenter: maxCenter) else { return }
+        var ins = [Int](), score = 0.0
+        for k in cands {
+            let err = hypot(dx[k] - (ax[0] + ax[1] * zx[k] + ax[2] * zy[k]), dy[k] - (ay[0] + ay[1] * zx[k] + ay[2] * zy[k]))
+            if err <= inlierReach {
+                ins.append(k)
+                score += w[k] * (1 - 0.5 * (err / inlierReach) * (err / inlierReach))
+            }
+        }
+        guard ins.count >= 8 else { return }
+        let ux = ins.map { lat.x[$0] }, uy = ins.map { lat.y[$0] }
+        guard (ux.max()! - ux.min()!) >= 0.24, (uy.max()! - uy.min()!) >= 0.24 else { return }
+        if best == nil || (score, ins.count) > (best!.score, best!.count) {
+            best = (score, ins.count, ax, ay, ins)
+        }
+    }
+
+    let clear = row.indices.filter { row[$0].like > 0.3 && row[$0].lead > 0.07 }
+    if clear.count >= 8 {
+        consider([median(clear.map { dx[$0] }), 0, 0], [median(clear.map { dy[$0] }), 0, 0])
+    }
+    let top = Array(cands.prefix(16))
+    if top.count >= 3 {
+        for a in 0..<(top.count - 2) {
+            let i = top[a]
+            for b in (a + 1)..<(top.count - 1) {
+                let j = top[b]
+                for c in (b + 1)..<top.count {
+                    let l = top[c]
+                    let area2 = abs((zx[j] - zx[i]) * (zy[l] - zy[i]) - (zy[j] - zy[i]) * (zx[l] - zx[i]))
+                    guard area2 >= 0.025, let (ax, ay) = fitWeighted([i, j, l], [1, 1, 1]) else { continue }
+                    consider(ax, ay)
+                }
+            }
+        }
+    }
+    guard var cur = best else { return nil }
+    for _ in 0..<2 {
+        let ws = cur.inliers.map { k -> Double in
+            let err = hypot(dx[k] - (cur.ax[0] + cur.ax[1] * zx[k] + cur.ax[2] * zy[k]),
+                            dy[k] - (cur.ay[0] + cur.ay[1] * zx[k] + cur.ay[2] * zy[k]))
+            let u = err / max(inlierReach * 0.6, 1e-4)
+            return w[k] / (1 + u * u)
+        }
+        guard let (ax, ay) = fitWeighted(cur.inliers, ws), validAffine(ax, ay, maxCenter: maxCenter) else { break }
+        let ins = cands.filter { k in
+            hypot(dx[k] - (ax[0] + ax[1] * zx[k] + ax[2] * zy[k]), dy[k] - (ay[0] + ay[1] * zx[k] + ay[2] * zy[k])) <= inlierReach
+        }
+        let ux = ins.map { lat.x[$0] }, uy = ins.map { lat.y[$0] }
+        guard ins.count >= 8, (ux.max()! - ux.min()!) >= 0.24, (uy.max()! - uy.min()!) >= 0.24 else { break }
+        cur = (cur.score, ins.count, ax, ay, ins)
+    }
+    return (cur.ax, cur.ay, cur.inliers)
+}
+
+func blurredRect(_ v: [Float], _ w: Int, _ h: Int, _ sigma: Float) -> [Float] {
+    let half = max(1, Int((3 * sigma).rounded(.up)))
+    var kernel = (-half...half).map { expf(-Float($0 * $0) / (2 * sigma * sigma)) }
+    let sum = kernel.reduce(0, +)
+    kernel = kernel.map { $0 / sum }
+    var a = v, b = [Float](repeating: 0, count: v.count)
+    a.withUnsafeMutableBufferPointer { ap in b.withUnsafeMutableBufferPointer { bp in
+        var from = vImage_Buffer(data: ap.baseAddress!, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
+        var to = vImage_Buffer(data: bp.baseAddress!, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
+        vImageConvolve_PlanarF(&from, &to, nil, 0, 0, kernel, 1, UInt32(kernel.count), 0, vImage_Flags(kvImageEdgeExtend))
+        vImageConvolve_PlanarF(&to, &from, nil, 0, 0, kernel, UInt32(kernel.count), 1, 0, vImage_Flags(kvImageEdgeExtend))
+    } }
+    return a
+}
+
+/// Five illumination-invariant planes (two luminance detail bands, chromatic redness, and oriented chromatic+luminance gradients).
+func locateFeatures(_ r: [Float], _ g: [Float], _ b: [Float], _ w: Int, _ h: Int, unit: Float = 1) -> [[Float]] {
+    let count = w * h
+    var gray = [Float](repeating: 0, count: count), red = gray
+    for i in 0..<count {
+        gray[i] = 0.25 * r[i] + 0.60 * g[i] + 0.15 * b[i]
+        red[i] = log2f(max(toLinear[Int(min(max(r[i], 0), 1) * 4096)], 2e-3) / max(toLinear[Int(min(max(g[i], 0), 1) * 4096)], 2e-3))
+    }
+    func band(_ plane: [Float], _ low: Float, _ high: Float, _ much: Float, _ floor: Float) -> [Float] {
+        let diff = vDSP.subtract(blurredRect(plane, w, h, low * unit), blurredRect(plane, w, h, high * unit))
+        var inv = vDSP.add(floor, blurredRect(vDSP.multiply(diff, diff), w, h, 10 * unit))
+        vvrsqrtf(&inv, inv, [Int32(count)])
+        return vDSP.multiply(much, vDSP.multiply(diff, inv))
+    }
+    let sg = blurredRect(gray, w, h, 1.8 * unit)
+    var gx = [Float](repeating: 0, count: count), gy = gx
+    for y in 0..<h {
+        let y0 = max(0, y - 1) * w, y1 = min(h - 1, y + 1) * w, yc = y * w
+        for x in 0..<w {
+            gx[yc + x] = 0.5 * (sg[yc + min(w - 1, x + 1)] - sg[yc + max(0, x - 1)])
+            gy[yc + x] = 0.5 * (sg[y1 + x] - sg[y0 + x])
+        }
+    }
+    var ginv = vDSP.add(5e-4, blurredRect(vDSP.add(vDSP.multiply(gx, gx), vDSP.multiply(gy, gy)), w, h, 10 * unit))
+    vvrsqrtf(&ginv, ginv, [Int32(count)])
+    return [
+        band(gray, 1.0, 4.5, 1.0, 2e-4),
+        band(gray, 2.5, 11.0, 0.85, 3e-4),
+        band(red, 1.5, 11.0, 0.70, 2e-3),
+        vDSP.multiply(0.80, vDSP.multiply(gx, ginv)),
+        vDSP.multiply(0.80, vDSP.multiply(gy, ginv))
+    ]
+}
+
+struct LocateJob: Decodable {
+    struct Candidate: Decodable {
+        let path: String
+        let guess: Asked?
+        let least_pixels: Double?
+    }
+    let wide: Double
+    let references: [Asked]
+    let candidates: [Candidate]
+}
+
+/// Locate a site's reference window across scale, rotation, and foreshortening in candidate views, then verify multi-quadrant
+/// patch alignment at 160 px before accepting any crop.
+func locate(_ data: Data) throws -> [String: Any] {
+    let job = try JSONDecoder().decode(LocateJob.self, from: data)
+    guard job.wide >= 1, job.wide <= 3, !job.references.isEmpty else { throw LapseError.arguments }
+    if job.candidates.isEmpty { return ["found": [Any]()] }
+
+    let refSide = 160, unit160 = Float(Double(refSide) / job.wide / 384)
+    let minRefShown = Float(0.75 / (job.wide * job.wide)) * Float(refSide * refSide)
+    let openedRefs = job.references.prefix(4).map { try? laid($0, refSide) }
+    guard openedRefs.allSatisfy({ $0 != nil }) else { throw LapseError.image }
+    let refLaids = openedRefs.compactMap { $0 }.filter { vDSP.sum($0.shown) >= minRefShown }
+    guard !refLaids.isEmpty else { return ["found": [Any](repeating: NSNull(), count: job.candidates.count)] }
+
+    let refLooks = refLaids.map { look($0, unit160) }
+    var checkLooks = [[ [Float] ]]()
+    var checkShowns = [[Float]]()
+    if refLooks.count > 1 {
+        let invN = 1.0 / Float(refLooks.count)
+        let meanLook = (0..<3).map { c in
+            (0..<(refSide * refSide)).map { i in refLooks.reduce(Float(0)) { $0 + $1[c][i] } * invN }
+        }
+        let minShown = (0..<(refSide * refSide)).map { i in refLaids.reduce(Float(1)) { min($0, $1.shown[i]) } }
+        checkLooks.append(meanLook)
+        checkShowns.append(minShown)
+    }
+    for idx in refLooks.indices.prefix(3) {
+        checkLooks.append(refLooks[idx])
+        checkShowns.append(refLaids[idx].shown)
+    }
+
+    // Build 64x64 5-channel consensus template across up to 4 aligned reference views.
+    let ts = 64, buf = 80
+    func downsample(_ v: [Float], _ from: Int, _ to: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: to * to)
+        let ratio = Float(from) / Float(to)
+        for y in 0..<to {
+            let fy = min(Float(from - 1), (Float(y) + 0.5) * ratio - 0.5), y0 = min(from - 2, max(0, Int(fy))), wy = fy - Float(y0)
+            for x in 0..<to {
+                let fx = min(Float(from - 1), (Float(x) + 0.5) * ratio - 0.5), x0 = min(from - 2, max(0, Int(fx))), wx = fx - Float(x0)
+                let a = y0 * from + x0
+                out[y * to + x] = (v[a] * (1 - wx) + v[a + 1] * wx) * (1 - wy) + (p_row(v, a + from, wx)) * wy
+            }
+        }
+        return out
+    }
+    func p_row(_ v: [Float], _ base: Int, _ wx: Float) -> Float { v[base] * (1 - wx) + v[base + 1] * wx }
+
+    var refFeat64 = [[Float]](repeating: [Float](repeating: 0, count: ts * ts), count: 5)
+    var refShown64 = [Float](repeating: 1, count: ts * ts)
+    let usedRefs = Array(refLaids.prefix(4))
+    let invRefCount = 1.0 / Float(usedRefs.count)
+    for rl in usedRefs {
+        let near = vDSP.clip(blurred(rl.shown, refSide, 14), to: 1e-3...2)
+        func edgeFilled(_ plane: [Float]) -> [Float] {
+            let around = vDSP.divide(blurred(vDSP.multiply(plane, rl.shown), refSide, 14), near)
+            return zip(zip(plane, around), rl.shown).map { $1 > 0 ? $0.0 : $0.1 }
+        }
+        let f64 = locateFeatures(downsample(edgeFilled(rl.r), refSide, ts), downsample(edgeFilled(rl.g), refSide, ts), downsample(edgeFilled(rl.b), refSide, ts), ts, ts, unit: 1)
+        let s64 = downsample(rl.shown, refSide, ts)
+        for c in 0..<5 { for i in 0..<(ts * ts) { refFeat64[c][i] += f64[c][i] * invRefCount } }
+        for i in 0..<(ts * ts) { refShown64[i] = min(refShown64[i], s64[i]) }
+    }
+
+    struct PoseTemplate {
+        let deg: Double, ay: Double, wSum: Float, maskIdx: Int
+        let planes: [[Float]]   // 5 x (buf*buf), reversed for correlation via FFT convolution, zero-mean under mask
+    }
+    let anglesDeg: [Double] = [-36, -24, -12, 0, 12, 24, 36], aspectsY: [Double] = [0.78, 1.0, 1.26]
+    var poses = [PoseTemplate]()
+    var uniqueMasksRev = [[Float]]()
+    var circularMaskIdx: Int?
+    for deg in anglesDeg {
+        let rad = deg * .pi / 180, cd = cos(rad), sd = sin(rad)
+        for ay in aspectsY {
+            var mask = [Float](repeating: 0, count: buf * buf)
+            var raw = [[Float]](repeating: [Float](repeating: 0, count: buf * buf), count: 5)
+            for ty in 0..<buf {
+                let py = Double(ty) - Double(buf) * 0.5 + 0.5
+                for tx in 0..<buf {
+                    let px = Double(tx) - Double(buf) * 0.5 + 0.5
+                    let u = (px * cd + py * sd) / Double(ts), v = (-px * sd + py * cd) / (Double(ts) * ay)
+                    let r = hypot(u, v)
+                    guard r < 0.47 else { continue }
+                    let fx = Float((u + 0.5) * Double(ts) - 0.5), fy = Float((v + 0.5) * Double(ts) - 0.5)
+                    let x0 = min(ts - 2, max(0, Int(fx))), y0 = min(ts - 2, max(0, Int(fy))), wx = fx - Float(x0), wy = fy - Float(y0)
+                    func samp(_ p: [Float]) -> Float {
+                        let a = y0 * ts + x0
+                        return (p[a] * (1 - wx) + p[a + 1] * wx) * (1 - wy) + (p[a + ts] * (1 - wx) + p[a + ts + 1] * wx) * wy
+                    }
+                    guard samp(refShown64) > 0.75 else { continue }
+                    let w = Float(0.5 * (1 + cos(.pi * r / 0.47)))
+                    guard w > 1e-3 else { continue }
+                    let idx = ty * buf + tx
+                    mask[idx] = w
+                    for c in 0..<3 { raw[c][idx] = samp(refFeat64[c]) }
+                    let gx0 = samp(refFeat64[3]), gy0 = samp(refFeat64[4])
+                    raw[3][idx] = Float(cd) * gx0 - Float(sd) * gy0
+                    raw[4][idx] = Float(sd) * gx0 + Float(cd) * gy0
+                }
+            }
+            let wSum = vDSP.sum(mask)
+            guard wSum > 40 else { continue }
+            var norm2: Float = 0
+            for c in 0..<5 {
+                let mu = zip(mask, raw[c]).reduce(Float(0)) { $0 + $1.0 * $1.1 } / wSum
+                for i in 0..<(buf * buf) {
+                    let diff = raw[c][i] - mu
+                    raw[c][i] = mask[i] * diff
+                    norm2 += mask[i] * diff * diff
+                }
+            }
+            guard norm2 > 1e-6 else { continue }
+            let invNorm = 1.0 / norm2.squareRoot()
+            let revPlanes = raw.map { p in p.reversed().map { $0 * invNorm } }
+            let mIdx: Int
+            if ay == 1.0, let existing = circularMaskIdx {
+                mIdx = existing
+            } else {
+                mIdx = uniqueMasksRev.count
+                uniqueMasksRev.append(Array(mask.reversed()))
+                if ay == 1.0 { circularMaskIdx = mIdx }
+            }
+            poses.append(PoseTemplate(deg: deg, ay: ay, wSum: wSum, maskIdx: mIdx, planes: revPlanes))
+        }
+    }
+
+    guard let sharedSetup = vDSP_create_fftsetup(10, FFTRadix(kFFTRadix2)) else { throw LapseError.unsolved }
+    defer { vDSP_destroy_fftsetup(sharedSetup) }
+
+    // Cache pre-transformed pose spectra per (bx, by) FFT grid size across all candidates.
+    struct PoseSpectra {
+        let planes: [Float]   // poses.count * 5 * 2 * area
+        let masks: [Float]    // uniqueMasksRev.count * 2 * area
+    }
+    var spectraCache = [Int: PoseSpectra]()
+    let spectraLock = NSLock()
+    func getSpectra(_ bx: vDSP_Length, _ by: vDSP_Length) -> PoseSpectra {
+        let key = (Int(bx) << 8) | Int(by)
+        spectraLock.lock()
+        if let hit = spectraCache[key] { spectraLock.unlock(); return hit }
+        spectraLock.unlock()
+        let FW = 1 << Int(bx), FH = 1 << Int(by), area = FW * FH
+        var pAll = [Float](repeating: 0, count: poses.count * 5 * 2 * area)
+        var mAll = [Float](repeating: 0, count: uniqueMasksRev.count * 2 * area)
+        pAll.withUnsafeMutableBufferPointer { pp in mAll.withUnsafeMutableBufferPointer { mp in
+            for (mi, maskRev) in uniqueMasksRev.enumerated() {
+                let mBase = mp.baseAddress! + mi * 2 * area
+                for y in 0..<buf { for x in 0..<buf { mBase[y * FW + x] = maskRev[y * buf + x] } }
+                var ms = DSPSplitComplex(realp: mBase, imagp: mBase + area)
+                vDSP_fft2d_zip(sharedSetup, &ms, 1, 0, bx, by, FFTDirection(FFT_FORWARD))
+            }
+            for (pi, pose) in poses.enumerated() {
+                for c in 0..<5 {
+                    let tBase = pp.baseAddress! + (pi * 5 + c) * 2 * area
+                    let pl = pose.planes[c]
+                    for y in 0..<buf { for x in 0..<buf { tBase[y * FW + x] = pl[y * buf + x] } }
+                    var tsSplit = DSPSplitComplex(realp: tBase, imagp: tBase + area)
+                    vDSP_fft2d_zip(sharedSetup, &tsSplit, 1, 0, bx, by, FFTDirection(FFT_FORWARD))
+                }
+            }
+        } }
+        let built = PoseSpectra(planes: pAll, masks: mAll)
+        spectraLock.lock(); spectraCache[key] = built; spectraLock.unlock()
+        return built
+    }
+
+    let innerLat = Lattice(7, refSide, span: (0.22, 0.78)), innerOwn = (1.0 - 1.0 / job.wide) * 0.5, innerBox = [innerOwn, innerOwn, 1.0 / job.wide]
+    let iLo = max(16, Int((innerOwn * Double(refSide)).rounded()) + 3), iHi = min(refSide - 16, Int(((innerOwn + innerBox[2]) * Double(refSide)).rounded()) - 3)
+
+    func wholeInnerLike(_ a: [[Float]], _ aShown: [Float], _ b: [[Float]], _ bShown: [Float]) -> Double {
+        var dot = 0.0, na = 0.0, nb = 0.0
+        for y in iLo..<iHi {
+            let row = y * refSide
+            for x in iLo..<iHi where aShown[row + x] > 0.8 && bShown[row + x] > 0.8 {
+                for c in 0..<3 {
+                    let va = Double(a[c][row + x]), vb = Double(b[c][row + x])
+                    dot += va * vb; na += va * va; nb += vb * vb
+                }
+            }
+        }
+        guard na > 1e-3, nb > 1e-3 else { return 0 }
+        return dot / (na * nb).squareRoot()
+    }
+
+    /// Sample a 160x160 crop with bicubic interpolation directly from a candidate's pre-decoded planar RGB buffer.
+    func laidBuffer(_ rSrc: [Float], _ gSrc: [Float], _ bSrc: [Float], _ sSrc: [Float]?, _ w: Int, _ h: Int, _ asked: Asked, _ side: Int) -> Laid? {
+        let bend = asked.bend.flatMap { Grid($0.n, [$0.x, $0.y]) }?.planes(side)
+        if asked.bend != nil && bend == nil { return nil }
+        let fw = Double(w), fh = Double(h)
+        let (cx, cy) = (asked.corner[0] * fw, asked.corner[1] * fh)
+        let (ax, ay) = (asked.across[0] * fw, asked.across[1] * fh)
+        let (dx, dy) = (asked.down[0] * fw, asked.down[1] * fh)
+        var out = Laid(side: side, r: [Float](repeating: 0, count: side * side), g: [Float](repeating: 0, count: side * side),
+                       b: [Float](repeating: 0, count: side * side), shown: [Float](repeating: 0, count: side * side))
+        let ffw = Float(w), ffh = Float(h)
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = y * side + x
+                let u = (Double(x) + 0.5) / Double(side) + Double(bend?[0][i] ?? 0)
+                let v = (Double(y) + 0.5) / Double(side) + Double(bend?[1][i] ?? 0)
+                let X = Float(cx + u * ax + v * dx), Y = Float(cy + u * ay + v * dy)
+                guard X >= 0, Y >= 0, X <= ffw, Y <= ffh else { continue }
+                let xf = X - 0.5, yf = Y - 0.5, x0 = Int(xf.rounded(.down)), y0 = Int(yf.rounded(.down))
+                if let sSrc {
+                    let nearIdx = min(max(Int(yf.rounded()), 0), h - 1) * w + min(max(Int(xf.rounded()), 0), w - 1)
+                    if sSrc[nearIdx] <= 0.5 { continue }
+                }
+                let wx = cubic(xf - Float(x0)), wy = cubic(yf - Float(y0))
+                var (sr, sg, sb): (Float, Float, Float) = (0, 0, 0)
+                for j in 0..<4 {
+                    let q = min(max(y0 - 1 + j, 0), h - 1) * w
+                    var (lr, lg, lb): (Float, Float, Float) = (0, 0, 0)
+                    for k in 0..<4 {
+                        let at = q + min(max(x0 - 1 + k, 0), w - 1), m = wx[k]
+                        lr += m * rSrc[at]; lg += m * gSrc[at]; lb += m * bSrc[at]
+                    }
+                    sr += wy[j] * lr; sg += wy[j] * lg; sb += wy[j] * lb
+                }
+                out.r[i] = min(max(sr, 0), 1); out.g[i] = min(max(sg, 0), 1); out.b[i] = min(max(sb, 0), 1); out.shown[i] = 1
+            }
+        }
+        return out
+    }
+
+    /// Verify and affine-refine a coarse candidate crop at 160x160 against the site's reference views.
+    func verifyAsked(_ candPath: String, _ rSrc: [Float], _ gSrc: [Float], _ bSrc: [Float], _ sSrc: [Float]?, _ cw: Int, _ ch: Int,
+                     _ hyp: Asked, _ W0: Double, _ H0: Double, _ leastPx: Double) -> (score: Double, hits: Int, asked: Asked)? {
+        guard let cLaid0 = laidBuffer(rSrc, gSrc, bSrc, sSrc, cw, ch, hyp, refSide), vDSP.sum(cLaid0.shown) >= minRefShown else { return nil }
+        let cLook0 = look(cLaid0, unit160)
+        var bestFit: (ax: [Double], ay: [Double], inliers: [Int], refIdx: Int)?
+        for rIdx in checkLooks.indices {
+            if let m0 = try? matches([checkLooks[rIdx], cLook0], [checkShowns[rIdx], cLaid0.shown], refSide, [(0, 1)], innerLat, size: 32, reach: 22, apart: 3).first,
+               let fit = fitAffineLattice(m0, innerLat, refSide, maxCenter: 24.0 / Double(refSide), inlierReach: 4.0 / Double(refSide)) {
+                if bestFit == nil || fit.inliers.count > bestFit!.inliers.count {
+                    bestFit = (fit.ax, fit.ay, fit.inliers, rIdx)
+                }
+            }
+        }
+        guard let fit = bestFit else { return nil }
+        let cx1 = hyp.corner[0] + 0.5 * (hyp.across[0] + hyp.down[0]) + fit.ax[0] * hyp.across[0] + fit.ay[0] * hyp.down[0]
+        let cy1 = hyp.corner[1] + 0.5 * (hyp.across[1] + hyp.down[1]) + fit.ax[0] * hyp.across[1] + fit.ay[0] * hyp.down[1]
+        let aVecX = ((1 + fit.ax[1]) * hyp.across[0] + fit.ay[1] * hyp.down[0]) * W0
+        let aVecY = ((1 + fit.ax[1]) * hyp.across[1] + fit.ay[1] * hyp.down[1]) * H0
+        let dVecX = (fit.ax[2] * hyp.across[0] + (1 + fit.ay[2]) * hyp.down[0]) * W0
+        let dVecY = (fit.ax[2] * hyp.across[1] + (1 + fit.ay[2]) * hyp.down[1]) * H0
+        let sx = 0.5 * (aVecX + dVecY), sy = 0.5 * (aVecY - dVecX), sidePx = hypot(sx, sy), detSim = sx * sx + sy * sy
+        guard sidePx * innerBox[2] >= leastPx, detSim > 1e-6 else { return nil }
+        let across1 = [sx / W0, sy / H0], down1 = [-sy / W0, sx / H0]
+        let corner1 = [cx1 - 0.5 * (across1[0] + down1[0]), cy1 - 0.5 * (across1[1] + down1[1])]
+        let simAsked = Asked(path: candPath, corner: corner1, across: across1, down: down1)
+        let r11 = (sx * aVecX + sy * aVecY) / detSim - 1, r12 = (sx * dVecX + sy * dVecY) / detSim
+        let r21 = (-sy * aVecX + sx * aVecY) / detSim, r22 = (-sy * dVecX + sx * dVecY) / detSim - 1
+        let nc = (0..<Study.nodes).map { Double($0) / Double(Study.nodes - 1) - 0.5 }
+        var resBend = [Double](repeating: 0, count: Study.nodes * Study.nodes * 2)
+        for r in 0..<Study.nodes { for c in 0..<Study.nodes {
+            let idx = (r * Study.nodes + c) * 2
+            resBend[idx] = r11 * nc[c] + r12 * nc[r]
+            resBend[idx + 1] = r21 * nc[c] + r22 * nc[r]
+        } }
+        guard let g = Grid(Study.nodes, [(0..<(Study.nodes * Study.nodes)).map { resBend[$0 * 2] }, (0..<(Study.nodes * Study.nodes)).map { resBend[$0 * 2 + 1] }]),
+              sees(simAsked, innerBox, g, 32) >= 0.86,
+              let cLaid1 = laidBuffer(rSrc, gSrc, bSrc, sSrc, cw, ch, boxed(simAsked, [0, 0, 1], resBend), refSide) else { return nil }
+        let cLook1 = look(cLaid1, unit160), rCheck = fit.refIdx
+        let wholeLike = wholeInnerLike(checkLooks[rCheck], checkShowns[rCheck], cLook1, cLaid1.shown)
+        guard wholeLike >= 0.21,
+              let m1 = try? matches([checkLooks[rCheck], cLook1], [checkShowns[rCheck], cLaid1.shown], refSide, [(0, 1)], innerLat, size: 34, reach: 12, apart: 3).first else { return nil }
+        let seen = m1.filter { $0.like > -1 }.count
+        let hits = m1.indices.filter { k in
+            let f = m1[k]
+            return f.like > 0.15 && f.lead >= 0.004 && hypotf(f.x, f.y) <= 2.5
+        }
+        let ratio = Double(hits.count) / Double(max(1, seen))
+        guard hits.count >= 12, ratio >= 0.26 else { return nil }
+        let hx = hits.map { innerLat.x[$0] }, hy = hits.map { innerLat.y[$0] }
+        guard (hx.max()! - hx.min()!) >= 0.24, (hy.max()! - hy.min()!) >= 0.24 else { return nil }
+        let meanLike = hits.map { Double(m1[$0].like) }.reduce(0, +) / Double(hits.count)
+        guard meanLike >= 0.22 else { return nil }
+        return (0.5 * meanLike * ratio + 0.5 * wholeLike, hits.count, simAsked)
+    }
+
+    let results = try several(job.candidates.count, at: 6) { idx -> Any in
+        let cand = job.candidates[idx], leastPx = cand.least_pixels ?? 180
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: cand.path) as CFURL, nil),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pw = props[kCGImagePropertyPixelWidth] as? Int, let ph = props[kCGImagePropertyPixelHeight] as? Int, pw > 0, ph > 0
+        else { return ["unread": true] as [String: Any] }
+        let turned = (5...8).contains(props[kCGImagePropertyOrientation] as? Int ?? 1)
+        let W0 = Double(turned ? ph : pw), H0 = Double(turned ? pw : ph)
+        guard min(W0, H0) >= leastPx else { return NSNull() }
+
+        var proposals = [(Double, Asked)]()
+        if let g = cand.guess {
+            let gcx = g.corner[0] + 0.5 * (g.across[0] + g.down[0]), gcy = g.corner[1] + 0.5 * (g.across[1] + g.down[1])
+            let ax0 = g.across[0] * W0, ay0 = g.across[1] * H0
+            for sc in [1.0, 0.80, 1.25] {
+                for deg in [0.0, -15.0, 15.0] {
+                    let rad = deg * .pi / 180, cd = cos(rad), sd = sin(rad)
+                    let ax = sc * (ax0 * cd - ay0 * sd) / W0, ay = sc * (ax0 * sd + ay0 * cd) / H0
+                    let dx = -ay * H0 / W0, dy = ax * W0 / H0
+                    proposals.append((1.0, Asked(path: cand.path, corner: [gcx - 0.5 * (ax + dx), gcy - 0.5 * (ay + dy)], across: [ax, ay], down: [dx, dy])))
+                }
+            }
+        }
+
+        // Decode each candidate image once in memory (up to 1600 px) for both multi-scale FFT proposals and 160-px patch verification.
+        let maxDecode = max(320, min(1600, Int(max(W0, H0).rounded())))
+        let thumbOpts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                          kCGImageSourceThumbnailMaxPixelSize: maxDecode]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else { return ["unread": true] as [String: Any] }
+        let tw = thumb.width, th = thumb.height
+        guard tw >= 16, th >= 16 else { return ["unread": true] as [String: Any] }
+        var rgba = [UInt8](repeating: 0, count: tw * th * 4)
+        let ok = rgba.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: tw * 4, space: working,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(thumb, in: CGRect(x: 0, y: 0, width: tw, height: th))
+            return true
+        }
+        guard ok else { return ["unread": true] as [String: Any] }
+        var tr = [Float](repeating: 0, count: tw * th), tg = tr, tb = tr
+        var hasTrans = false
+        for i in 0..<(tw * th) {
+            tr[i] = Float(rgba[i * 4]) / 255; tg[i] = Float(rgba[i * 4 + 1]) / 255; tb[i] = Float(rgba[i * 4 + 2]) / 255
+            if rgba[i * 4 + 3] <= 127 { hasTrans = true }
+        }
+        var tsAlpha: [Float]? = nil
+        if hasTrans {
+            var alpha = [Float](repeating: 0, count: tw * th)
+            for i in 0..<(tw * th) { alpha[i] = rgba[i * 4 + 3] > 127 ? 1 : 0 }
+            tsAlpha = alpha
+        }
+        rgba = []  // release byte buffer immediately
+
+        if !poses.isEmpty {
+            func resizePlane(_ src: [Float], _ sw: Int, _ sh: Int, _ dw: Int, _ dh: Int) -> [Float] {
+                var out = [Float](repeating: 0, count: dw * dh)
+                let rx = Float(sw) / Float(dw), ry = Float(sh) / Float(dh)
+                for y in 0..<dh {
+                    let fy = min(Float(sw > 0 ? sh - 1 : 0), max(0, (Float(y) + 0.5) * ry - 0.5)), y0 = min(max(0, sh - 2), Int(fy)), wy = fy - Float(y0)
+                    for x in 0..<dw {
+                        let fx = min(Float(sw - 1), max(0, (Float(x) + 0.5) * rx - 0.5)), x0 = min(max(0, sw - 2), Int(fx)), wx = fx - Float(x0)
+                        let a = y0 * sw + x0
+                        out[y * dw + x] = (src[a] * (1 - wx) + src[a + 1] * wx) * (1 - wy) + (src[a + sw] * (1 - wx) + src[a + sw + 1] * wx) * wy
+                    }
+                }
+                return out
+            }
+            let minSc = max(0.14, leastPx * job.wide / W0), maxSc = min(1.34, min(W0, H0) / W0 * 1.34)
+            var sc = maxSc
+            var scales = [Double]()
+            while sc >= minSc - 1e-6 && scales.count < 10 {
+                scales.append(sc)
+                sc /= 1.25
+            }
+            let pad = buf / 2
+            var fftPeaks = [(score: Double, cx: Double, cy: Double, sc: Double, deg: Double, asked: Asked)]()
+            for s in scales {
+                let Ws = max(36, Int((Double(ts) / s).rounded()))
+                let Hs = max(36, Int((Double(Ws) * H0 / W0).rounded()))
+                let PW = Ws + 2 * pad, PH = Hs + 2 * pad
+                guard Ws <= 360, Hs <= 480 else { continue }
+                let vw = PW - buf + 1, vh = PH - buf + 1
+                guard vw > 0, vh > 0 else { continue }
+                let sr = resizePlane(tr, tw, th, Ws, Hs), sg = resizePlane(tg, tw, th, Ws, Hs), sb = resizePlane(tb, tw, th, Ws, Hs)
+                let feat = locateFeatures(sr, sg, sb, Ws, Hs, unit: 1)
+                let bx = vDSP_Length(Double(PW).logarithm2Up), by = vDSP_Length(Double(PH).logarithm2Up)
+                guard max(bx, by) <= 10 else { continue }
+                    let FW = 1 << Int(bx), FH = 1 << Int(by), area = FW * FH
+                    let spec = getSpectra(bx, by)
+                    var fSpec = [Float](repeating: 0, count: 5 * 2 * area), f2Spec = [Float](repeating: 0, count: 2 * area)
+                    for y in 0..<Hs {
+                        for x in 0..<Ws {
+                            var s2: Float = 0
+                            for c in 0..<5 { let v = feat[c][y * Ws + x]; s2 += v * v }
+                            f2Spec[(y + pad) * FW + (x + pad)] = s2
+                        }
+                    }
+                    var scalePeaks = [(rank: Double, score: Double, cx: Double, cy: Double, sc: Double, deg: Double, asked: Asked)]()
+                    fSpec.withUnsafeMutableBufferPointer { fp in f2Spec.withUnsafeMutableBufferPointer { f2p in
+                        var sc2 = DSPSplitComplex(realp: f2p.baseAddress!, imagp: f2p.baseAddress! + area)
+                        vDSP_fft2d_zip(sharedSetup, &sc2, 1, 0, bx, by, FFTDirection(FFT_FORWARD))
+                        for c in 0..<5 {
+                            let base = fp.baseAddress! + c * 2 * area
+                            for y in 0..<Hs { for x in 0..<Ws { base[(y + pad) * FW + (x + pad)] = feat[c][y * Ws + x] } }
+                            var sc1 = DSPSplitComplex(realp: base, imagp: base + area)
+                            vDSP_fft2d_zip(sharedSetup, &sc1, 1, 0, bx, by, FFTDirection(FFT_FORWARD))
+                        }
+                        var oneBuf = [Float](repeating: 0, count: 2 * area), twoBuf = oneBuf, sumBuf = oneBuf
+                        var energyReal = [Float](repeating: 0, count: uniqueMasksRev.count * area)
+                        spec.planes.withUnsafeBufferPointer { pp in spec.masks.withUnsafeBufferPointer { mp in
+                            oneBuf.withUnsafeMutableBufferPointer { p1 in twoBuf.withUnsafeMutableBufferPointer { p2 in sumBuf.withUnsafeMutableBufferPointer { ps in
+                                var one = DSPSplitComplex(realp: p1.baseAddress!, imagp: p1.baseAddress! + area)
+                                var two = DSPSplitComplex(realp: p2.baseAddress!, imagp: p2.baseAddress! + area)
+                                var sum = DSPSplitComplex(realp: ps.baseAddress!, imagp: ps.baseAddress! + area)
+                                let scaleInv = 1.0 / Float(area)
+                                // Compute local energy maps for unique masks, two per complex 2D IFFT.
+                                for mi in stride(from: 0, to: uniqueMasksRev.count, by: 2) {
+                                    var m0 = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: mp.baseAddress! + mi * 2 * area),
+                                                             imagp: UnsafeMutablePointer(mutating: mp.baseAddress! + mi * 2 * area + area))
+                                    vDSP_zvmul(&sc2, 1, &m0, 1, &one, 1, vDSP_Length(area), 1)
+                                    let paired = mi + 1 < uniqueMasksRev.count
+                                    if paired {
+                                        var m1 = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: mp.baseAddress! + (mi + 1) * 2 * area),
+                                                                 imagp: UnsafeMutablePointer(mutating: mp.baseAddress! + (mi + 1) * 2 * area + area))
+                                        vDSP_zvmul(&sc2, 1, &m1, 1, &two, 1, vDSP_Length(area), 1)
+                                    } else {
+                                        vDSP_vclr(two.realp, 1, vDSP_Length(2 * area))
+                                    }
+                                    vDSP_vsub(two.imagp, 1, one.realp, 1, sum.realp, 1, vDSP_Length(area))
+                                    vDSP_vadd(one.imagp, 1, two.realp, 1, sum.imagp, 1, vDSP_Length(area))
+                                    vDSP_fft2d_zip(sharedSetup, &sum, 1, 0, bx, by, FFTDirection(FFT_INVERSE))
+                                    energyReal.withUnsafeMutableBufferPointer { erp in
+                                        vDSP_vsmul(sum.realp, 1, [scaleInv], erp.baseAddress! + mi * area, 1, vDSP_Length(area))
+                                        if paired {
+                                            vDSP_vsmul(sum.imagp, 1, [scaleInv], erp.baseAddress! + (mi + 1) * area, 1, vDSP_Length(area))
+                                        }
+                                    }
+                                }
+                                let marginX = max(2, Ws / 14), marginY = max(2, Hs / 14), clearR = max(12, ts / 3)
+                                var nccMap = [Float](repeating: -1, count: vw * vh)
+                                func accumPose(_ pi: Int, _ into: inout DSPSplitComplex) {
+                                    vDSP_vclr(into.realp, 1, vDSP_Length(2 * area))
+                                    for c in 0..<5 {
+                                        var tSplit = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: pp.baseAddress! + (pi * 5 + c) * 2 * area),
+                                                                     imagp: UnsafeMutablePointer(mutating: pp.baseAddress! + (pi * 5 + c) * 2 * area + area))
+                                        var fc = DSPSplitComplex(realp: fp.baseAddress! + c * 2 * area, imagp: fp.baseAddress! + c * 2 * area + area)
+                                        vDSP_zvma(&fc, 1, &tSplit, 1, &into, 1, &into, 1, vDSP_Length(area))
+                                    }
+                                }
+                                // Compute pose correlations two per complex 2D IFFT.
+                                for pi in stride(from: 0, to: poses.count, by: 2) {
+                                    accumPose(pi, &one)
+                                    let paired = pi + 1 < poses.count
+                                    if paired { accumPose(pi + 1, &two) } else { vDSP_vclr(two.realp, 1, vDSP_Length(2 * area)) }
+                                    vDSP_vsub(two.imagp, 1, one.realp, 1, sum.realp, 1, vDSP_Length(area))
+                                    vDSP_vadd(one.imagp, 1, two.realp, 1, sum.imagp, 1, vDSP_Length(area))
+                                    vDSP_fft2d_zip(sharedSetup, &sum, 1, 0, bx, by, FFTDirection(FFT_INVERSE))
+                                    for part in 0..<(paired ? 2 : 1) {
+                                        let pose = poses[pi + part], corrPlane = part == 0 ? sum.realp : sum.imagp
+                                        let eOff = pose.maskIdx * area
+                                        var bestPose: (Float, Int, Int) = (-1, 0, 0)
+                                        for ry in marginY..<(vh - marginY) {
+                                            let rowOff = (ry + buf - 1) * FW + (buf - 1), mRow = ry * vw
+                                            for rx in marginX..<(vw - marginX) {
+                                                let num = corrPlane[rowOff + rx] * scaleInv
+                                                let varE = max(0, energyReal[eOff + rowOff + rx]) + 0.35 * pose.wSum
+                                                let ncc = num / varE.squareRoot()
+                                                nccMap[mRow + rx] = ncc
+                                                if ncc > bestPose.0 { bestPose = (ncc, rx, ry) }
+                                            }
+                                        }
+                                        if bestPose.0 >= 0.14 {
+                                            var secondPose: Float = 0
+                                            for ry in stride(from: marginY, to: vh - marginY, by: 2) {
+                                                let mRow = ry * vw
+                                                for rx in stride(from: marginX, to: vw - marginX, by: 2) {
+                                                    if abs(rx - bestPose.1) > clearR || abs(ry - bestPose.2) > clearR {
+                                                        secondPose = max(secondPose, nccMap[mRow + rx])
+                                                    }
+                                                }
+                                            }
+                                            let lead = max(0, bestPose.0 - secondPose)
+                                            let areaPenalty = 0.03 * max(0, log(Double(max(64, Ws * Hs)) / Double(ts * ts)))
+                                            let rank = Double(bestPose.0 + 1.6 * lead) - areaPenalty
+                                            let cx = (Double(bestPose.1 - pad) + Double(buf) * 0.5) / Double(Ws)
+                                            let cy = (Double(bestPose.2 - pad) + Double(buf) * 0.5) / Double(Hs)
+                                            let wPx = W0 * (Double(ts) / Double(Ws)), hPx = wPx * pose.ay
+                                            let rad = pose.deg * .pi / 180, cd = cos(rad), sd = sin(rad)
+                                            let ax = [wPx * cd / W0, wPx * sd / H0], dn = [-hPx * sd / W0, hPx * cd / H0]
+                                            let cr = [cx - 0.5 * (ax[0] + dn[0]), cy - 0.5 * (ax[1] + dn[1])]
+                                            scalePeaks.append((rank, Double(bestPose.0), cx, cy, s, pose.deg, Asked(path: cand.path, corner: cr, across: ax, down: dn)))
+                                        }
+                                    }
+                                }
+                            } } }
+                        } }
+                    } }
+                    scalePeaks.sort { $0.rank > $1.rank }
+                    if let topScale = scalePeaks.first {
+                        fftPeaks.append((topScale.rank, topScale.cx, topScale.cy, topScale.sc, topScale.deg, topScale.asked))
+                        if let alt = scalePeaks.dropFirst().first(where: {
+                            hypot($0.cx - topScale.cx, $0.cy - topScale.cy) > 0.14 * topScale.sc || abs($0.deg - topScale.deg) >= 22
+                        }) {
+                            fftPeaks.append((alt.rank, alt.cx, alt.cy, alt.sc, alt.deg, alt.asked))
+                        }
+                    }
+                }
+                fftPeaks.sort { $0.score > $1.score }
+                var picked = [(Double, Double, Double, Double)]()
+                for pk in fftPeaks {
+                    if picked.allSatisfy({
+                        hypot(pk.cx - $0.0, pk.cy - $0.1) > 0.10 * max(pk.sc, $0.2)
+                            || max(pk.sc / $0.2, $0.2 / pk.sc) > 1.30
+                            || abs(pk.deg - $0.3) >= 22
+                    }) {
+                        picked.append((pk.cx, pk.cy, pk.sc, pk.deg))
+                        proposals.append((pk.score, pk.asked))
+                        if picked.count >= 6 { break }
+                    }
+                }
+        }
+
+        var bestVerified: (score: Double, hits: Int, asked: Asked)?
+        for (_, hyp) in proposals {
+            if let v = verifyAsked(cand.path, tr, tg, tb, tsAlpha, tw, th, hyp, W0, H0, leastPx) {
+                if bestVerified == nil || (v.hits, v.score) > (bestVerified!.hits, bestVerified!.score) {
+                    bestVerified = v
+                }
+            }
+        }
+        guard let win = bestVerified else { return NSNull() }
+        return ["corner": win.asked.corner, "across": win.asked.across, "down": win.asked.down,
+                "alike": (win.score * 10000).rounded() / 10000, "hits": win.hits] as [String: Any]
+    }
+    return ["found": results]
+}
+
 // ----------------------------------------------------------------
 
 func result(_ args: [String]) throws -> [String: Any] {
@@ -1667,6 +2471,7 @@ func result(_ args: [String]) throws -> [String: Any] {
     case "study": return try study(job)
     case "draw": return try draw(job)
     case "film": return try film(job)
+    case "locate": return try locate(job)
     default: throw LapseError.arguments
     }
 }

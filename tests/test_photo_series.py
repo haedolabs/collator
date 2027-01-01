@@ -749,5 +749,54 @@ class PageSeriesTests(unittest.TestCase):
             self.assertNotIn(d + "#image", sites_after[first].get("out_frames", {}))
             self.assertNotIn(d + "#image", sites_after[second].get("out_frames", {}))
 
+    def test_located_parent_region_trials_join_series_without_polluting_missing_dates(self):
+        s = site(1, ["2026-01-01", "2026-01-05"])
+        accepted = {**site(2, ["2026-01-10"])["views"][0], "core": False, "by_place": True, "located": True, "basis": None, "trial_only": True}
+        rejected = {**site(3, ["2026-01-15"])["views"][0], "core": False, "by_place": True, "located": True, "basis": None, "trial_only": True}
+        s["lapse_trials"] = [accepted, rejected]
+        pool = {"series": ({("shop", "sample", "panel", None, None): [(v, "said") for v in s["views"]]}, {})}
+
+        (members, extra, _), = photo_series.groups([s], pool, confirmed=False)
+        self.assertEqual({r["view"] for r in extra}, {*(v["view"] for v in s["views"]), accepted["view"], rejected["view"]})
+        saved = made(s)
+        saved["pictures"].append({**accepted, "said": False, "of": 1, "frame": False})
+        saved["left_out"].append({**rejected, "why": "unlike", "said": False, "of": 1, "frame": False})
+        seq = photo_series.plan(members, extra, {s["id"]: saved})
+        self.assertEqual([r["day"] for r in seq["pictures"]], ["2026-01-01", "2026-01-05", "2026-01-10"])
+        self.assertEqual(seq["left_out"], [])
+        self.assertEqual((seq["days"], seq["shown"], seq["considered"]), (3, 3, 3))
+
+        # Confirmed-only filters out unconfirmed parent-region located trials.
+        (c_members, c_extra, _), = photo_series.groups([s], pool, confirmed=True)
+        c_seq = photo_series.plan(c_members, c_extra, {s["id"]: saved})
+        self.assertEqual([r["day"] for r in c_seq["pictures"]], ["2026-01-01", "2026-01-05"])
+
+        # Removing an accepted located trial via Edit frames places it in removed.
+        s["out_frames"] = {accepted["view"]: accepted["day"]}
+        saved_removed = {**saved, "pictures": saved["pictures"][:2], "removed": [{**accepted, "said": True, "of": 1, "frame": False}]}
+        seq_after = photo_series.plan(members, extra, {s["id"]: saved_removed})
+        self.assertEqual([r["day"] for r in seq_after["pictures"]], ["2026-01-01", "2026-01-05"])
+        self.assertEqual([r["view"] for r in seq_after["removed"]], [accepted["view"]])
+
+        # Confirmed-only also omits an unconfirmed located trial that shares a clip source with one of the site's own views.
+        s_clip = site(4, ["2026-01-01", "2026-01-05"])
+        s_clip["views"][0].update(kind="still", at_ms=1000, view=s_clip["views"][0]["source"] + "#frame:1000")
+        s_clip["anchor"] = s_clip["views"][0]["view"]
+        shared_trial = {**s_clip["views"][0], "view": s_clip["views"][0]["source"] + "#frame:2000", "at_ms": 2000,
+                        "day": "2026-01-10", "when": "2026-01-10T09:00:00", "core": False, "by_place": True,
+                        "located": True, "basis": None, "trial_only": True}
+        s_clip["lapse_trials"] = [shared_trial]
+        clip_pool = {"series": ({("shop", "sample", "panel", None, None): [(v, "said") for v in s_clip["views"]]}, {})}
+        (cm, ce, _), = photo_series.groups([s_clip], clip_pool, confirmed=True)
+        for key in ("left_out", "pictures"):
+            saved_clip = made(s_clip)
+            entry = {**shared_trial, "said": False, "of": 1, "frame": False, **({"why": "unlike"} if key == "left_out" else {})}
+            saved_clip[key].append(entry)
+            seq_clip = photo_series.plan(cm, ce, {s_clip["id"]: saved_clip})
+            self.assertEqual((seq_clip["days"], seq_clip["left_out"], [r["day"] for r in seq_clip["pictures"]]),
+                             (2, [], ["2026-01-01", "2026-01-05"]))
+
+
+
 
 

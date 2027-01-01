@@ -1841,9 +1841,11 @@ def _rests(ws) -> tuple:
     return (*out, photo_fits.Kept(ws).state())
 
 
-def _lapse_trials(sites, views, cards, on_days, charts, *pairs):
+def _lapse_trials(sites, views, cards, on_days, charts, *pairs, ws=None):
     """Propose starting positions for the time-lapse solver. A trial cannot establish a site match or supply a site crop.
     A wide picture may already belong to a parent region while its own placement names the more specific place."""
+    from . import photo_lapse
+
     held = {}
     for site in sites:
         for row in site["views"]:
@@ -1863,10 +1865,10 @@ def _lapse_trials(sites, views, cards, on_days, charts, *pairs):
             if any(p.get("region") not in parents or p.get("conflict") or p.get("side") not in (None, place.get("side")) for p in held[key]):
                 continue
         loose.setdefault(v["pixels"], []).append((v, place))
-    if not loose:
+    if not loose and ws is None:
         return
     near = {}
-    for found in pairs:
+    for found in pairs if loose else ():
         for (a, b), f in found.items():
             if (a not in loose and b not in loose) or not f or f.get("mirror") or f.get("holds") is False:
                 continue
@@ -1883,25 +1885,48 @@ def _lapse_trials(sites, views, cards, on_days, charts, *pairs):
     apart = {place_of(s, s["place"]) for s in sites if s["kind"] == "photo" and (s["place"] or {}).get("region") and s["refused"].intersection(held)}
     for site in sites:
         place = site["place"] or {}
-        if site["kind"] != "photo" or not place.get("region") or place.get("conflict") or place_of(site, place) in apart:
+        if site["kind"] != "photo" or not place.get("region") or place.get("conflict"):
             continue
         options = {}
-        for row in site["views"]:
-            if not row["fit"] and row["view"] != site["anchor"]:
-                continue
-            for pixels, fit in near.get(views[row["view"]]["pixels"], {}).items():
-                for v, there in loose[pixels]:
-                    key = v["view"]
-                    if key in site["refused"] or place_of(v, there) != place_of(site, place):
-                        continue
-                    if key not in options or fit["alike"] > options[key][0]:
-                        onto = chain(fit, row["fit"]) if row["fit"] else fit
-                        options[key] = (fit["alike"], v, onto)
+        if loose and place_of(site, place) not in apart:
+            for row in site["views"]:
+                if not row["fit"] and row["view"] != site["anchor"]:
+                    continue
+                for pixels, fit in near.get(views[row["view"]]["pixels"], {}).items():
+                    for v, there in loose[pixels]:
+                        key = v["view"]
+                        if key in site["refused"] or place_of(v, there) != place_of(site, place):
+                            continue
+                        if key not in options or fit["alike"] > options[key][0]:
+                            onto = chain(fit, row["fit"]) if row["fit"] else fit
+                            options[key] = (fit["alike"], v, onto)
         trials = []
+        seen_trials = set()
         for _, v, fit in sorted(options.values(), key=lambda item: (-item[0], item[1]["view"]))[:MOST_TRIALS]:
+            seen_trials.add(v["view"])
             trials.append({**{k: v[k] for k in ("view", "source", "when", "at_ms", "sharp", "kind")}, "day": v["when"][:10],
                            "fit": {**fit, "aspects": [v["aspect"], views[site["anchor"]]["aspect"]]}, "core": False, "by_place": True,
                            "best_of_day": False, "repeats": None, "covers": None})
+        if ws is not None:
+            plan = photo_lapse.locate_plan(ws, site, views, cards, charts, sites=sites)
+            if plan is not None:
+                for v, direct_basis, fit in plan["hits"]:
+                    if v["view"] in seen_trials:
+                        continue
+                    seen_trials.add(v["view"])
+                    trials.append({
+                        **{k: v[k] for k in ("view", "source", "when", "at_ms", "sharp", "kind")},
+                        "day": v["when"][:10], "fit": fit, "core": False, "by_place": True,
+                        "located": True, "basis": direct_basis,
+                        **({"trial_only": True} if direct_basis is None else {}),
+                        "best_of_day": False, "repeats": None, "covers": None,
+                    })
+                if plan["uncached"]:
+                    known_days = {row["day"] for row in (*site["views"], *trials)
+                                  if row.get("day") and not row.get("repeats") and (row.get("fit") or row["view"] == site["anchor"])}
+                    possible_days = known_days | {v["when"][:10] for v, _ in plan["uncached"] if v.get("when")}
+                    if len(possible_days) >= photo_lapse.LEAST:
+                        site["locate_uncached"] = len(plan["uncached"])
         if trials:
             site["lapse_trials"] = trials
             site["said_days"] = _days_said(on_days, [*site["views"], *trials])
@@ -1964,7 +1989,7 @@ def _index(ws, metas, state) -> dict:
                                                                         lambda site: _finish(site, cards, charts[site["map"]], heard)))
     sites += more
     _together(sites, state, likely)
-    _lapse_trials(sites, views, cards, on_days, charts, found, _FOUND[str(ws.root)][6])
+    _lapse_trials(sites, views, cards, on_days, charts, found, _FOUND[str(ws.root)][6], ws=ws)
     for site in sites:
         if site["kind"] == "close":
             instruments = {}
@@ -2237,7 +2262,9 @@ _RECENT = {}
 
 
 def _stamp(ws) -> tuple:
-    out = [assistant_mode(), ws.profile.view_key]
+    from . import photo_lapse
+
+    out = [assistant_mode(), ws.profile.view_key, photo_lapse.located_state(ws)]
     for path in (ws.records_log, ws.root / "workspace.json"):
         try:
             seen = path.stat()

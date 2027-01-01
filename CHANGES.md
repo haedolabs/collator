@@ -1,5 +1,10 @@
 # Changes
 
+## 1.7.0: align skewed and wider views into a place's time-lapse
+
+- Time-lapses fit moderate tilt, twist, and foreshortening across the window so angled views of a curved surface line up when their detail and lighting agree.
+- For a part of a region, time-lapses also look for the same spot in wider pictures of that region or its neighbors and in scanned clip stills, keeping only verified matches and leaving non-matching wider pictures out of the part's missing dates.
+
 ## 1.6.0: jump to the ends of a time-lapse and edit its frames
 
 - *First* and *Last* jump to the first and last frames of a time-lapse series, alongside *‹* and *›* to step one frame at a time.

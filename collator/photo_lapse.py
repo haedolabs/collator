@@ -29,7 +29,7 @@ import time
 from contextlib import closing, suppress
 
 from extractors import lapse as drawing
-from . import VERSION as COLLATOR, CollatorError, media, photo_fits, photo_frames, photo_looks, photo_sites, product_name, records, sources, store
+from . import VERSION as COLLATOR, CollatorError, media, photo_fits, photo_frames, photo_looks, photo_regions, photo_sites, product_name, records, region_maps, sources, store
 from .fsutil import write_bytes_atomic
 from .photo_fits import parse_view
 from .photo_sites import LAPSE
@@ -56,13 +56,34 @@ DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 NAMED = 5     # pictures of its site that a word on a day names, to be known by should some of them go elsewhere
 _OWN = [(1 - 1 / WIDE) / 2] * 2 + [1 / WIDE]  # the site's own window in the one that is studied
 TRIES = 6     # trials of the usual best frames: all the missing days, then in smaller groups
+MOST_LOCATE = 240         # candidate views searched per site at most
+LOCATE_BATCH = 64         # candidates checked in one helper call
+LOCATE_LEAST_PIXELS = 175.0
 AGAIN = 3600  # seconds until a program tries pictures again that it could not open
 _TEXTS, _TEXTS_LOCK = {}, threading.Lock()
+_LOCATED, _LOCATED_LOCK = {}, threading.Lock()
 _TRIED = {}   # when this program last found that it could not open some, by the workspace's cache and `_filed`
 
 
 def _digest(said) -> str:
     return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()
+
+
+def wide_window(window, aspect: float) -> tuple:
+    """(the expanded square in heights of the anchor, its box in fractions of the anchor) studied around `window`."""
+    left, top, side = photo_fits.squared(window, aspect)
+    more = side * (WIDE - 1) / 2
+    wide = left - more, top - more, side * WIDE
+    return wide, photo_sites._box(wide, aspect)
+
+
+def located_state(ws):
+    """What changes when new candidate crops are located for a site."""
+    try:
+        seen = (ws.cache_dir / "sites" / "located.stamp").stat()
+        return seen.st_mtime_ns, seen.st_size
+    except OSError:
+        return None
 
 
 class Kept:
@@ -82,9 +103,12 @@ class Kept:
             if con.execute("pragma user_version").fetchone()[0] != drawing.METHOD:
                 with con:
                     con.execute("drop table if exists lapses")
+                    con.execute("drop table if exists located")
                     con.execute(f"pragma user_version = {int(drawing.METHOD)}")
                 shutil.rmtree(self.pictures, ignore_errors=True)
+                self._touch_located()
             con.execute("create table if not exists lapses (anchor text, asked text, found text, primary key (anchor, asked))")
+            con.execute("create table if not exists located (method integer, anchor text, window text, refs text, pixels text, found text, primary key (method, anchor, window, refs, pixels)) without rowid")
         except BaseException:
             con.close()
             raise
@@ -150,6 +174,37 @@ class Kept:
 
     def picture(self, mark, view, how, side):
         return self.pictures / mark / f"{hashlib.sha256(view.encode()).hexdigest()[:24]}-{how}-{side}.jpg"
+
+    def _touch_located(self):
+        stamp = self.path.parent / "located.stamp"
+        with suppress(OSError):
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            write_bytes_atomic(stamp, str(time.time_ns()).encode())
+
+    def located_of(self, anchor: str, window: str, refs: str) -> dict:
+        """Cached locator outcomes for this site's reference window: {candidate_pixels: dict | None}."""
+        state, key = self._state(), str(self.path)
+        with _LOCATED_LOCK:
+            kept = _LOCATED.get(key)
+            if kept is None or kept[0] != state:
+                rows = {}
+                if self.path.is_file():
+                    for a, w, r, px, found in self._with(
+                            lambda con: con.execute("select anchor, window, refs, pixels, found from located where method = ?",
+                                                    (int(drawing.LOCATE),)).fetchall()):
+                        rows.setdefault((a, w, r), {})[px] = json.loads(found) if found else None
+                kept = _LOCATED[key] = (state, rows)
+        return kept[1].get((anchor, window, refs), {})
+
+    def add_located(self, anchor: str, window: str, refs: str, rows) -> None:
+        """Persist locator hits and misses (`None`) and bump `located.stamp` so site trial caches refresh."""
+        if not rows:
+            return
+        method = int(drawing.LOCATE)
+        payload = [(method, anchor, window, refs, px, None if found is None else json.dumps(found, sort_keys=True))
+                   for px, found in rows]
+        self._with(lambda con: con.executemany("insert or replace into located values (?, ?, ?, ?, ?, ?)", payload))
+        self._touch_located()
 
 
 # ---------------------------------------------------------------- a person's words
@@ -448,7 +503,8 @@ def _asked_of(site) -> str:
             said = _words(for_instrument(site, name), days)
             decisions[name] = said if len(days) > MOST else _chosen(said)
     return _digest([drawing.METHOD, WIDE, MOST, site["anchor"], window, rows, decisions,
-                    *([["frames", photo_frames.BEST_APART_MS, TRIES]] if frames else [])])[:24]
+                    *([["frames", photo_frames.BEST_APART_MS, TRIES]] if frames else []),
+                    *([["locate_uncached", site["locate_uncached"]]] if site.get("locate_uncached", 0) > 0 else [])])[:24]
 
 
 def _filed(ws, site) -> str:
@@ -661,7 +717,216 @@ def _when(view) -> tuple:
     return view["when"], view["at_ms"] or 0, view["view"]
 
 
-def work_out(ws, site) -> dict:
+def locate_plan(ws, site, views, cards, charts, excluded_views=(), sites=()) -> dict | None:
+    """Cached sub-region locator hits and remaining uncached candidates for a placed ordinary site."""
+    place = site.get("place") or {}
+    region, side = place.get("region"), place.get("side")
+    chart = charts.get(site.get("map"))
+    if site.get("kind") != "photo" or not region or place.get("conflict") or chart is None or chart.whole(region):
+        return None
+    if site["anchor"] not in views:
+        return None
+    lined_own = [row for row in site["views"]
+                 if not row.get("repeats") and (row["fit"] or row["view"] == site["anchor"]) and row["view"] in views]
+    if not lined_own:
+        return None
+    anchor_aspect = views[site["anchor"]]["aspect"]
+    close = site["window"][photo_sites.CLOSE]
+    _, wide_box = wide_window(close, anchor_aspect)
+    refs = sorted(lined_own, key=lambda r: (
+        r["view"] != site["anchor"], not r.get("core"), -(r.get("covers") or 0.0), -(r.get("sharp") or 0.0), r["view"]
+    ))[:4]
+    ref_views, ref_specs = [], []
+    for r in refs:
+        c, ac, dn = photo_fits.corners(r["fit"], wide_box, r["fit"]["aspects"] if r["fit"] else [anchor_aspect] * 2)
+        ref_views.append((r["view"], c, ac, dn))
+        ref_specs.append([views[r["view"]]["pixels"], [[round(x, 5) for x in p] for p in (c, ac, dn)]])
+    anchor_px = views[site["anchor"]]["pixels"]
+    window_key = _digest([round(v, 5) for v in close])[:16]
+    refs_key = _digest(ref_specs)[:16]
+
+    under_r = chart.under(region)
+    above_r = chart.above(region)
+    parent = above_r[0] if above_r and not chart.whole(above_r[0]) else None
+    related = chart.under(parent) if parent else under_r
+
+    lined_keys = {row["view"] for row in lined_own}
+    lined_stays = {photo_sites._stay(views[row["view"]]) for row in lined_own}
+    unlined_here = {row["view"] for row in site["views"] if row["view"] not in lined_keys and not row.get("repeats")}
+    own_days = {row["day"] for row in lined_own if row.get("day")}
+    refused = set(site.get("refused", ())) | set(excluded_views)
+    if sites:
+        confirmed_cores = {}
+        for other in sites:
+            p = other.get("place") or {}
+            if other.get("kind") == "photo" and p.get("region") and not p.get("conflict") and p.get("basis") == "said":
+                for row in other["views"]:
+                    if row.get("core") and (row["fit"] or row["view"] == other["anchor"]):
+                        confirmed_cores.setdefault(row["view"], set()).add((other["map"], p["region"]))
+        refused |= {
+            view for view, regs in confirmed_cores.items()
+            if all(m != site["map"] or (r not in under_r and region not in chart.under(r)) for m, r in regs)
+        }
+        refused |= {
+            row["view"] for other in sites
+            if other["anchor"] != site["anchor"]
+            and refused.intersection(r["view"] for r in other["views"] if r.get("core") or r["view"] == other["anchor"])
+            for row in other["views"]
+        }
+
+    by_clip = {}
+    for v in views.values():
+        if v["kind"] == "still" and v["when"] and (v["map"], v["subject"]) == (site["map"], site["subject"]):
+            track_key = (v["source"], v.get("track"))
+            prev = by_clip.get(track_key)
+            if prev is None or ((v.get("sharp") or 0.0), v["view"]) > ((prev.get("sharp") or 0.0), prev["view"]):
+                by_clip[track_key] = v
+    chosen_stills = set()
+    per_source = {}
+    for (_, _), v in by_clip.items():
+        per_source.setdefault(v["source"], []).append(v)
+    for group in per_source.values():
+        group.sort(key=lambda v: (-(v.get("sharp") or 0.0), v["at_ms"] or 0, v["view"]))
+        chosen_stills.update(v["view"] for v in group[:6])
+
+    def side_ok(p):
+        return p.get("side") in (None, side) and (side is None or side not in p.get("not", ()))
+
+    ranked = []
+    bases = photo_sites.BASES
+    for key, v in views.items():
+        if key in lined_keys or key in refused or not v["when"]:
+            continue
+        if (v["map"], v["subject"]) != (site["map"], site["subject"]) or v.get("group", v["kind"]) != "photo":
+            continue
+        if photo_sites._stay(v) in lined_stays:
+            continue
+        if v["kind"] == "still" and key not in chosen_stills and key not in unlined_here:
+            continue
+        card = cards.get(v["source"])
+        if card is None or (key not in unlined_here and not photo_sites._eligible(card)):
+            continue
+        places = card.get("places", ())
+        direct = [p["basis"] for p in places if p.get("region") in under_r and side_ok(p)]
+        direct_basis = min(direct, key=lambda b: bases.index(b) if b in bases else len(bases)) if direct else None
+        if key in unlined_here:
+            tier = 0
+        elif direct_basis is not None:
+            tier = 1
+        elif parent is not None and any(p.get("region") == parent and side_ok(p) for p in places):
+            tier = 2
+        elif parent is not None and any(p.get("region") in related and side_ok(p) for p in places):
+            tier = 3
+        elif v["kind"] == "still" and not places:
+            tier = 4
+        else:
+            continue
+        ranked.append((tier, v["when"][:10] in own_days, -(v.get("sharp") or 0.0), key, v, direct_basis))
+
+    ranked.sort(key=lambda item: item[:4])
+    cached = Kept(ws).located_of(anchor_px, window_key, refs_key)
+    hits, uncached = [], []
+    for _, _, _, key, v, direct_basis in ranked[:MOST_LOCATE]:
+        px = v["pixels"]
+        if px in cached:
+            found = cached[px]
+            if found is not None:
+                fit = photo_fits.fit_from_corners(
+                    found["corner"], found["across"], wide_box, [v["aspect"], anchor_aspect],
+                    sure=round(float(found.get("alike", 0.5)), 3), points=int(found.get("hits", 0)),
+                    by_chance=0.0, basis="located",
+                )
+                hits.append((v, direct_basis, fit))
+        else:
+            guess = None
+            if key in unlined_here:
+                c, ac, dn = photo_fits.corners(None, wide_box, [v["aspect"], anchor_aspect])
+                guess = {"corner": list(c), "across": list(ac), "down": list(dn)}
+            uncached.append((v, guess))
+    return {"anchor": anchor_px, "window": window_key, "refs": refs_key, "wide_box": wide_box,
+            "ref_views": ref_views, "hits": hits, "uncached": uncached}
+
+
+def _locate_site(ws, site) -> list:
+    """Locate uncached sub-region and video-still candidates for `site`, persist verified outcomes, and refresh `site`.
+    Returns candidate or reference views that could not be opened or decoded right now so they remain retryable."""
+    all_sites = photo_sites.index(ws)["sites"]
+    current = next((s for s in all_sites if s["id"] == site.get("id") or s["anchor"] == site["anchor"]), site)
+    every = media._state(ws)
+    metas, _ = photo_regions.visible(ws, every)
+    metas = {sid: meta for sid, meta in metas.items() if sid in every}
+    state = {sid: every[sid] for sid in metas}
+    cards, _ = photo_sites._regions(ws, metas, state)
+    views = photo_sites._views(ws, state, metas, cards)
+    photo_sites._sharpness(views, photo_sites._readings_kept(ws, photo_fits.Kept(ws))[0])
+    words, _, _ = photo_sites._spoken(state, views)
+    core = {row["view"] for row in current["views"] if row.get("core")} | {current["anchor"]}
+    refused = {other for (one, two), word in words.items() if word == "apart"
+               for here, other in ((one, two), (two, one)) if here in core}
+    charts = {**region_maps.installed(ws), photo_regions.FREE: photo_regions._Free()}
+    plan = locate_plan(ws, current, views, cards, charts, refused, sites=all_sites)
+    missed = []
+    if plan and plan["uncached"]:
+        originals, store_kept = media._Originals(ws), Kept(ws)
+        references = []
+        for view, c, ac, dn in plan["ref_views"]:
+            sid = parse_view(view)[0]
+            try:
+                path = photo_fits.path_of(ws, view, metas[sid], originals)
+                references.append({"path": str(path), "corner": list(c), "across": list(ac), "down": list(dn)})
+            except (CollatorError, OSError):
+                missed.append(view)
+        # Never persist negative matches under `plan["refs"]` unless the full planned reference set was readable.
+        if len(references) == len(plan["ref_views"]) and references:
+            pending = []
+            for v, guess in plan["uncached"]:
+                try:
+                    path = photo_fits.path_of(ws, v["view"], metas[v["source"]], originals)
+                except (CollatorError, OSError):
+                    missed.append(v["view"])
+                    continue
+                job = {"path": str(path), "least_pixels": LOCATE_LEAST_PIXELS}
+                if guess is not None:
+                    job["guess"] = {"path": str(path), **guess}
+                pending.append((v["view"], v["pixels"], job))
+            for start in range(0, len(pending), LOCATE_BATCH):
+                batch = pending[start:start + LOCATE_BATCH]
+                try:
+                    found = drawing.locate(references, [job for _, _, job in batch], WIDE)
+                except CollatorError:
+                    missed.extend(view for view, _, _ in batch if view not in missed)
+                    break
+                rows = []
+                for (view, px, _), res in zip(batch, found):
+                    if isinstance(res, dict) and res.get("unread"):
+                        if view not in missed:
+                            missed.append(view)
+                    elif res is None:
+                        rows.append((px, None))
+                    else:
+                        rows.append((px, {
+                            "corner": [round(float(x), 6) for x in res["corner"]],
+                            "across": [round(float(x), 6) for x in res["across"]],
+                            "down": [round(float(x), 6) for x in res["down"]],
+                            "alike": round(float(res.get("alike", 0.5)), 4),
+                            "hits": int(res.get("hits", 0)),
+                        }))
+                store_kept.add_located(plan["anchor"], plan["window"], plan["refs"], rows)
+        else:
+            for v, _ in plan["uncached"]:
+                if v["view"] not in missed:
+                    missed.append(v["view"])
+    refreshed = next((s for s in photo_sites.index(ws)["sites"]
+                      if s["id"] == site.get("id") or s["anchor"] == site["anchor"]), None)
+    if refreshed is not None:
+        site.clear()
+        site.update(refreshed)
+    elif not missed:
+        site.pop("locate_uncached", None)
+    return missed
+
+
+def work_out(ws, site) -> dict | None:
     """Choose a site's pictures, line them up, and keep what was found: {"mark", "window", "pictures": [{"view", "place",
     "how"}], "left_out": [{"view", "why"}], "stills": {view: row} of the frames shown that are none of the site's own
     views, "from": every view of the site it was worked out from, "chosen": {day: view} by a person, "missed": those that
@@ -669,7 +934,13 @@ def work_out(ws, site) -> dict:
 
     A site that views were added to by their place is worked out without these first. A day it shows by itself is shown
     still, and by the same picture, except where another choice shows more days."""
-    views, filed = _dated(site), _filed(ws, site)
+    locate_missed = _locate_site(ws, site) if site.get("locate_uncached", 0) > 0 else []
+    views = _dated(site)
+    if len(_by_day(views)) < LEAST:
+        if locate_missed:
+            _TRIED[str(ws.cache_dir), _filed(ws, site)] = time.monotonic()
+        return None
+    filed = _filed(ws, site)
     instruments = _by_instrument(views) or {None: []}
     # Only a shared window must stay fixed across independent instrument fits.
     shared = len(instruments) > 1
@@ -679,6 +950,9 @@ def work_out(ws, site) -> dict:
         out.update(window=site["window"][photo_sites.CLOSE], stills={k: v for part in parts for k, v in part["stills"].items()})
     else:
         out = parts[0]
+    for view in locate_missed:
+        if view not in out["missed"]:
+            out["missed"].append(view)
     if out["missed"]:
         _TRIED[str(ws.cache_dir), filed] = time.monotonic()
     out.update(mark=_digest([drawing.METHOD, {key: out[key] for key in ("window", "pictures", "left_out", "alternates")}])[:12],
@@ -722,10 +996,8 @@ def _solve(ws, site, views, fixed=False):
         """(the window, {day: (view, how it is evened, where the window lies on it)}, {day: (view, why it is not shown)}, the days
         studied) for these views, in a window around this one, or in this one alone where a `box` is given."""
         by_day = _by_day(views)
-        studied, (left, top, side), asked = _spread(by_day, words, shown), photo_fits.squared(window, aspect), {}
-        more = side * (WIDE - 1) / 2
-        wide = left - more, top - more, side * WIDE
-        window = photo_sites._box(wide, aspect)
+        studied, asked = _spread(by_day, words, shown), {}
+        wide, window = wide_window(window, aspect)
 
         def opened(those) -> list:
             """Those that can be opened now, each asked for by where the window lies on it."""
@@ -1031,17 +1303,23 @@ _RUNS, _RUNS_LOCK = {}, threading.Lock()
 ALONE = "time-lapse"
 
 
-def waiting(ws, sites) -> list:
+def waiting(ws, sites, retry: bool = False) -> list:
     """Those of these sites whose time-lapse is still to be worked out for the views and words there are now, the ones
-    seen on most days first. One made without a picture that could not be opened is tried again, after a while."""
+    seen on most days first. One made without a picture that could not be opened is tried again on a foreground run or after a while."""
     store, out = Kept(ws), []
+
+    def due(asked):
+        return retry or time.monotonic() - _TRIED.get((str(ws.cache_dir), asked), -AGAIN) >= AGAIN
+
     for site in sites:
         days = len(_by_day(_dated(site)))
         if days >= LEAST:
             asked = _filed(ws, site)
             found = next((_saved(text) for one, text in store.of(site["anchor"]) if one == asked), None)
-            if found is None or found["missed"] and time.monotonic() - _TRIED.get((str(ws.cache_dir), asked), -AGAIN) >= AGAIN:
+            if found is None or (found["missed"] and due(asked)):
                 out.append((-days, site["number"], site))
+        elif days >= 1 and site.get("locate_uncached", 0) > 0 and due(_filed(ws, site)):
+            out.append((-days, site["number"], site))
     return [site for _, _, site in sorted(out, key=lambda row: row[:2])]
 
 
@@ -1055,7 +1333,7 @@ def catch_up(ws, progress=None, sites=None) -> dict:
     run again, and `progress(done, of)` is told as it goes: {"made": n, "of": n, "errors": [{"site", "reason"}]}, with
     "waiting" where another run is at it. A person's run over every site also clears the cache of what can stand no more."""
     found = photo_sites.index(ws) if sites is None else None
-    todo = waiting(ws, found["sites"] if found else sites)
+    todo = waiting(ws, found["sites"] if found else sites, retry=True)
     out, told = {"made": 0, "of": len(todo), "errors": []}, progress or (lambda done, of: None)
     if not todo and not found:
         return out
@@ -1064,14 +1342,13 @@ def catch_up(ws, progress=None, sites=None) -> dict:
             for n, site in enumerate(todo, 1):
                 try:
                     now = open_workspace(ws.root)
-                    if _readable(now, site):
-                        work_out(now, site)
+                    if _readable(now, site) and work_out(now, site) is not None:
                         out["made"] += 1
                 except (CollatorError, OSError) as e:
                     out["errors"].append({"site": site["id"], "reason": str(e)})
                 told(n, len(todo))
             if found and not assistant_mode():
-                Kept(ws).drop({*found["loose"], *(view["view"] for site in found["sites"] for view in site["views"])})
+                Kept(ws).drop({*found["loose"], *(view["view"] for site in found["sites"] for view in (*site["views"], *site.get("lapse_trials", ())))})
     except CollatorError as e:
         if todo:
             out["waiting"] = str(e)

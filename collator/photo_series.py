@@ -67,8 +67,16 @@ def groups(sites, pool, confirmed=False):
                 sets.append(([site], core))
         for group, seen in sets:
             excluded = {other for v in seen for other in apart.get(v, ())}
+            other_cores = set().union(*(other_seen for other_group, other_seen in sets if other_group is not group))
             extra = [row for row, basis in photos.get(key, ()) if (not confirmed or basis == "said")
                      and row["view"] not in excluded and (len(sets) == 1 or row["view"] in seen)]
+            have = {row["view"] for row in extra}
+            for site in group:
+                for trial in site.get("lapse_trials", ()):
+                    if (trial.get("located") and trial["view"] not in have and trial["view"] not in excluded
+                            and trial["view"] not in other_cores and (not confirmed or trial.get("basis") == "said")):
+                        have.add(trial["view"])
+                        extra.append({k: trial[k] for k in (*FIELDS, "sharp", "modality", "trial_only") if k in trial})
             yield group, extra, len(sets) > 1
 
 
@@ -116,45 +124,54 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
     members = sorted(group, key=rank)
     lead = members[0]
     choices, left, held, waiting = defaultdict(list), {}, {}, []
-    candidates = {row["view"]: row for row in extra}
+    candidates = {}
+    for row in extra:
+        prev = candidates.get(row["view"])
+        if prev is None or (prev.get("trial_only") and not row.get("trial_only")):
+            candidates[row["view"]] = row
     offered, pending, omissions, omitted_frames, removed_rows = set(candidates), set(), {}, {}, {}
-    visible_by_site, lined_by_site, site_day_row = {}, {}, {}
+    visible_by_site, lined_by_site, unoffered_by_site, site_day_row = {}, {}, {}, {}
     for site in members:
         sid = site["id"]
         lapse = lapses.get(sid)
         # A clip may supply a better frame from the same source. Use one source list for pending, omitted and shown dates.
         visible = [*site["views"], *(v for v in site.get("lapse_trials", ()) if v["view"] in offered)]
+        unoffered_by_site[sid] = {v["view"] for v in site.get("lapse_trials", ()) if v["view"] not in offered}
         allowed = {v["source"] for v in visible}
         visible_by_site[sid] = visible, allowed
         lined_by_site[sid] = {v["view"] for v in photo_lapse._dated(site)}
         if lapse and (not lapse["ready"] or lapse.get("behind")):
             waiting.append(sid)
-            pending.update(v["day"] for v in visible)
+            pending.update(v["day"] for v in visible if not v.get("trial_only"))
         instrument_days = {v["day"] for v in visible} if site.get("modality") else None
         for day, word in site.get("said_days", {}).items():
             if word == photo_lapse.OUT and (instrument_days is None or day in instrument_days):
                 omissions.setdefault(day, sid)
         site_out = set(site.get("out_frames", ()))
         for view, day in site.get("out_frames", {}).items():
-            if photo_lapse.parse_view(view)[0] in allowed and (instrument_days is None or day in instrument_days):
+            if view not in unoffered_by_site[sid] and photo_lapse.parse_view(view)[0] in allowed and (instrument_days is None or day in instrument_days):
                 omitted_frames.setdefault(view, sid)
         for view in visible:
             if view["day"] and not view.get("repeats"):
-                candidates.setdefault(view["view"], view)
+                prev = candidates.get(view["view"])
+                if prev is None or (prev.get("trial_only") and not view.get("trial_only")):
+                    candidates[view["view"]] = view
                 cur = site_day_row.get((sid, view["day"]))
                 if cur is None or (cur["view"] in site_out and view["view"] not in site_out):
                     site_day_row[sid, view["day"]] = view
+    trial_only_views = {v for v, r in candidates.items() if r.get("trial_only")}
     for site in members:
         sid = site["id"]
         lapse = lapses.get(sid)
         _, allowed = visible_by_site[sid]
+        unoffered = unoffered_by_site[sid]
         if not lapse or not lapse["ready"]:
             continue
         for row in lapse.get("removed", ()):
-            if row["source"] in allowed:
+            if row["source"] in allowed and row["view"] not in unoffered:
                 removed_rows.setdefault(row["view"], {**row, "site": omitted_frames.get(row["view"], sid), "said": True})
         for row in lapse["left_out"]:
-            if row["source"] not in allowed:
+            if row["source"] not in allowed or row["view"] in unoffered or (row["view"] in trial_only_views and not row["said"]):
                 continue
             one = {**row, "site": sid}
             if row["said"] and not row.get("frame_out"):
@@ -162,7 +179,7 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
             left.setdefault(row["day"], one)
         for key in ("pictures", "alternates"):
             for row in lapse.get(key, ()):
-                if row["source"] not in allowed:
+                if row["source"] not in allowed or row["view"] in unoffered:
                     continue
                 if row["view"] in omitted_frames:
                     removed_rows.setdefault(row["view"], {**row, "site": omitted_frames[row["view"]], "said": True})
@@ -182,7 +199,7 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
         day = row["day"]
         if day in omissions:
             held.setdefault(day, {**{k: row[k] for k in FIELDS}, "site": omissions[day], "why": "said", "said": True, "of": 1})
-        elif day and day not in choices and day not in left:
+        elif day and not row.get("trial_only") and day not in choices and day not in left:
             left[day] = {**{k: row[k] for k in FIELDS}, "site": None, "why": "new" if day in pending else "unaligned", "said": False, "of": 1}
 
     def quality(row):
@@ -228,7 +245,8 @@ def plan(group, extra, lapses, separate=False, all_photos=False):
     if removed:
         parts.append([[r["view"], bool(r.get("day_out"))] for r in removed])
     mark = photo_lapse._digest(parts)[:12]
-    considered = len({r["source"] for r in candidates.values() if r["day"]} | {r["source"] for r in photos} | {r["source"] for r in removed_rows.values()})
+    considered = len({r["source"] for r in candidates.values() if r["day"] and not r.get("trial_only")}
+                     | {r["source"] for r in photos} | {r["source"] for r in removed_rows.values()})
     return {"considered": considered, "lead": lead["id"], "modality": lead.get("modality"), "members": ids, "separate": separate, "ready": not waiting or len(options) >= photo_lapse.LEAST, "behind": bool(waiting), "waiting": waiting,
             "mark": mark, "first": shown[0]["day"] if shown else None, "last": shown[-1]["day"] if shown else None, "days": len(options) + len(left), "shown": len(options),
             "pictures": shown, "left_out": missed, "total": len(photos), "all_photos": all_photos,

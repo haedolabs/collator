@@ -1653,6 +1653,99 @@ class LapseTests(SiteTests):
         for told in ("2026-03-01", "2026-03-10", "Hood", "anchor", "window", self.site()["id"], *(view.split("#")[0] for view in (views[0][0], views[3][0]))):
             self.assertNotIn(told, text)
 
+    def test_subregion_time_lapse_locates_parent_and_skewed_views_without_polluting_missing_dates(self):
+        import cmath
+        from collator import packages, page_lapse
+        from test_photo_regions import manifest
+        from test_photo_sites import PARTS
+
+        (self.folder / "parts.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+        packages.install(self.ws, self.folder / "parts.json")
+
+        d1 = self.photo(0, Shot(MIDDLE, MIDDLE, 260, 0, 900), "2026-03-01T10:00:00", place="badge")
+        d2 = self.photo(1, Shot(MIDDLE + 4, MIDDLE - 3, 270, 5, 900), "2026-03-04T10:00:00", place="badge")
+        photo_sites.catch_up(self.ws)
+
+        # Register parent-region ("grille") shots without SIFT site fits so the sub-region locator must recover them.
+        d3 = self.photo(2, Shot(MIDDLE - 80, MIDDLE + 60, 680, 24, 1500), "2026-03-07T10:00:00", place="grille")
+        skew_jpg = self.folder / "skew-grille.jpg"
+        rot = cmath.exp(1j * math.radians(-16))
+        span_x, span_y = 480 / 0.80, 480
+        at = lambda z: ((w := complex(MIDDLE + 20, MIDDLE - 15) + rot * complex((z.real - 0.5) * span_x, (z.imag - 0.5) * span_y)).real / WORLD, w.imag / WORLD)  # noqa: E731
+        c0, rx, dy = at(0j), at(1 + 0j), at(1j)
+        skew_jpg.write_bytes(visual.warp(self.worlds[3], c0, (rx[0] - c0[0], rx[1] - c0[1]), (dy[0] - c0[0], dy[1] - c0[1]), 1200))
+        d4 = media.add(self.ws, [skew_jpg], "car", package="garage", captured_at="2026-03-10T10:00:00", text="skip")["captures"][0]["source_id"]
+        photo_regions.answer(self.ws, [d4], "grille", None, "yes")
+        # Unrelated panel placed in "grille" on day 5: must neither match nor pollute badge's left_out.
+        other_png = Painted(93).save(self.folder / "other-panel.png")
+        neg_jpg = Shot(MIDDLE, MIDDLE, 480, 0, 900).take(other_png, self.folder / "neg-grille.jpg")
+        d5 = media.add(self.ws, [neg_jpg], "car", package="garage", captured_at="2026-03-13T10:00:00", text="skip")["captures"][0]["source_id"]
+        photo_regions.answer(self.ws, [d5], "grille", None, "yes")
+
+        sites_before = photo_sites.index(self.ws)["sites"]
+        badge_before = next(s for s in sites_before if (s["place"] or {}).get("region") == "badge")
+        self.assertEqual(badge_before["days"], 2)
+        self.assertGreaterEqual(badge_before.get("locate_uncached", 0), 3)
+
+        self.assertEqual(photo_lapse.catch_up(self.ws)["errors"], [])
+        badge_after = next(s for s in photo_sites.index(self.ws)["sites"] if (s["place"] or {}).get("region") == "badge")
+        self.assertEqual(badge_after.get("locate_uncached", 0), 0)
+        found = photo_lapse.of(self.ws, badge_after)
+        self.assertTrue(found["ready"] and not found["behind"])
+        self.assertEqual([row["source"] for row in found["pictures"]], [d1, d2, d3, d4])
+        self.assertNotIn(d5, [row["source"] for row in (*found["pictures"], *found["left_out"])])
+
+        series = page_lapse.one(self.ws, badge_after["id"], series=True)
+        self.assertEqual([row["source"] for row in series["pictures"]], [d1, d2, d3, d4])
+        self.assertEqual(series["left_out"], [])
+
+        for how in (photo_lapse.ORIGINAL, photo_lapse.NORMALIZED):
+            data = photo_lapse.picture(self.ws, badge_after, found["mark"], d4 + "#image", how, 240)
+            self.assertEqual(jpeg_size(data), (240, 240, 3))
+
+        with mock.patch.object(drawing, "locate", side_effect=AssertionError("cached already")):
+            self.assertEqual(photo_lapse.catch_up(self.ws), {"made": 0, "of": 0, "errors": []})
+
+    def test_transient_locator_and_reference_read_failures_stay_retryable(self):
+        from collator import packages
+        from test_photo_regions import manifest
+        from test_photo_sites import PARTS
+
+        (self.folder / "parts.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+        packages.install(self.ws, self.folder / "parts.json")
+
+        d1 = self.photo(0, Shot(MIDDLE, MIDDLE, 260, 0, 900), "2026-03-01T10:00:00", place="badge")
+        d2 = self.photo(1, Shot(MIDDLE + 4, MIDDLE - 3, 270, 5, 900), "2026-03-04T10:00:00", place="badge")
+        photo_sites.catch_up(self.ws)
+        d3 = self.photo(2, Shot(MIDDLE - 60, MIDDLE + 45, 640, 20, 1400), "2026-03-07T10:00:00", place="grille")
+
+        real_path_of = photo_fits.path_of
+
+        # 1) Partial reference failure must not persist misses under the two-reference digest.
+        with mock.patch.object(photo_fits, "path_of", side_effect=lambda ws, v, m, o=None: (_ for _ in ()).throw(OSError("ref offline")) if v.startswith(d2) else real_path_of(ws, v, m, o)):
+            photo_lapse.catch_up(self.ws)
+        self.assertEqual(photo_lapse.Kept(self.ws)._with(lambda con: con.execute("select count(*) from located").fetchone()[0]), 0)
+
+        # 2) Candidate path_of OSError records missed, throttles background polling, and retries on foreground catch_up.
+        with mock.patch.object(photo_fits, "path_of", side_effect=lambda ws, v, m, o=None: (_ for _ in ()).throw(OSError("cand offline")) if v.startswith(d3) else real_path_of(ws, v, m, o)):
+            photo_lapse.catch_up(self.ws)
+        badge = next(s for s in photo_sites.index(self.ws)["sites"] if (s["place"] or {}).get("region") == "badge")
+        self.assertEqual(photo_lapse.waiting(self.ws, [badge]), [])
+        self.assertEqual(len(photo_lapse.of(self.ws, badge)["pictures"]), 2)
+
+        # 3) Undecodable candidate bytes return {"unread": True} from the helper and are not cached as None.
+        bad_jpg = self.folder / "corrupt.jpg"
+        bad_jpg.write_bytes(b"not a valid image")
+        with mock.patch.object(photo_fits, "path_of", side_effect=lambda ws, v, m, o=None: bad_jpg if v.startswith(d3) else real_path_of(ws, v, m, o)):
+            photo_lapse.catch_up(self.ws)
+        self.assertEqual(photo_lapse.Kept(self.ws)._with(lambda con: con.execute("select count(*) from located").fetchone()[0]), 0)
+
+        # 4) Once readable again, foreground catch_up locates d3 and aligns all three days.
+        photo_lapse.catch_up(self.ws)
+        badge = next(s for s in photo_sites.index(self.ws)["sites"] if (s["place"] or {}).get("region") == "badge")
+        self.assertEqual([r["source"] for r in photo_lapse.of(self.ws, badge)["pictures"]], [d1, d2, d3])
+        self.assertEqual(photo_lapse.waiting(self.ws, [badge]), [])
+
 
 if __name__ == "__main__":
     unittest.main()

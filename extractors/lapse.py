@@ -21,7 +21,8 @@ from collator import CollatorError
 from . import mac
 
 SOURCE = mac.SOURCE.with_name("collator_lapse.swift")
-METHOD = 6   # how the helper chooses, lines up, and draws; another number makes every time-lapse again
+METHOD = 7   # how the helper chooses, lines up, and draws; another number makes every time-lapse again
+LOCATE = 1   # how candidate sub-region crops are found in wider or skewed views
 EMPTY = 128  # the tone of what a view does not show
 
 
@@ -78,3 +79,15 @@ def film(pictures, to, side: int, rest: float, fade: float, last: float, rate: i
     gray to keep the two windows from lying over each other. `note` says how the pictures are drawn."""
     return _job("film", {"pictures": pictures, "to": str(to), "side": int(side), "rest": rest, "fade": fade, "last": last, "rate": int(rate),
                          "note": note, "skipped": list(skipped)}, timeout=120 + 20 * len(pictures))
+
+
+def locate(references, candidates, wide: float = 1.3) -> list:
+    """Find where a site's reference window lies in each candidate view across scale, turn, and foreshortening.
+
+    `references` are already-aligned `Asked` dicts of the site's wide window; `candidates` are dicts with `path` and
+    optional `guess` (`Asked`) and `least_pixels`. Returns a list matching `candidates`, each `None` (readable, no match),
+    `{"unread": True}` (candidate could not be decoded), or `{"corner", "across", "down", "alike", "hits"}`."""
+    if not references or not candidates:
+        return [None] * len(candidates)
+    return _job("locate", {"wide": float(wide), "references": list(references), "candidates": list(candidates)},
+                timeout=120 + 3 * len(candidates))["found"]

@@ -362,7 +362,8 @@ def _unmade(ws, sites) -> list:
     """The time-lapses still to be made for the views and words these sites have now, each by its site and what it is to
     be made from. One that was made without a picture that could not be opened is not among them."""
     return [f"{site['id']}:{photo_lapse._asked_of(site)}" for site in sites
-            if (made := photo_lapse.of(ws, site)) and (not made["ready"] or made["behind"])]
+            if ((made := photo_lapse.of(ws, site)) and (not made["ready"] or made["behind"]))
+            or (len(photo_lapse._by_day(photo_lapse._dated(site))) >= 1 and site.get("locate_uncached", 0) > 0)]
 
 
 def _frames(ws, note) -> dict:

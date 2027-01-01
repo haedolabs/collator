@@ -33,11 +33,13 @@ _gathering = threading.Lock()
 
 def _stamp(ws) -> tuple:
     """What the sites were worked out from: the change log, the fences' settings, the fits on file and how far the readings are."""
+    from . import photo_lapse
+
     try:
         log, settings = ws.records_log.stat(), (ws.root / "workspace.json").stat()
     except OSError:
         return ()
-    return log.st_mtime_ns, log.st_size, settings.st_mtime_ns, photo_fits.Kept(ws).state(), photo_sites.progress(ws).get("done")
+    return log.st_mtime_ns, log.st_size, settings.st_mtime_ns, photo_fits.Kept(ws).state(), photo_sites.progress(ws).get("done"), photo_lapse.located_state(ws)
 
 
 def _index(ws, fenced, again=False) -> dict:

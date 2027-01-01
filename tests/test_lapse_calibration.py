@@ -99,3 +99,84 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual([p["at"] for p in found["pictures"]], [0, 2])
         self.assertEqual(found["alternates"], [])
         self.assertEqual([p["at"] for p in found["left_out"]], [1, 3])
+
+    def test_locate_and_study_align_wide_twisted_and_foreshortened_views(self):
+        import cmath
+        import math
+        from collator import photo_lapse
+        from extractors import visual
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            ref_shot = Shot(MIDDLE, MIDDLE, 440, 0, 900)
+            ref_path = ref_shot.take(self.plain, p / "ref.jpg")
+            ref_asked = asked(ref_shot, ref_path, WIDE)
+
+            wide_shot = Shot(MIDDLE - 110, MIDDLE + 85, 880, 22, 1600)
+            wide_path = wide_shot.take(self.bright, p / "wide.jpg")
+            twist_shot = Shot(MIDDLE + 40, MIDDLE - 30, 520, -34, 1000)
+            twist_path = twist_shot.take(self.dim, p / "twist.jpg")
+
+            skew_path = p / "skew.jpg"
+            rot = cmath.exp(1j * math.radians(15))
+            span_x, span_y = 540 / 0.78, 540
+
+            def skew_lies(z):
+                u = z - complex(0.5, 0.5)
+                return complex(MIDDLE, MIDDLE) + rot * complex(u.real * span_x, u.imag * span_y)
+
+            c0, rx, dy = ((w.real / WORLD, w.imag / WORLD) for w in (skew_lies(0j), skew_lies(1 + 0j), skew_lies(1j)))
+            lesion = Painted(77).save(p / "lesion.png", rust=28, stops=0.3)
+            skew_path.write_bytes(visual.warp(lesion, c0, (rx[0] - c0[0], rx[1] - c0[1]), (dy[0] - c0[0], dy[1] - c0[1]), 1100))
+            neg_path = Shot(MIDDLE, MIDDLE, 500, 0, 900).take(self.other, p / "neg.jpg")
+
+            cands = [{"path": str(x), "least_pixels": 160} for x in (wide_path, twist_path, skew_path, neg_path)]
+            located = lapse.locate([ref_asked], cands, WIDE)
+            self.assertIsNone(located[3])
+            for idx in range(3):
+                self.assertIsNotNone(located[idx])
+                self.assertGreaterEqual(located[idx]["hits"], 30)
+
+            study_pics = [(ref_asked, 0, False, True)] + [
+                ({"path": cands[i]["path"], **{k: located[i][k] for k in ("corner", "across", "down")}}, i + 1, False)
+                for i in range(3)
+            ]
+            found = lapse.study(study_pics, WIDE, BOX)
+            self.assertEqual([r["at"] for r in found["pictures"]], [0, 1, 2, 3])
+            self.assertEqual(found["left_out"], [])
+
+            lies_fns = [ref_shot.lies, wide_shot.lies, twist_shot.lies, skew_lies]
+            lands = []
+            for entry in found["pictures"]:
+                idx = entry["at"]
+                place = photo_lapse._laid(study_pics[idx][0], found["box"])
+                pts = []
+                for n in range(25):
+                    u, v = (n % 5) / 4 + entry["bend"]["x"][n], (n // 5) / 4 + entry["bend"]["y"][n]
+                    pts.append(lies_fns[idx](complex(*(place["corner"][k] + u * place["across"][k] + v * place["down"][k] for k in (0, 1)))))
+                lands.append(pts)
+            size = found["box"][2] * WINDOW * WIDE
+            middle = [sum(col) / len(lands) for col in zip(*lands)]
+            max_err = max(abs(pt - middle[n]) for pts in lands for n, pt in enumerate(pts)) / size
+            self.assertLess(max_err, 0.008)
+
+    def test_relative_foreshortening_gate_is_symmetric_across_reference_choice(self):
+        from extractors import visual
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+
+            def stretched(path, factor, src):
+                sx, sy = 460 * factor, 460
+                c0 = ((MIDDLE - sx / 2) / WORLD, (MIDDLE - sy / 2) / WORLD)
+                path.write_bytes(visual.warp(src, c0, (sx / WORLD, 0.0), (0.0, sy / WORLD), 1000))
+                return {"path": str(path), "corner": [0.5 - WINDOW * WIDE / 920, 0.5 - WINDOW * WIDE / 920],
+                        "across": [WINDOW * WIDE / 460, 0.0], "down": [0.0, WINDOW * WIDE / 460]}
+
+            a = stretched(p / "a.jpg", 1.19, self.plain)
+            b = stretched(p / "b.jpg", 1 / 1.19, self.bright)
+            for first, second in ((a, b), (b, a)):
+                found = lapse.study([(first, 0, False, True), (second, 1, False, False)], WIDE, BOX)
+                self.assertEqual(([r["at"] for r in found["pictures"]], found["left_out"]), ([0, 1], []))
+
+

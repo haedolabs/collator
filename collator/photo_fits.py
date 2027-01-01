@@ -770,6 +770,16 @@ def corners(fit, window, aspects) -> tuple:
     return (cx / aspects[0], cy), ((rx - cx) / aspects[0], ry - cy), ((dx - cx) / aspects[0], dy - cy)
 
 
+def fit_from_corners(corner, across, window, aspects, **said) -> dict:
+    """The non-mirrored fit onto the second view under which `window` lies at `corner` and `across` on the first."""
+    x, y, side = squared(window, aspects[1])
+    inverse = complex(across[0] * aspects[0], across[1]) / side
+    if not abs(inverse):
+        raise CollatorError("A fit with no scale cannot be turned around.")
+    shift = complex(corner[0] * aspects[0], corner[1]) - inverse * complex(x, y)
+    return {**back(_shaped(inverse, shift, False)), "aspects": list(aspects), **said}
+
+
 def cut(ws, view: str, meta, fit, window, side: int) -> tuple:
     """(where `picture` keeps what it draws of these, the corners it draws between, its side in pixels)"""
     sid, _ = parse_view(view)

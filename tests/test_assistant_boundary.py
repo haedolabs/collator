@@ -2431,6 +2431,66 @@ class PlacesByLookBoundaryTests(unittest.TestCase):
                 self.assertNotIn(placed[1], out)
                 self.assertNotIn(placed[1], run(w[:3] + w[4:], assistant=True)[1])
 
+    def test_a_fenced_reference_is_isolated_from_assistant_time_lapse_locator(self):
+        from collator import media, packages, photo_lapse, photo_regions, photo_sites, region_maps
+        from test_photo_lapse import MIDDLE, Painted
+        from test_photo_regions import PARTS, manifest
+        from test_photo_sites import Shot
+
+        for profile in PROFILES:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ws = W.init(root / "study", profile)
+                W.set_fence_policy(ws.root, AI_FENCE[profile], ["ai"])
+                ws = W.open_workspace(ws.root)
+                (root / "package.json").write_text(json.dumps(manifest(PARTS, "2.0.0")))
+                packages.install(ws, root / "package.json")
+                panel = Painted(61).save(root / "panel.png")
+
+                def add_shot(n, shot, region, **more):
+                    jpg = shot.take(panel, root / f"s-{n}.jpg")
+                    sid = media.add(ws, [jpg], "car", captured_at=f"2026-05-{n + 1:02d}T10:00:00", text="skip", package="garage", **more)["captures"][0]["source_id"]
+                    with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                        photo_regions.answer(ws, [sid], region, None, "yes")
+                    return sid
+
+                open1 = add_shot(1, Shot(MIDDLE, MIDDLE, 280, 0, 800), "hood")
+                open2 = add_shot(2, Shot(MIDDLE + 4, MIDDLE, 285, 4, 800), "hood")
+                fenced_ref = add_shot(3, Shot(MIDDLE - 3, MIDDLE + 2, 275, -3, 900), "hood", fences=[AI_FENCE[profile]])
+
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    photo_sites.catch_up(ws)
+                parent_cand = add_shot(4, Shot(MIDDLE - 40, MIDDLE + 30, 560, 14, 1200), "front")
+
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": ""}):
+                    every = media._state(ws)
+                    p_metas, _ = photo_regions.visible(ws, every)
+                    p_state = {sid: every[sid] for sid in p_metas}
+                    p_cards, _ = photo_sites._regions(ws, p_metas, p_state)
+                    p_views = photo_sites._views(ws, p_state, p_metas, p_cards)
+                    charts = {**region_maps.installed(ws), photo_regions.FREE: photo_regions._Free()}
+                    p_site = next(s for s in photo_sites.index(ws)["sites"] if (s["place"] or {}).get("region") == "hood")
+                    p_plan = photo_lapse.locate_plan(ws, p_site, p_views, p_cards, charts)
+
+                with patch.dict(os.environ, {"COLLATOR_ASSISTANT": "1"}):
+                    a_ws = W.open_workspace(ws.root)
+                    every = media._state(a_ws)
+                    a_metas, _ = photo_regions.visible(a_ws, every)
+                    self.assertNotIn(fenced_ref, a_metas)
+                    a_state = {sid: every[sid] for sid in a_metas}
+                    a_cards, _ = photo_sites._regions(a_ws, a_metas, a_state)
+                    a_views = photo_sites._views(a_ws, a_state, a_metas, a_cards)
+                    a_site = next(s for s in photo_sites.index(a_ws)["sites"] if (s["place"] or {}).get("region") == "hood")
+                    a_plan = photo_lapse.locate_plan(a_ws, a_site, a_views, a_cards, charts)
+                    self.assertEqual({r["source"] for r in a_site["views"]}, {open1, open2})
+                    self.assertIn(parent_cand + "#image", [v["view"] for v, _ in a_plan["uncached"]])
+
+                self.assertNotEqual(p_plan["refs"], a_plan["refs"], "fenced reference views never share a locator cache key with an assistant")
+                for args in (["media", "auto", "--status", "-w", str(ws.root)], ["status", "-w", str(ws.root)]):
+                    code, out = run(args, assistant=True)
+                    self.assertEqual(code, 0, out)
+                    self.assertNotIn(fenced_ref, out)
+
 
 class SourcePackBoundary(unittest.TestCase):
     def test_assistant_cannot_grant_itself_source_access(self):

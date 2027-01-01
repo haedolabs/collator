@@ -447,7 +447,7 @@ def say_lapse(ws, a):
     why, day, view, back = records._why(a.why), a.leave_out if a.undo is None else a.undo, None, a.undo is not None
     if a.show is not None:
         view = photo_fits.view_key(a.show) if "#" not in a.show and SOURCE_ID_RE.fullmatch(a.show) else a.show
-        day = next((row["day"] for row in site["views"] if row["view"] == view), None)
+        day = next((row["day"] for row in photo_lapse._members(site) if row["view"] == view), None)
         if day is None:
             raise CollatorError("That is not a dated picture of this site. List them with: collator media site " + site["id"])
     out = photo_lapse.answer(ws, site, day, view, back, why, a.by, a.modality)
