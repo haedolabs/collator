@@ -12,7 +12,7 @@ An add-on's code runs as you and can read everything Collator can, so add only o
 
 ## Published add-ons
 
-[Haedo Labs™](https://haedolabs.com/) publishes five, each in a repository of its own:
+[Haedo Labs™](https://haedolabs.com/) publishes five add-ons and keeps Collator Kinship private. Each has its own repository.
 
 | Add-on | What it does | Needs Collator |
 |---|---|---|
@@ -21,8 +21,9 @@ An add-on's code runs as you and can read everything Collator can, so add only o
 | [Collator Dermatology](https://github.com/haedolabs/collator-dermatology) | Measures visible follicle patterns, follows spots across photographs, and compares them with published images | 0.53.0 |
 | [Collator Home Video](https://github.com/haedolabs/collator-home-video) | Copies home video discs into a workspace, keeps what is said and shown in each clip, and lists the moments that match a set of described behaviors. It does not screen, score, or diagnose | 0.53.0 |
 | [Collator for Google Photos](https://github.com/haedolabs/collator-google-photos) | Sends a workspace's photos and clips to your Google Photos, each checked against its fences first and sent once | 0.53.0 |
+| Collator Kinship 0.1.0 (private) | Traces relationships to the records that name them, checks citations, and keeps a log of searches, including those that found nothing | 1.7.0 |
 
-Clone one, add its folder, and install the packages it brings in the workspaces that use them:
+To use a published add-on, clone its repository and add the folder to Collator. Install its packages in each workspace that needs them.
 
 ```sh
 git clone https://github.com/haedolabs/collator-finance
